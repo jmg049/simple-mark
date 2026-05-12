@@ -57,6 +57,10 @@ let _sessionStart = null;
 let _sessionLastEdit = null;
 const SESSION_IDLE_MS = 5 * 60 * 1000;
 
+let _lintIssues = [];
+let _lintTimer = null;
+let __lintPanelOpen = false;
+
 const TWEAK_DEFAULTS = {
   theme: "eggshell",
   accent: "emerald",
@@ -244,6 +248,19 @@ marked.use({
           } catch (_) {}
         }
         return `<div class="math-block">${escapeHtmlBasic(t.text)}</div>`;
+      },
+    },
+    // Wikilinks: [[Note Name]] or [[Note Name|Display Label]]
+    {
+      name: "wikilink",
+      level: "inline",
+      start(src) { return src.indexOf("[["); },
+      tokenizer(src) {
+        const m = src.match(/^\[\[([^\]\n|]+?)(?:\|([^\]\n]+?))?\]\]/);
+        if (m) return { type: "wikilink", raw: m[0], target: m[1].trim(), label: (m[2] || m[1]).trim() };
+      },
+      renderer(t) {
+        return `<a class="wikilink" data-target="${escapeHtmlBasic(t.target)}">${escapeHtmlBasic(t.label)}</a>`;
       },
     },
   ],
@@ -1265,26 +1282,38 @@ function relativeTime(ts) {
 function renderOutline() {
   const a = activeFile();
   if (!a) { els.outline.innerHTML = ""; return; }
+
   const heads = extractSectionWords(a.content);
+  let html = "";
+
   if (!heads.length) {
-    els.outline.innerHTML = `
-      <div class="outline-title">On this page</div>
-      <div class="outline-empty">No headings yet.</div>
-    `;
-    return;
+    html = `<div class="outline-title">On this page</div><div class="outline-empty">No headings yet.</div>`;
+  } else {
+    const total = heads.reduce((acc, h) => acc + h.words, 0);
+    const items = heads.map(h => `
+      <div class="outline-item h${h.level}${h.id === state.activeHeading ? " active" : ""}"
+           data-jump="${h.id}" title="${h.words} words">
+        <span>${escapeHtml(h.text)}</span>
+        <span class="outline-count">${h.words}</span>
+      </div>
+    `).join("");
+    html = `<div class="outline-title">On this page <span class="outline-total">${total} w</span></div><div class="outline-list">${items}</div>`;
   }
-  const total = heads.reduce((acc, h) => acc + h.words, 0);
-  const items = heads.map(h => `
-    <div class="outline-item h${h.level}${h.id === state.activeHeading ? " active" : ""}"
-         data-jump="${h.id}" title="${h.words} words">
-      <span>${escapeHtml(h.text)}</span>
-      <span class="outline-count">${h.words}</span>
-    </div>
-  `).join("");
-  els.outline.innerHTML = `
-    <div class="outline-title">On this page <span class="outline-total">${total} w</span></div>
-    <div class="outline-list">${items}</div>
-  `;
+
+  // Backlinks: scan open files for [[CurrentName]] references.
+  const baseName = a.name.replace(/\.\w+$/, "");
+  const wlPattern = "[[" + baseName;
+  const backlinks = state.files.filter(f => f.id !== a.id && f.content && f.content.includes(wlPattern));
+  if (backlinks.length) {
+    const blItems = backlinks.map(f => `
+      <div class="outline-item backlink-item" data-switch-id="${f.id}" title="${escapeHtml(f.path || f.name)}">
+        <span>${escapeHtml(f.name)}</span>
+      </div>
+    `).join("");
+    html += `<div class="outline-section-title">Backlinks <span class="outline-total">${backlinks.length}</span></div>${blItems}`;
+  }
+
+  els.outline.innerHTML = html;
 }
 
 /// extractHeadings + sectional word counts (everything until the next heading
@@ -1408,6 +1437,124 @@ function fmtSession(ms) {
   return Math.floor(m / 60) + "h " + (m % 60) + "m";
 }
 
+// ---------- Markdown linting ----------
+function lintMarkdown(content) {
+  const issues = [];
+  const lines = content.split("\n");
+  let fenceDepth = 0;
+  let blankRun = 0;
+  const headingSeen = new Map();
+
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    const lineNo = i + 1;
+
+    const fenceM = ln.match(/^(`{3,}|~{3,})/);
+    if (fenceM) {
+      if (fenceDepth === 0) {
+        fenceDepth = fenceM[1].length;
+      } else if (fenceM[1].length >= fenceDepth) {
+        fenceDepth = 0;
+      }
+      blankRun = 0;
+      continue;
+    }
+    if (fenceDepth > 0) { blankRun = 0; continue; }
+
+    // ATX heading without space after #
+    if (/^#{1,6}[^#\s]/.test(ln)) {
+      issues.push({ line: lineNo, msg: "Heading missing space after #" });
+    }
+
+    // Duplicate headings
+    const hM = ln.match(/^#{1,6}\s+(.*)/);
+    if (hM) {
+      const key = hM[1].trim().toLowerCase();
+      if (headingSeen.has(key)) {
+        issues.push({ line: lineNo, msg: `Duplicate heading "${hM[1].trim()}"` });
+      } else {
+        headingSeen.set(key, lineNo);
+      }
+    }
+
+    // Excess blank lines (>2 consecutive)
+    if (ln.trim() === "") {
+      blankRun++;
+      if (blankRun === 3) {
+        issues.push({ line: lineNo, msg: "More than two consecutive blank lines" });
+      }
+    } else {
+      blankRun = 0;
+    }
+  }
+
+  if (fenceDepth > 0) {
+    issues.push({ line: lines.length, msg: "Unclosed code fence" });
+  }
+
+  return issues;
+}
+
+function scheduleLint() {
+  clearTimeout(_lintTimer);
+  _lintTimer = setTimeout(() => {
+    const a = activeFile();
+    _lintIssues = a ? lintMarkdown(a.content) : [];
+    renderStatus();
+  }, 800);
+}
+
+function toggleLintPanel(force) {
+  __lintPanelOpen = typeof force === "boolean" ? force : !__lintPanelOpen;
+  renderLintPanel();
+}
+
+function renderLintPanel() {
+  let panel = document.getElementById("lint-panel");
+  if (!panel) {
+    panel = document.createElement("div");
+    panel.id = "lint-panel";
+    panel.className = "lint-panel";
+    els.app.appendChild(panel);
+  }
+  panel.classList.toggle("open", __lintPanelOpen);
+  if (!__lintPanelOpen) return;
+
+  const rows = _lintIssues.map(iss => `
+    <div class="lint-row" data-lint-line="${iss.line}">
+      <span class="lint-loc">L${iss.line}</span>
+      <span class="lint-msg">${escapeHtml(iss.msg)}</span>
+    </div>
+  `).join("");
+  panel.innerHTML = `
+    <div class="lint-head">
+      <span>Lint — ${_lintIssues.length ? _lintIssues.length + " issue" + (_lintIssues.length !== 1 ? "s" : "") : "no issues"}</span>
+      <button class="icon-btn" id="btn-lint-close">${icon("x", 13)}</button>
+    </div>
+    ${rows ? `<div class="lint-body">${rows}</div>` : ""}
+  `;
+  document.getElementById("btn-lint-close").addEventListener("click", () => toggleLintPanel(false));
+  panel.querySelectorAll("[data-lint-line]").forEach(row => {
+    row.addEventListener("click", () => { jumpToLine(+row.dataset.lintLine); toggleLintPanel(false); });
+  });
+}
+
+function jumpToLine(lineNo) {
+  if (state.mode === "view") setMode("split");
+  requestAnimationFrame(() => {
+    const ta = document.getElementById("editor-area");
+    if (!ta) return;
+    const lines = ta.value.split("\n");
+    let offset = 0;
+    for (let i = 0; i < lineNo - 1 && i < lines.length; i++) offset += lines[i].length + 1;
+    ta.focus();
+    ta.setSelectionRange(offset, offset);
+    const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+    const editor = ta.closest(".editor");
+    if (editor) editor.scrollTo({ top: Math.max(0, (lineNo - 1) * lh - editor.clientHeight / 3) });
+  });
+}
+
 function renderStatus() {
   const a = activeFile();
   const t = state.settings;
@@ -1426,6 +1573,9 @@ function renderStatus() {
   const sessionSpan = (_sessionStart !== null)
     ? `<span class="group">↑ ${fmtSession(Date.now() - _sessionStart)}</span>`
     : "";
+  const lintSpan = _lintIssues.length
+    ? `<span class="group lint-indicator" id="lint-indicator" title="${_lintIssues.length} lint issue${_lintIssues.length !== 1 ? "s" : ""}">● ${_lintIssues.length}</span>`
+    : "";
   els.statusbar.innerHTML = `
     <span class="group">${icon("file-text", 12)} ${escapeHtml(a.path || a.name)}</span>
     <span class="sep"></span>
@@ -1435,6 +1585,7 @@ function renderStatus() {
     <span class="right">
       <span class="group">${words.toLocaleString()} words</span>
       ${sessionSpan}
+      ${lintSpan}
       <span class="group">${icon("clock", 11)} ${minutes} min read</span>
       <span class="group">${THEMES.find(x => x.id === t.theme)?.label || ""}</span>
     </span>
@@ -1818,6 +1969,13 @@ els.app.addEventListener("click", (e) => {
   // outline jump
   const jump = e.target.closest("[data-jump]");
   if (jump) { jumpToHeading(jump.dataset.jump); return; }
+
+  // outline backlink — switch to that file
+  const bl = e.target.closest("[data-switch-id]");
+  if (bl) { setActive(bl.dataset.switchId); return; }
+
+  // lint indicator in statusbar
+  if (e.target.closest("#lint-indicator")) { toggleLintPanel(); return; }
 });
 
 els.app.addEventListener("contextmenu", (e) => {
@@ -2218,6 +2376,23 @@ els.content.addEventListener("keyup", (e) => {
 els.content.addEventListener("click", (e) => {
   if (e.target.id === "editor-area" && state.settings.typewriter) applyTypewriter();
   if (e.target.id === "editor-area") applyFocusMode();
+
+  // Wikilink navigation in preview
+  const wl = e.target.closest(".wikilink");
+  if (wl) {
+    e.preventDefault();
+    const target = wl.dataset.target;
+    const match = resolveWikilink(target);
+    if (!match) { showWlToast(`"${target}" not found`); return; }
+    const existing = state.files.find(f => f.path === match.path);
+    if (existing) {
+      setActive(existing.id);
+    } else if (invoke) {
+      invoke("read_file", { path: match.path })
+        .then(content => adoptOpenedFile({ path: match.path, name: match.name, content }))
+        .catch(() => showWlToast(`Could not open "${target}"`));
+    }
+  }
 });
 
 // Find bar
@@ -2263,6 +2438,7 @@ const SHORTCUTS = [
   { combo: "Mod+P",         cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
   { combo: "Mod+Shift+P",   cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
   { combo: "Mod+Shift+E",   cmdId: "switcher",       label: "Quick file switcher",    run: () => toggleSwitcher() },
+  { combo: "Mod+Shift+L",   cmdId: "lint",           label: "Lint panel",             run: () => toggleLintPanel() },
   { combo: "Mod+=",         cmdId: "size-up",        label: "Increase body size",     run: () => setTweak("bodySize", Math.min(22, state.settings.bodySize + 1)) },
   { combo: "Mod++",         cmdId: "size-up",        label: "Increase body size",     run: () => setTweak("bodySize", Math.min(22, state.settings.bodySize + 1)) },
   { combo: "Mod+-",         cmdId: "size-down",      label: "Decrease body size",     run: () => setTweak("bodySize", Math.max(13, state.settings.bodySize - 1)) },
@@ -2399,6 +2575,8 @@ function setActive(id) {
   state.activeHeading = null;
   _sessionStart = null;
   _sessionLastEdit = null;
+  _lintIssues = [];
+  clearTimeout(_lintTimer);
   renderAll();
   watchActive();
   attachScrollSync();
@@ -2585,6 +2763,7 @@ function onAfterEdit() {
   // Expensive re-renders (full markdown parse + outline scan) are debounced
   // so rapid keystrokes collapse into a single render pass.
   schedulePreviewRender();
+  scheduleLint();
   saveDraftsThrottled();
   scheduleAutoSave();
   scheduleHistorySnapshot();
@@ -2746,6 +2925,7 @@ const _STATIC_CMDS = [
   { id: "settings",   label: "Open Settings panel (Ctrl+,)", kw: "settings preferences settings", run: () => toggleSettings(true) },
   { id: "palette",  label: "Show command palette (Ctrl+P)", kw: "command palette", run: () => togglePalette(true) },
   { id: "switcher", label: "File: Quick switcher", kw: "jump open file switch", run: () => toggleSwitcher() },
+  { id: "lint", label: "View: Lint issues (Ctrl+Shift+L)", kw: "lint issues errors warnings markdown", run: () => toggleLintPanel() },
 
   // Typography quick steps
   { id: "size-up",    label: "Type: Increase body size", kw: "font size larger bigger", run: () => setTweak("bodySize", Math.min(22, state.settings.bodySize + 1)) },
@@ -3022,6 +3202,33 @@ function flattenTree(node, out) {
   } else if (node.children) {
     for (const child of node.children) flattenTree(child, out);
   }
+}
+
+function flattenFolderFiles() {
+  const out = [];
+  if (state.folder && state.folder.tree) flattenTree(state.folder.tree, out);
+  return out;
+}
+
+function resolveWikilink(target) {
+  const norm = s => s.toLowerCase().replace(/\.\w+$/, "");
+  const t = norm(target);
+  return flattenFolderFiles().find(f => norm(f.name) === t) || null;
+}
+
+let __wlToastTimer = null;
+function showWlToast(msg) {
+  let toast = document.getElementById("wl-toast");
+  if (!toast) {
+    toast = document.createElement("div");
+    toast.id = "wl-toast";
+    toast.className = "wl-toast";
+    document.body.appendChild(toast);
+  }
+  toast.textContent = msg;
+  toast.classList.add("visible");
+  clearTimeout(__wlToastTimer);
+  __wlToastTimer = setTimeout(() => toast.classList.remove("visible"), 2500);
 }
 
 function switcherFiles() {
