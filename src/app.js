@@ -5,6 +5,14 @@
 const tauri = window.__TAURI__ || {};
 const invoke = tauri.core ? tauri.core.invoke : null;
 
+function openUrl(url) {
+  if (tauri.opener?.openUrl) {
+    tauri.opener.openUrl(url);
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
 // ---------- Constants ----------
 const THEMES = [
   { id: "eggshell",      label: "Eggshell",      mood: "Default light" },
@@ -71,6 +79,7 @@ const TWEAK_DEFAULTS = {
   recents: [],               // [{ path, name, lastOpened }] persisted across sessions
   commands: [],              // user-defined custom commands
   folderRoot: "",            // last-opened folder; reloads on next launch
+  pinnedPaths: [],           // paths of pinned tabs, restored across sessions
 };
 
 const TOOLTIPS = {
@@ -121,7 +130,7 @@ function saveSettings() {
 
 function newFile({ name, path = null, content = "" }) {
   const id = "f" + (nextId++);
-  const f = { id, name, path, content, dirty: false, history: [], historyIndex: -1 };
+  const f = { id, name, path, content, dirty: false, pinned: false, history: [], historyIndex: -1 };
   pushHistory(f, { force: true });
   return f;
 }
@@ -178,6 +187,16 @@ marked.use({
       const cls = `hljs${language ? " language-" + language : ""}`;
       const label = language ? `<span class="lang-label">${escapeHtmlBasic(language)}</span>` : "";
       return `<pre>${label}<code class="${cls}">${body}</code></pre>\n`;
+    },
+    blockquote({ text }) {
+      const m = text.match(/^<p>\[!(NOTE|TIP|WARNING|CAUTION|IMPORTANT)\]/i);
+      if (!m) return `<blockquote>${text}</blockquote>\n`;
+      const type = m[1].toUpperCase();
+      const hues = { NOTE: 210, TIP: 145, WARNING: 40, CAUTION: 25, IMPORTANT: 345 };
+      const icons = { NOTE: "ℹ️", TIP: "💡", WARNING: "⚠️", CAUTION: "🔥", IMPORTANT: "❗" };
+      const hue = hues[type];
+      const body = text.replace(/^<p>\[!(?:NOTE|TIP|WARNING|CAUTION|IMPORTANT)\](<br\s*\/?>)?/i, "<p>").replace(/^<p><\/p>/, "");
+      return `<div class="callout callout-${type.toLowerCase()}" style="--callout-hue:${hue}"><div class="callout-header">${icons[type]} ${type}</div><div class="callout-body">${body}</div></div>\n`;
     },
   },
   extensions: [
@@ -278,9 +297,62 @@ async function runMermaid() {
 }
 
 function renderMarkdown(src) {
-  const html = marked.parse(src || "");
+  src = src || "";
+
+  let fmCard = "";
+  const fmMatch = src.match(/^---\r?\n([\s\S]*?)\n---(?:\r?\n|$)/);
+  if (fmMatch) {
+    src = src.slice(fmMatch[0].length);
+    const fields = new Map();
+    for (const line of fmMatch[1].split("\n")) {
+      if (!line.trim() || line.trim().startsWith("#")) continue;
+      const colon = line.indexOf(":");
+      if (colon < 1) continue;
+      const k = line.slice(0, colon).trim();
+      const v = line.slice(colon + 1).trim();
+      if (k && !fields.has(k)) fields.set(k, v);
+    }
+    if (fields.size) {
+      const title = fields.get("title");
+      const titleHtml = title ? `<div class="fm-title">${escapeHtmlBasic(title)}</div>` : "";
+      const otherEntries = [...fields.entries()].filter(([k]) => k !== "title");
+      const dlHtml = otherEntries.length
+        ? `<dl class="fm-fields">${otherEntries.map(([k, v]) => `<dt>${escapeHtmlBasic(k)}</dt><dd>${escapeHtmlBasic(v)}</dd>`).join("")}</dl>`
+        : "";
+      fmCard = `<div class="frontmatter-card">${titleHtml}${dlHtml}</div>`;
+    }
+  }
+
+  const defs = new Map();
+  const order = [];
+  src = src.replace(/^\[\^([^\]]+)\]:[ \t]+([\s\S]*?)(?=\n(?!\s)|\n\[\^|\n---|\n#{1,6}\s|$)/gm, (_, id, text) => {
+    if (!defs.has(id)) defs.set(id, text.replace(/\n[ \t]{2,}/g, " ").trim());
+    return "";
+  });
+
+  let refIndex = 0;
+  const indexMap = new Map();
+  src = src.replace(/\[\^([^\]]+)\]/g, (_, id) => {
+    if (!indexMap.has(id)) {
+      indexMap.set(id, ++refIndex);
+      order.push(id);
+    }
+    const n = indexMap.get(id);
+    return `<sup class="fn-ref"><a href="#fn-${id}" id="fnref-${id}">[${n}]</a></sup>`;
+  });
+
+  let html = marked.parse(src);
+
+  if (order.length) {
+    const lis = order.map(id => {
+      const text = defs.has(id) ? marked.parseInline(defs.get(id)) : "";
+      return `<li id="fn-${id}">${text}<a href="#fnref-${id}" class="fn-back" aria-label="Back">↩</a></li>`;
+    }).join("");
+    html += `<section class="footnotes" aria-label="Footnotes"><hr class="footnote-sep"><ol>${lis}</ol></section>`;
+  }
+
   const headings = extractHeadings(src || "");
-  return { html, headings };
+  return { html: fmCard + html, headings };
 }
 
 function slug(text) {
@@ -303,6 +375,16 @@ function extractHeadings(src) {
 const root = document.getElementById("root");
 root.innerHTML = `
 <div class="app" id="app">
+  <div class="titlebar" id="titlebar">
+    <div class="tb-controls">
+      <button class="tb-dot close" id="btn-win-close" title="Close"></button>
+      <button class="tb-dot min"   id="btn-win-min"   title="Minimize"></button>
+      <button class="tb-dot max"   id="btn-win-max"   title="Maximize"></button>
+    </div>
+    <div class="tb-title" id="tb-title">
+      <span class="tb-app-name">simple-mark</span>
+    </div>
+  </div>
   <div class="toolbar" id="toolbar">
     <div class="tb-left">
       <button class="icon-btn" id="btn-sidebar" title="Toggle sidebar (Ctrl+B)">${icon("sidebar")}</button>
@@ -387,6 +469,8 @@ root.innerHTML = `
 const $ = (id) => document.getElementById(id);
 const els = {
   app:        $("app"),
+  titlebar:   $("titlebar"),
+  tbTitle:    $("tb-title"),
   toolbar:    $("toolbar"),
   tabs:       $("tabs"),
   sidebar:    $("sidebar"),
@@ -402,6 +486,17 @@ const els = {
   settingsOverlay:  $("settings-overlay"),
   settingsBody:     $("settings-body"),
 };
+
+// ---------- Window controls ----------
+(function setupWindowControls() {
+  const winApi = window.__TAURI__ && window.__TAURI__.window;
+  const getCurrent = winApi && (winApi.getCurrentWindow || winApi.getCurrent);
+  if (!getCurrent) return;
+  const win = getCurrent();
+  $("btn-win-close").addEventListener("click", () => win.close());
+  $("btn-win-min").addEventListener("click",   () => win.minimize());
+  $("btn-win-max").addEventListener("click",   () => win.toggleMaximize());
+})();
 
 // ---------- Apply settings (CSS custom props + data-attrs) ----------
 let _customThemeKeys = new Set();
@@ -454,6 +549,7 @@ function applySettings() {
   for (const k of _customThemeKeys) if (!next.has(k)) r.style.removeProperty(k);
   _customThemeKeys = next;
 
+  els.titlebar.classList.toggle("chrome-hidden", !t.showChrome);
   els.toolbar.classList.toggle("chrome-hidden", !t.showChrome);
   els.statusbar.classList.toggle("chrome-hidden", !t.showChrome);
   els.sidebar.classList.toggle("collapsed", !t.showSidebar);
@@ -624,10 +720,12 @@ function adoptOpenedFile(file) {
   if (existing) {
     existing.content = file.content;
     existing.dirty = false;
+    if (file.path && (state.settings.pinnedPaths || []).includes(file.path)) existing.pinned = true;
     if (!state.openTabs.includes(existing.id)) state.openTabs.push(existing.id);
     state.activeId = existing.id;
   } else {
     const f = newFile({ name: file.name, path: file.path, content: file.content });
+    if (file.path && (state.settings.pinnedPaths || []).includes(file.path)) f.pinned = true;
     state.files.push(f);
     state.openTabs.push(f.id);
     state.activeId = f.id;
@@ -912,31 +1010,100 @@ async function importSettings() {
   }
 }
 
+function pinTab(id) {
+  const f = state.files.find(x => x.id === id);
+  if (!f) return;
+  f.pinned = true;
+  if (f.path && !(state.settings.pinnedPaths || []).includes(f.path)) {
+    state.settings.pinnedPaths = [...(state.settings.pinnedPaths || []), f.path];
+    saveSettings();
+  }
+  renderTabs();
+}
+
+function unpinTab(id) {
+  const f = state.files.find(x => x.id === id);
+  if (!f) return;
+  f.pinned = false;
+  if (f.path) {
+    state.settings.pinnedPaths = (state.settings.pinnedPaths || []).filter(p => p !== f.path);
+    saveSettings();
+  }
+  renderTabs();
+}
+
+function showTabMenu(id, pinned, x, y) {
+  document.querySelector(".tab-ctx-menu")?.remove();
+  const menu = document.createElement("div");
+  menu.className = "tab-ctx-menu";
+  menu.style.left = x + "px";
+  menu.style.top = y + "px";
+
+  const pinItem = document.createElement("div");
+  pinItem.className = "tab-ctx-item";
+  pinItem.textContent = pinned ? "Unpin tab" : "Pin tab";
+  pinItem.onclick = () => { pinned ? unpinTab(id) : pinTab(id); menu.remove(); };
+
+  const closeItem = document.createElement("div");
+  closeItem.className = "tab-ctx-item" + (pinned ? " disabled" : "");
+  closeItem.textContent = "Close tab";
+  if (!pinned) closeItem.onclick = () => { closeTab(id); menu.remove(); };
+
+  const closeOthers = document.createElement("div");
+  closeOthers.className = "tab-ctx-item";
+  closeOthers.textContent = "Close other tabs";
+  closeOthers.onclick = () => {
+    const others = state.openTabs.filter(t => t !== id);
+    for (const t of others) {
+      const tf = state.files.find(x => x.id === t);
+      if (!tf || !tf.pinned) closeTab(t);
+    }
+    menu.remove();
+  };
+
+  menu.append(pinItem, closeItem, closeOthers);
+  document.body.append(menu);
+
+  const onDocClick = () => { menu.remove(); document.removeEventListener("click", onDocClick); document.removeEventListener("keydown", onDocKey); };
+  const onDocKey = (e) => { if (e.key === "Escape") { menu.remove(); document.removeEventListener("click", onDocClick); document.removeEventListener("keydown", onDocKey); } };
+  document.addEventListener("click", onDocClick, { once: true });
+  document.addEventListener("keydown", onDocKey, { once: true });
+}
+
 // ---------- Renderers ----------
 function renderTitle() {
   const a = activeFile();
   const title = a ? `${a.name}${a.dirty ? " •" : ""} — simple-mark` : "simple-mark";
-  // Sync OS window title via Tauri (no-op outside the Tauri runtime).
   const winApi = window.__TAURI__ && window.__TAURI__.window;
   const getCurrent = winApi && (winApi.getCurrentWindow || winApi.getCurrent);
   if (getCurrent) {
     try { getCurrent().setTitle(title); } catch (_) {}
   }
   document.title = title;
+  if (a) {
+    els.tbTitle.innerHTML = `<span class="tb-doc-name">${escapeHtml(a.name)}${a.dirty ? '<span class="tb-dirty"> •</span>' : ""}</span><span class="tb-sep">—</span><span class="tb-app-name">simple-mark</span>`;
+  } else {
+    els.tbTitle.innerHTML = `<span class="tb-app-name">simple-mark</span>`;
+  }
 }
 
 function renderTabs() {
-  els.tabs.innerHTML = state.openTabs.map(id => {
+  const pinned = state.openTabs.filter(id => { const f = state.files.find(x => x.id === id); return f && f.pinned; });
+  const unpinned = state.openTabs.filter(id => { const f = state.files.find(x => x.id === id); return !f || !f.pinned; });
+  const sorted = [...pinned, ...unpinned];
+  els.tabs.innerHTML = sorted.map(id => {
     const f = state.files.find(x => x.id === id);
     if (!f) return "";
     const active = id === state.activeId ? " active" : "";
     return `
-      <div class="tab${active}" data-id="${f.id}">
+      <div class="tab${active}" data-id="${f.id}" data-pinned="${f.pinned}">
         ${f.dirty
           ? '<span class="tab-dirty"></span>'
           : `<span class="sb-icon" style="color: var(--t-fg-3); width:12px;height:12px;">${icon("file-text", 12)}</span>`}
         <span class="tab-name">${escapeHtml(f.name)}</span>
-        <button class="tab-close" data-id="${f.id}" title="Close">${icon("x", 11)}</button>
+        ${f.pinned
+          ? `<span class="tab-pin">${icon("pin", 11)}</span>`
+          : `<button class="tab-close" data-id="${f.id}" title="Close">${icon("x", 11)}</button>`}
       </div>
     `;
   }).join("");
@@ -1577,6 +1744,16 @@ els.app.addEventListener("click", (e) => {
   if (jump) { jumpToHeading(jump.dataset.jump); return; }
 });
 
+els.app.addEventListener("contextmenu", (e) => {
+  const tab = e.target.closest(".tab[data-id]");
+  if (!tab) return;
+  e.preventDefault();
+  const id = tab.dataset.id;
+  const f = state.files.find(x => x.id === id);
+  if (!f) return;
+  showTabMenu(id, f.pinned, e.clientX, e.clientY);
+});
+
 document.getElementById("btn-settings").onclick = () => toggleSettings();
 document.getElementById("btn-settings-close").onclick = () => toggleSettings(false);
 els.settingsOverlay.onclick = () => toggleSettings(false);
@@ -2039,6 +2216,7 @@ function setActive(id) {
 
 async function closeTab(id) {
   const f = state.files.find(x => x.id === id);
+  if (f && f.pinned) return;
   if (f && f.dirty && !f.ephemeral) {
     const choice = await showDialog(
       `<strong>"${escapeHtml(f.name)}"</strong> has unsaved changes. What would you like to do?`,
