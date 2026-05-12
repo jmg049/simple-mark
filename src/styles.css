@@ -2288,40 +2288,14 @@ body {
   padding-left: 76px;
 }
 
-.hl-wrap {
-  position: relative;
-}
-
-.hl {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  min-height: 100%;
-  margin: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
-  font-family: var(--md-body-font, var(--font-sans));
-  font-size: var(--md-body-size, 16px);
-  line-height: var(--md-line-height, 1.65);
-  white-space: pre-wrap;
-  word-wrap: break-word;
-  pointer-events: none;
-  user-select: none;
-  color: var(--t-fg-1);
-  overflow: hidden;
-}
-
 .editor-textarea {
-  position: relative;
   width: 100%;
   min-height: calc(100vh - 240px);
   resize: none;
   border: none;
   outline: none;
   background: transparent;
-  color: transparent;
+  color: var(--t-fg-1);
   font-family: var(--md-body-font, var(--font-sans));
   font-size: var(--md-body-size, 16px);
   line-height: var(--md-line-height, 1.65);
@@ -2333,24 +2307,6 @@ body {
 .editor-textarea::selection {
   background: var(--t-selection);
 }
-
-/* Markdown syntax highlight token colours */
-.sh-hashes        { color: var(--t-fg-3); }
-.sh-h1            { color: var(--t-fg-1); font-weight: 700; }
-.sh-h2            { color: var(--t-fg-1); font-weight: 700; }
-.sh-h3, .sh-h4,
-.sh-h5, .sh-h6    { color: var(--t-fg-2); font-weight: 600; }
-.sh-bold          { color: var(--t-fg-1); font-weight: 700; }
-.sh-italic        { color: var(--t-fg-1); font-style: italic; }
-.sh-code-inline   { color: var(--t-code-fg); background: var(--t-code-bg); border-radius: 3px; }
-.sh-fence         { color: var(--t-fg-3); }
-.sh-code-block    { color: var(--t-fg-2); }
-.sh-bq            { color: var(--t-blockquote-fg); }
-.sh-hr            { color: var(--t-fg-3); }
-.sh-list-marker   { color: var(--t-accent); }
-.sh-link          { color: var(--t-link); }
-.sh-img           { color: var(--t-link); }
-.sh-strike        { color: var(--t-fg-3); text-decoration: line-through; }
 
 .editor-gutter {
   position: absolute;
