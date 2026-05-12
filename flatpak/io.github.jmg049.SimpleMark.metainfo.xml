@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.jmg049.SimpleMark</id>
+  <name>simple-mark</name>
+  <summary>A focused markdown reader and editor</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+
+  <description>
+    <p>
+      simple-mark is a focused markdown reader and editor. It supports full
+      CommonMark and GitHub Flavored Markdown, syntax highlighting for 189
+      languages via highlight.js, Mermaid diagram rendering, KaTeX math,
+      and raw HTML with CSS custom property support for theme-aware layouts.
+    </p>
+    <p>Features include:</p>
+    <ul>
+      <li>View, split, and edit modes</li>
+      <li>Table of contents sidebar</li>
+      <li>Find and replace with regex support</li>
+      <li>Multiple themes and custom accents</li>
+      <li>Markdown syntax highlighting in the editor</li>
+      <li>Tab-based multi-file editing</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">io.github.jmg049.SimpleMark.desktop</launchable>
+
+  <url type="homepage">https://github.com/jmg049/simple-mark</url>
+  <url type="bugtracker">https://github.com/jmg049/simple-mark/issues</url>
+  <url type="vcs-browser">https://github.com/jmg049/simple-mark</url>
+
+  <developer id="io.github.jmg049">
+    <name>Jack Geraghty</name>
+  </developer>
+
+  <categories>
+    <category>TextEditor</category>
+    <category>Office</category>
+  </categories>
+
+  <keywords>
+    <keyword>markdown</keyword>
+    <keyword>editor</keyword>
+    <keyword>reader</keyword>
+    <keyword>notes</keyword>
+  </keywords>
+
+  <provides>
+    <binary>simple-mark</binary>
+  </provides>
+
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+
+  <releases>
+    <release version="0.1.0" date="2026-05-12">
+      <description>
+        <p>Initial release.</p>
+      </description>
+    </release>
+  </releases>
+
+  <content_rating type="oars-1.1"/>
+</component>

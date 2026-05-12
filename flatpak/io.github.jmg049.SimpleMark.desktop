@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=simple-mark
+Comment=A focused markdown reader and editor
+Exec=simple-mark
+Icon=io.github.jmg049.SimpleMark
+Type=Application
+Categories=Office;TextEditor;
+Terminal=false
+StartupWMClass=simple-mark
+MimeType=text/markdown;text/plain;
