@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Wikilinks: `[[Note Name]]` and `[[Note Name|Label]]` syntax renders as clickable links in preview; clicking opens the target file from the active folder, with a toast if the file is not found; the outline panel shows a Backlinks section listing open files that reference the current document
+- Lint panel (`Ctrl+Shift+L`): on-demand markdown linter surfaces unclosed code fences, headings missing a space after `#`, more than two consecutive blank lines, and duplicate heading text; clicking any row jumps to that line in the editor
+- Writing session timer in the status bar: tracks active editing time per session; resets after 5 minutes of inactivity or when switching files
 - Callout/admonition blocks: `> [!NOTE]`, `> [!TIP]`, `> [!WARNING]`, `> [!CAUTION]`, `> [!IMPORTANT]` render as styled cards with colour-coded borders and emoji headers
 - Footnote rendering: `[^id]` inline references and `[^id]: text` definitions are numbered on first use and appended as a linked footnotes section
 - Frontmatter card: YAML `---` blocks at the start of a document are parsed and rendered as a metadata card above the document body instead of raw text
@@ -19,6 +22,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Removed toolbar backdrop blur and CSS smooth-scroll to fix scroll and transition jank on Linux/WebKitGTK; programmatic smooth scrolling (e.g. outline jump-to-heading) is unaffected
 - Find bar no longer lags on large documents — highlight updates are debounced so the DOM tree walk fires at most once per 50 ms while typing; command palette no longer rebuilds its full command list on every keystroke
 
 ## v0.2.0
