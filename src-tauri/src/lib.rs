@@ -1,0 +1,375 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
+
+#[derive(Serialize, Clone)]
+pub struct OpenedFile {
+    path: String,
+    name: String,
+    content: String,
+}
+
+#[derive(Default)]
+struct WatcherState {
+    watcher: Mutex<Option<RecommendedWatcher>>,
+    /// (path, last_emit_time) used to debounce notify's chatty event stream.
+    last: Arc<Mutex<Option<(PathBuf, Instant)>>>,
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Untitled")
+        .to_string()
+}
+
+#[tauri::command]
+async fn open_file_at(path: String) -> Result<OpenedFile, String> {
+    let p = PathBuf::from(&path);
+    let content = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+    Ok(OpenedFile {
+        path: p.to_string_lossy().to_string(),
+        name: file_name(&p),
+        content,
+    })
+}
+
+#[tauri::command]
+async fn pick_and_open(app: AppHandle) -> Result<Option<OpenedFile>, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
+    app.dialog()
+        .file()
+        .add_filter("Markdown", &["md", "markdown", "mdx", "txt"])
+        .pick_file(move |file| {
+            let path = file.and_then(|fp| fp.into_path().ok());
+            let _ = tx.send(path);
+        });
+
+    let path = rx.recv().map_err(|e| e.to_string())?;
+    match path {
+        None => Ok(None),
+        Some(p) => {
+            let content = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+            Ok(Some(OpenedFile {
+                path: p.to_string_lossy().to_string(),
+                name: file_name(&p),
+                content,
+            }))
+        }
+    }
+}
+
+#[tauri::command]
+async fn save_file(path: String, content: String) -> Result<(), String> {
+    std::fs::write(&path, content).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pick_save_path(
+    app: AppHandle,
+    default_name: Option<String>,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
+    let mut dlg = app
+        .dialog()
+        .file()
+        .add_filter("Markdown", &["md", "markdown"]);
+    if let Some(name) = default_name {
+        dlg = dlg.set_file_name(&name);
+    }
+    dlg.save_file(move |file| {
+        let path = file.and_then(|fp| fp.into_path().ok());
+        let _ = tx.send(path);
+    });
+
+    let path = rx.recv().map_err(|e| e.to_string())?;
+    Ok(path.map(|p| p.to_string_lossy().to_string()))
+}
+
+/// Read a UTF-8 file at `path`. Used by the settings import flow.
+#[tauri::command]
+async fn read_text_file(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|e| e.to_string())
+}
+
+/// Settings-export dialog: same shape as `pick_save_path` but with a JSON
+/// extension filter.
+#[tauri::command]
+async fn pick_save_json(
+    app: AppHandle,
+    default_name: Option<String>,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
+    let mut dlg = app.dialog().file().add_filter("JSON", &["json"]);
+    if let Some(name) = default_name {
+        dlg = dlg.set_file_name(&name);
+    }
+    dlg.save_file(move |file| {
+        let _ = tx.send(file.and_then(|fp| fp.into_path().ok()));
+    });
+    Ok(rx
+        .recv()
+        .map_err(|e| e.to_string())?
+        .map(|p| p.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+async fn pick_open_json(app: AppHandle) -> Result<Option<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
+    app.dialog()
+        .file()
+        .add_filter("JSON", &["json"])
+        .pick_file(move |file| {
+            let _ = tx.send(file.and_then(|fp| fp.into_path().ok()));
+        });
+    Ok(rx
+        .recv()
+        .map_err(|e| e.to_string())?
+        .map(|p| p.to_string_lossy().to_string()))
+}
+
+/// Save a base64-encoded blob next to `doc_path`, inside an `assets/` folder.
+/// Returns the relative path you can drop straight into a `![...](...)`.
+#[tauri::command]
+async fn save_asset_next_to(
+    doc_path: Option<String>,
+    suggested_name: String,
+    data_b64: String,
+) -> Result<String, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_b64.as_bytes())
+        .map_err(|e| format!("base64 decode: {e}"))?;
+
+    let doc = match doc_path {
+        Some(p) => PathBuf::from(p),
+        None => return Err("save the document first so I know where to put the image".into()),
+    };
+    let parent = doc
+        .parent()
+        .ok_or_else(|| "document has no parent directory".to_string())?
+        .to_path_buf();
+    let assets = parent.join("assets");
+    std::fs::create_dir_all(&assets).map_err(|e| e.to_string())?;
+
+    let mut target = assets.join(&suggested_name);
+    let mut n = 1;
+    while target.exists() {
+        let stem = Path::new(&suggested_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image");
+        let ext = Path::new(&suggested_name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("png");
+        target = assets.join(format!("{stem}-{n}.{ext}"));
+        n += 1;
+    }
+    std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
+    Ok(format!(
+        "assets/{}",
+        target.file_name().unwrap().to_string_lossy()
+    ))
+}
+
+/// Watch `path` for external modifications. Drops any previous watcher.
+/// Emits `file-changed` with the watched path on modify/create events
+/// (debounced to ~250ms to absorb notify's bursty events).
+#[tauri::command]
+fn watch_file(
+    app: AppHandle,
+    path: String,
+    state: tauri::State<'_, WatcherState>,
+) -> Result<(), String> {
+    let mut guard = state.watcher.lock().map_err(|e| e.to_string())?;
+    *guard = None;
+
+    let app_clone = app.clone();
+    let watched = PathBuf::from(&path);
+    let last_handle = state.last.clone();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+        let Ok(event) = res else { return };
+        if !(event.kind.is_modify() || event.kind.is_create()) {
+            return;
+        }
+        // debounce
+        let mut last = match last_handle.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        let now = Instant::now();
+        if let Some((p, t)) = last.as_ref() {
+            if p == &watched && now.duration_since(*t) < Duration::from_millis(250) {
+                return;
+            }
+        }
+        *last = Some((watched.clone(), now));
+        drop(last);
+        let _ = app_clone.emit("file-changed", watched.to_string_lossy().to_string());
+    })
+    .map_err(|e| e.to_string())?;
+
+    let p = Path::new(&path);
+    let target = if p.is_file() { p.parent().unwrap_or(p) } else { p };
+    watcher
+        .watch(target, RecursiveMode::NonRecursive)
+        .map_err(|e| e.to_string())?;
+    *guard = Some(watcher);
+    Ok(())
+}
+
+#[tauri::command]
+fn unwatch_file(state: tauri::State<'_, WatcherState>) -> Result<(), String> {
+    state
+        .watcher
+        .lock()
+        .map_err(|e| e.to_string())?
+        .take();
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct DirNode {
+    name: String,
+    path: String,
+    is_dir: bool,
+    children: Vec<DirNode>,
+}
+
+const MD_EXTS: &[&str] = &["md", "markdown", "mdx", "txt"];
+const SKIP_DIRS: &[&str] = &[
+    "node_modules",
+    ".git",
+    "target",
+    "dist",
+    "build",
+    ".next",
+    ".cache",
+    "__pycache__",
+];
+
+fn walk_dir(root: &Path, depth: usize) -> Vec<DirNode> {
+    if depth > 8 {
+        return vec![]; // protect against infinite symlinks
+    }
+    let mut out = Vec::new();
+    let entries = match std::fs::read_dir(root) {
+        Ok(e) => e,
+        Err(_) => return out,
+    };
+    let mut items: Vec<_> = entries.flatten().collect();
+    items.sort_by_key(|e| (!e.path().is_dir(), e.file_name()));
+    for e in items {
+        let path = e.path();
+        let name = match path.file_name().and_then(|s| s.to_str()) {
+            Some(n) => n.to_string(),
+            None => continue,
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            if SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            let children = walk_dir(&path, depth + 1);
+            // Only surface a folder if it (eventually) contains a markdown file.
+            if !children.is_empty() {
+                out.push(DirNode {
+                    name,
+                    path: path.to_string_lossy().to_string(),
+                    is_dir: true,
+                    children,
+                });
+            }
+        } else {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase());
+            if let Some(ext) = ext {
+                if MD_EXTS.contains(&ext.as_str()) {
+                    out.push(DirNode {
+                        name,
+                        path: path.to_string_lossy().to_string(),
+                        is_dir: false,
+                        children: vec![],
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+#[tauri::command]
+async fn list_dir(path: String) -> Result<DirNode, String> {
+    let root = PathBuf::from(&path);
+    if !root.is_dir() {
+        return Err(format!("Not a directory: {}", root.display()));
+    }
+    let name = root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Folder")
+        .to_string();
+    Ok(DirNode {
+        name,
+        path: root.to_string_lossy().to_string(),
+        is_dir: true,
+        children: walk_dir(&root, 0),
+    })
+}
+
+#[tauri::command]
+async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
+    app.dialog().file().pick_folder(move |folder| {
+        let _ = tx.send(folder.and_then(|fp| fp.into_path().ok()));
+    });
+    Ok(rx
+        .recv()
+        .map_err(|e| e.to_string())?
+        .map(|p| p.to_string_lossy().to_string()))
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(WatcherState::default())
+        .invoke_handler(tauri::generate_handler![
+            open_file_at,
+            pick_and_open,
+            save_file,
+            pick_save_path,
+            read_text_file,
+            pick_save_json,
+            pick_open_json,
+            save_asset_next_to,
+            watch_file,
+            unwatch_file,
+            list_dir,
+            pick_folder,
+        ])
+        .setup(|app| {
+            // Linux/X11 reads the window icon from _NET_WM_ICON. Bundle icons
+            // are only used by the installer / .desktop launcher — for a
+            // running window (especially under `tauri dev`) we need to set
+            // the icon explicitly. Embed the PNG at compile time so the dev
+            // binary still has it.
+            if let Some(window) = app.get_webview_window("main") {
+                let icon = tauri::include_image!("icons/icon.png");
+                let _ = window.set_icon(icon);
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

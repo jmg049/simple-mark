@@ -1,0 +1,39 @@
+/* ============================================================
+   Tokens — colors, type, spacing, fonts
+   ============================================================ */
+
+:root {
+  /* Emeralds */
+  --emerald-900: #03301f;
+  --emerald-800: #054a36;
+  --emerald-700: #055f4a;
+  --emerald-600: #065f46;
+  --emerald-500: #047857;
+  --emerald-400: #2a7a5d;
+  --emerald-300: #6aa48d;
+  --emerald-200: #b6d3c5;
+  --emerald-100: #dceae3;
+  --emerald-50:  #eef5f1;
+
+  /* Eggshell / paper */
+  --eggshell:        #f7f7f2;
+  --eggshell-warm:   #f6f3ee;
+  --eggshell-cool:   #fcfbf8;
+  --paper:           #ffffff;
+
+  /* Ink */
+  --ink-900: #111111;
+  --ink-800: #171717;
+  --ink-700: #2a2a2a;
+  --ink-600: #4b5563;
+  --ink-500: #5f5a54;
+  --ink-400: #8a857e;
+  --ink-300: #b5b1aa;
+  --ink-200: #d8d4cd;
+  --ink-100: #e9e5dd;
+
+  /* Fonts — app chrome uses system fonts; Inter/Poppins load on demand via Google Fonts */
+  --font-sans:    system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-display: system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
+  --font-mono:    ui-monospace, 'SF Mono', 'Menlo', 'Cascadia Mono', 'Roboto Mono', monospace;
+}

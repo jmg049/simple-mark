@@ -1,0 +1,139 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build — ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux
+            os: ubuntu-22.04
+            bundles: deb,rpm
+            build_args: ""
+
+          - label: macOS (Intel)
+            os: macos-13
+            bundles: dmg
+            build_args: --target x86_64-apple-darwin
+
+          - label: macOS (Apple Silicon)
+            os: macos-latest
+            bundles: dmg
+            build_args: --target aarch64-apple-darwin
+
+          - label: Windows
+            os: windows-latest
+            bundles: msi,nsis
+            build_args: ""
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          # separate cache key per target so Intel/ARM don't stomp each other
+          key: ${{ matrix.label }}
+
+      # Cache installed binaries (grass + cargo-tauri) so we don't rebuild them every run
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin
+          key: cargo-bin-${{ runner.os }}-${{ matrix.label }}-v1
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Install build tools (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          which grass       || cargo install grass
+          which cargo-tauri || cargo install tauri-cli --version "^2"
+
+      - name: Install build tools (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command grass        -ErrorAction SilentlyContinue)) { cargo install grass }
+          if (-not (Get-Command cargo-tauri  -ErrorAction SilentlyContinue)) { cargo install tauri-cli --version "^2" }
+
+      - name: Add macOS Rust target
+        if: runner.os == 'macOS'
+        run: rustup target add ${{ matrix.build_args == '--target x86_64-apple-darwin' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin' }}
+
+      - name: Build
+        run: cargo tauri build --bundles ${{ matrix.bundles }} ${{ matrix.build_args }}
+
+      # Use ** glob so artifacts are found whether or not a --target subdir exists
+      - name: Upload Linux artifacts
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundles-linux
+          path: |
+            src-tauri/target/**/bundle/deb/*.deb
+            src-tauri/target/**/bundle/rpm/*.rpm
+          if-no-files-found: error
+
+      - name: Upload macOS artifacts
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundles-${{ matrix.label }}
+          path: src-tauri/target/**/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+      - name: Upload Windows artifacts
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundles-windows
+          path: |
+            src-tauri/target/**/bundle/msi/*.msi
+            src-tauri/target/**/bundle/nsis/*.exe
+          if-no-files-found: error
+
+  # Waits for all build jobs, then creates a draft GitHub Release with every artifact attached.
+  # Publish it manually once you've verified the binaries.
+  release:
+    name: Publish Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List collected artifacts
+        run: find artifacts -type f | sort
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: artifacts/**/*

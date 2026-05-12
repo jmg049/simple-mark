@@ -1,0 +1,86 @@
+/* ============================================================
+   Highlight.js — token colours derived from theme tokens.
+   We pick warm amber / cool blue / pink-magenta so they read well
+   on every theme. Dark themes get lighter variants.
+   ============================================================ */
+
+.hljs { display: block; overflow-x: auto; }
+
+.md .hljs-keyword,
+.md .hljs-selector-tag,
+.md .hljs-built_in {
+  color: var(--t-accent-strong);
+  font-weight: 600;
+}
+.md .hljs-string,
+.md .hljs-attr,
+.md .hljs-template-tag,
+.md .hljs-attribute,
+.md .hljs-quote {
+  color: #b45309;
+}
+.md .hljs-number,
+.md .hljs-literal,
+.md .hljs-link {
+  color: #be185d;
+}
+.md .hljs-function,
+.md .hljs-title,
+.md .hljs-title.function_,
+.md .hljs-name {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+.md .hljs-comment,
+.md .hljs-meta {
+  color: var(--t-fg-3);
+  font-style: italic;
+}
+.md .hljs-tag,
+.md .hljs-section,
+.md .hljs-doctag {
+  color: var(--t-accent);
+}
+.md .hljs-symbol,
+.md .hljs-bullet,
+.md .hljs-regexp,
+.md .hljs-variable,
+.md .hljs-template-variable {
+  color: #7c3aed;
+}
+.md .hljs-punctuation,
+.md .hljs-operator,
+.md .hljs-params {
+  color: var(--t-fg-2);
+}
+.md .hljs-emphasis { font-style: italic; }
+.md .hljs-strong   { font-weight: 700; }
+
+/* Dark themes — brighter tokens for readable contrast. */
+[data-theme="nocturne"] .md .hljs-string,
+[data-theme="charcoal"] .md .hljs-string,
+[data-theme="ink"]      .md .hljs-string,
+[data-theme="nocturne"] .md .hljs-attr,
+[data-theme="charcoal"] .md .hljs-attr,
+[data-theme="ink"]      .md .hljs-attr { color: #fbbf77; }
+[data-theme="nocturne"] .md .hljs-number,
+[data-theme="charcoal"] .md .hljs-number,
+[data-theme="ink"]      .md .hljs-number,
+[data-theme="nocturne"] .md .hljs-literal,
+[data-theme="charcoal"] .md .hljs-literal,
+[data-theme="ink"]      .md .hljs-literal { color: #f472b6; }
+[data-theme="nocturne"] .md .hljs-function,
+[data-theme="charcoal"] .md .hljs-function,
+[data-theme="ink"]      .md .hljs-function,
+[data-theme="nocturne"] .md .hljs-title,
+[data-theme="charcoal"] .md .hljs-title,
+[data-theme="ink"]      .md .hljs-title,
+[data-theme="nocturne"] .md .hljs-name,
+[data-theme="charcoal"] .md .hljs-name,
+[data-theme="ink"]      .md .hljs-name { color: #93c5fd; }
+[data-theme="nocturne"] .md .hljs-variable,
+[data-theme="charcoal"] .md .hljs-variable,
+[data-theme="ink"]      .md .hljs-variable,
+[data-theme="nocturne"] .md .hljs-template-variable,
+[data-theme="charcoal"] .md .hljs-template-variable,
+[data-theme="ink"]      .md .hljs-template-variable { color: #c4b5fd; }

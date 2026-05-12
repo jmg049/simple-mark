@@ -1,0 +1,2885 @@
+// simple-mark — vanilla JS app. State lives in `state`; render functions
+// touch only the DOM regions they own so the editor textarea keeps focus
+// and selection between keystrokes.
+
+const tauri = window.__TAURI__ || {};
+const invoke = tauri.core ? tauri.core.invoke : null;
+
+// ---------- Constants ----------
+const THEMES = [
+  { id: "eggshell",      label: "Eggshell",      mood: "Default light" },
+  { id: "eggshell-warm", label: "Warm",          mood: "Warmer paper" },
+  { id: "paper",         label: "Paper",         mood: "Pure white" },
+  { id: "sepia",         label: "Sepia",         mood: "Long-form reading" },
+  { id: "mist",          label: "Mist",          mood: "Cool, muted" },
+  { id: "nocturne",      label: "Nocturne",      mood: "Deep emerald" },
+  { id: "charcoal",      label: "Charcoal",      mood: "Neutral dark" },
+  { id: "ink",           label: "Ink",           mood: "True black" },
+];
+
+const FONT_CHOICES = {
+  body: [
+    { id: "system",  label: "System UI",  value: "system-ui, -apple-system, 'Segoe UI', sans-serif" },
+    { id: "serif",   label: "Serif",      value: "'Iowan Old Style', 'Charter', Georgia, serif" },
+    { id: "inter",   label: "Inter",      value: "'Inter', system-ui, sans-serif",
+      gfontUrl: "https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap" },
+    { id: "poppins", label: "Poppins",    value: "'Poppins', system-ui, sans-serif",
+      gfontUrl: "https://fonts.googleapis.com/css2?family=Poppins:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" },
+    { id: "mono",    label: "Mono",       value: "ui-monospace, 'SF Mono', Menlo, monospace" },
+  ],
+  heading: [
+    { id: "system",  label: "System UI",  value: "system-ui, -apple-system, 'Segoe UI', sans-serif" },
+    { id: "poppins", label: "Poppins",    value: "'Poppins', system-ui, sans-serif",
+      gfontUrl: "https://fonts.googleapis.com/css2?family=Poppins:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" },
+    { id: "inter",   label: "Inter",      value: "'Inter', system-ui, sans-serif",
+      gfontUrl: "https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap" },
+    { id: "serif",   label: "Serif",      value: "'Iowan Old Style', Georgia, serif" },
+  ],
+};
+
+const ACCENTS = [
+  { id: "emerald", swatch: ["#047857", "#065F46", "#34d399"] },
+  { id: "amber",   swatch: ["#d4af37", "#b08818", "#e6c14b"] },
+  { id: "indigo",  swatch: ["#4f46e5", "#4338ca", "#818cf8"] },
+  { id: "crimson", swatch: ["#dc2626", "#b91c1c", "#f87171"] },
+  { id: "slate",   swatch: ["#475569", "#334155", "#94a3b8"] },
+];
+
+const TWEAK_DEFAULTS = {
+  theme: "eggshell",
+  accent: "emerald",
+  bodyFont: "system",
+  headingFont: "system",
+  contentWidth: 760,
+  lineHeight: 1.65,
+  bodySize: 16,
+  density: "cozy",
+  showChrome: true,
+  showSidebar: false,
+  showOutline: true,
+  showGutter: false,
+  // Customisation:
+  customAccent: "",          // hex string, e.g. "#7c3aed". Empty = use preset.
+  customTheme: {},           // overrides for theme CSS vars
+  customFonts: [],           // [{ id, label, family, data (base64) }]
+  savedThemes: [],           // [{ id, name, theme, accent, customAccent, customTheme }]
+  // Behaviour:
+  autoSave: true,            // save dirty files-with-path automatically
+  autoSaveDelay: 1500,       // ms debounce after the last keystroke
+  typewriter: false,         // keep the caret line centered in the editor
+  scrollSync: true,          // split mode: source scroll → preview scroll
+  recents: [],               // [{ path, name, lastOpened }] persisted across sessions
+  commands: [],              // user-defined custom commands
+  folderRoot: "",            // last-opened folder; reloads on next launch
+};
+
+const TOOLTIPS = {
+  theme:        "Switch between visual themes — affects backgrounds, text and accent colours.",
+  accent:       "The colour used for the statusbar, links, active states, and headings.",
+  customAccent: "Pick any custom accent colour. Strong/soft variants are derived automatically.",
+  customTheme:  "Override individual theme colours. Reset with the trash icon.",
+  bodyFont:     "Font used for body copy in the reader and editor.",
+  headingFont:  "Font used for h1–h6 headings.",
+  bodySize:     "Base body text size in pixels.",
+  lineHeight:   "Line spacing — higher for easier reading, lower for density.",
+  contentWidth: "Max width of the reader / editor column.",
+  density:      "Reader & editor padding. Compact = tighter, Spacious = airy.",
+  showSidebar:  "Show the file sidebar on the left (Ctrl+B).",
+  showOutline:  "Show the heading outline on the right (Ctrl+\\).",
+  showChrome:   "Show the toolbar and status bar. Disable for a distraction-free view.",
+  showGutter:   "Show line numbers in the editor.",
+  autoSave:     "Automatically save files with a path after you stop typing.",
+  typewriter:   "Keep the caret line centred vertically as you type.",
+  scrollSync:   "In split mode, scroll the preview when you scroll the source.",
+};
+
+// ---------- State ----------
+let nextId = 1;
+const state = {
+  files: [],
+  openTabs: [],
+  activeId: null,
+  mode: "view",
+  findOpen: false,
+  findText: "",
+  findRegex: false,
+  settingsOpen: false,
+  settings: loadSettings(),
+  activeHeading: null,
+};
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem("jmg.settings");
+    if (raw) return { ...TWEAK_DEFAULTS, ...JSON.parse(raw) };
+  } catch (_) {}
+  return { ...TWEAK_DEFAULTS };
+}
+function saveSettings() {
+  try { localStorage.setItem("jmg.settings", JSON.stringify(state.settings)); } catch (_) {}
+}
+
+function newFile({ name, path = null, content = "" }) {
+  const id = "f" + (nextId++);
+  const f = { id, name, path, content, dirty: false, history: [], historyIndex: -1 };
+  pushHistory(f, { force: true });
+  return f;
+}
+
+function openWelcome() {
+  // Don't clobber restored drafts or files that were re-opened from a prior
+  // session; only show the welcome doc on a truly empty boot.
+  if (state.files.length) {
+    state.activeId = state.openTabs[0] || state.files[0].id;
+    return;
+  }
+  const f = newFile({ name: "Welcome.md", path: null, content: WELCOME_DOC });
+  f.ephemeral = true; // not a real draft — don't persist between sessions
+  state.files.push(f);
+  state.openTabs.push(f.id);
+  state.activeId = f.id;
+}
+
+function activeFile() {
+  return state.files.find(f => f.id === state.activeId) || null;
+}
+
+// ---------- Markdown rendering ----------
+marked.use({
+  gfm: true,
+  breaks: false,
+  // We deliberately do NOT escape inline HTML so the user can author
+  // markdown that includes html/css. Files come from the user's disk.
+  renderer: {
+    heading({ text, depth, raw }) {
+      // Use the same slug() function as extractHeadings so outline IDs match.
+      const rawText = raw.replace(/^#{1,6}\s+/, "").trim();
+      const id = slug(rawText);
+      return `<h${depth} id="${id}">${text}</h${depth}>\n`;
+    },
+    code({ text, lang }) {
+      const language = (lang || "").trim();
+
+      // Mermaid: hand the source off to mermaid.run() later — see scheduleMermaid().
+      if (language === "mermaid") {
+        return `<pre class="mermaid">${escapeHtmlBasic(text)}</pre>\n`;
+      }
+
+      let body = "";
+      if (window.hljs && language && hljs.getLanguage(language)) {
+        try { body = hljs.highlight(text, { language, ignoreIllegals: true }).value; }
+        catch (_) { body = escapeHtmlBasic(text); }
+      } else if (window.hljs && text.trim()) {
+        try { body = hljs.highlightAuto(text).value; }
+        catch (_) { body = escapeHtmlBasic(text); }
+      } else {
+        body = escapeHtmlBasic(text);
+      }
+      const cls = `hljs${language ? " language-" + language : ""}`;
+      const label = language ? `<span class="lang-label">${escapeHtmlBasic(language)}</span>` : "";
+      return `<pre>${label}<code class="${cls}">${body}</code></pre>\n`;
+    },
+  },
+  extensions: [
+    // Inline math: $x^2$ — requires non-whitespace at both boundaries so
+    // dollar signs in prose ("It costs $5 to $10") don't false-match.
+    {
+      name: "inlineMath",
+      level: "inline",
+      start(src) { return src.indexOf("$"); },
+      tokenizer(src) {
+        const m = src.match(/^\$(\S(?:[^$\n]*?\S)?)\$(?!\d)/);
+        if (m) return { type: "inlineMath", raw: m[0], text: m[1] };
+      },
+      renderer(t) {
+        if (window.katex) {
+          try { return katex.renderToString(t.text, { throwOnError: false, displayMode: false }); }
+          catch (_) {}
+        }
+        return `<span class="math-inline">${escapeHtmlBasic(t.text)}</span>`;
+      },
+    },
+    // Block math: $$ ... $$ on its own lines.
+    {
+      name: "blockMath",
+      level: "block",
+      start(src) { return src.indexOf("$$"); },
+      tokenizer(src) {
+        const m = src.match(/^\$\$\n?([\s\S]+?)\n?\$\$(?:\n+|$)/);
+        if (m) return { type: "blockMath", raw: m[0], text: m[1] };
+      },
+      renderer(t) {
+        if (window.katex) {
+          try {
+            return `<div class="math-block">${katex.renderToString(t.text, { throwOnError: false, displayMode: true })}</div>`;
+          } catch (_) {}
+        }
+        return `<div class="math-block">${escapeHtmlBasic(t.text)}</div>`;
+      },
+    },
+  ],
+});
+
+function escapeHtmlBasic(s) {
+  return String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+}
+
+// ---------- Mermaid (deferred render) ----------
+function initMermaid() {
+  if (!window.mermaid) return;
+  const dark = ["nocturne", "charcoal", "ink"].includes(state.settings.theme);
+  try {
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "loose",
+      theme: dark ? "dark" : "default",
+      fontFamily: getComputedStyle(document.documentElement)
+        .getPropertyValue("--font-sans")
+        .trim() || "Inter, sans-serif",
+    });
+  } catch (_) {}
+}
+let __mermaidTimer = null;
+function scheduleMermaid() {
+  if (!window.mermaid) return;
+  clearTimeout(__mermaidTimer);
+  __mermaidTimer = setTimeout(runMermaid, 250);
+}
+async function runMermaid() {
+  if (!window.mermaid) return;
+  const nodes = document.querySelectorAll("pre.mermaid:not([data-processed])");
+  if (!nodes.length) return;
+  try { await mermaid.run({ nodes: Array.from(nodes) }); }
+  catch (err) { console.warn("mermaid render error", err); }
+}
+
+function renderMarkdown(src) {
+  const html = marked.parse(src || "");
+  const headings = extractHeadings(src || "");
+  return { html, headings };
+}
+
+function slug(text) {
+  return text.toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-");
+}
+
+function extractHeadings(src) {
+  const out = [];
+  let inFence = false;
+  for (const ln of src.split("\n")) {
+    if (/^```/.test(ln)) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    const m = ln.match(/^(#{1,6})\s+(.*)$/);
+    if (m) out.push({ level: m[1].length, text: m[2].trim(), id: slug(m[2]) });
+  }
+  return out;
+}
+
+// ---------- DOM build ----------
+const root = document.getElementById("root");
+root.innerHTML = `
+<div class="app" id="app">
+  <div class="toolbar" id="toolbar">
+    <div class="tb-left">
+      <button class="icon-btn" id="btn-sidebar" title="Toggle sidebar (Ctrl+B)">${icon("sidebar")}</button>
+      <div class="tabs" id="tabs"></div>
+      <button class="icon-btn" id="btn-newtab" title="New file">${icon("plus")}</button>
+    </div>
+    <div class="mode-toggle">
+      <button class="mode-seg" data-mode="view">${icon("eye")} View</button>
+      <button class="mode-seg" data-mode="split">${icon("columns")} Split</button>
+      <button class="mode-seg" data-mode="edit">${icon("edit")} Edit</button>
+    </div>
+    <div class="tb-right-toolbar">
+      <button class="icon-btn" id="btn-open" title="Open file (Ctrl+O)">${icon("folder-open")}</button>
+      <button class="icon-btn" id="btn-save" title="Save (Ctrl+S)">${icon("save")}</button>
+      <button class="icon-btn" id="btn-find" title="Find (Ctrl+F)">${icon("search")}</button>
+      <button class="icon-btn" id="btn-outline" title="Outline (Ctrl+\\)">${icon("list")}</button>
+      <button class="icon-btn" id="btn-settings" title="Settings (Ctrl+,)">${icon("settings")}</button>
+    </div>
+  </div>
+
+  <div class="body">
+    <aside class="sidebar" id="sidebar"></aside>
+    <div class="main" id="main">
+      <div class="findbar" id="findbar" style="display:none">
+        <div class="findbar-row">
+          ${icon("search", 13)}
+          <input id="find-input" placeholder="Find in document…"/>
+          <span class="count" id="find-count">—</span>
+          <button class="icon-btn" id="btn-find-regex" title="Use regular expression (Alt+R)">${icon("regex", 13)}</button>
+          <button class="icon-btn" id="btn-find-prev" title="Previous match (Shift+Enter)">${icon("chevron-up", 13)}</button>
+          <button class="icon-btn" id="btn-find-next" title="Next match (Enter)">${icon("chevron-down", 13)}</button>
+          <button class="icon-btn" id="btn-find-close" title="Close (Esc)">${icon("x", 13)}</button>
+        </div>
+        <div class="findbar-row replace-row">
+          ${icon("edit", 13)}
+          <input id="replace-input" placeholder="Replace with…"/>
+          <button class="ghost-btn" id="btn-replace" title="Replace current match">Replace</button>
+          <button class="ghost-btn" id="btn-replace-all" title="Replace all matches">All</button>
+        </div>
+      </div>
+      <div id="content"></div>
+    </div>
+    <aside class="outline" id="outline"></aside>
+  </div>
+
+  <div class="statusbar" id="statusbar"></div>
+
+  <div class="settings-overlay" id="settings-overlay"></div>
+  <div class="palette-overlay" id="palette-overlay">
+    <div class="palette" role="dialog" aria-label="Command palette">
+      <div class="palette-input-wrap">
+        ${icon("command", 14)}
+        <input id="palette-input" placeholder="Type a command…" autocomplete="off" spellcheck="false"/>
+        <span class="palette-hint">Ctrl+P</span>
+      </div>
+      <div class="palette-list" id="palette-list"></div>
+      <div class="palette-foot">
+        <span><kbd>↑↓</kbd> navigate</span>
+        <span><kbd>Enter</kbd> run</span>
+        <span><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+  <aside class="settings-panel" id="settings-panel">
+    <div class="settings-head">
+      <h3>Settings</h3>
+      <button class="icon-btn" id="btn-settings-close">${icon("x")}</button>
+    </div>
+    <div class="settings-body" id="settings-body"></div>
+  </aside>
+
+  <div class="confirm-overlay" id="confirm-overlay">
+    <div class="confirm-box">
+      <div class="confirm-msg" id="confirm-msg"></div>
+      <div class="confirm-actions" id="confirm-actions"></div>
+    </div>
+  </div>
+</div>
+`;
+
+// Element refs
+const $ = (id) => document.getElementById(id);
+const els = {
+  app:        $("app"),
+  toolbar:    $("toolbar"),
+  tabs:       $("tabs"),
+  sidebar:    $("sidebar"),
+  main:       $("main"),
+  content:    $("content"),
+  outline:    $("outline"),
+  statusbar:  $("statusbar"),
+  findbar:       $("findbar"),
+  findInput:     $("find-input"),
+  findCount:     $("find-count"),
+  replaceInput:  $("replace-input"),
+  settingsPanel:    $("settings-panel"),
+  settingsOverlay:  $("settings-overlay"),
+  settingsBody:     $("settings-body"),
+};
+
+// ---------- Apply settings (CSS custom props + data-attrs) ----------
+function applySettings() {
+  const r = document.documentElement;
+  const t = state.settings;
+
+  const allBodyFonts = [...FONT_CHOICES.body, ...t.customFonts.map(f => ({ id: f.id, label: f.label, value: `'${f.family}', system-ui, sans-serif` }))];
+  const allHeadFonts = [...FONT_CHOICES.heading, ...t.customFonts.map(f => ({ id: f.id, label: f.label, value: `'${f.family}', system-ui, sans-serif` }))];
+  const bf = allBodyFonts.find(f => f.id === t.bodyFont) || FONT_CHOICES.body[0];
+  const hf = allHeadFonts.find(f => f.id === t.headingFont) || FONT_CHOICES.heading[0];
+  loadGFont(bf.gfontUrl);
+  loadGFont(hf.gfontUrl);
+  r.style.setProperty("--md-body-font", bf.value);
+  r.style.setProperty("--md-heading-font", hf.value);
+  r.style.setProperty("--md-max-width", t.contentWidth + "px");
+  r.style.setProperty("--md-line-height", String(t.lineHeight));
+  r.style.setProperty("--md-body-size", t.bodySize + "px");
+  els.app.dataset.theme = t.theme;
+  els.app.dataset.accent = t.accent;
+  r.dataset.theme = t.theme;
+  r.dataset.accent = t.accent;
+
+  // Custom accent: derive strong (darker) + soft (alpha) variants.
+  if (t.customAccent && /^#[0-9a-fA-F]{6}$/.test(t.customAccent)) {
+    const c = t.customAccent;
+    const { r: rc, g: gc, b: bc } = hexToRgb(c);
+    const strong = rgbToHex(Math.round(rc * 0.78), Math.round(gc * 0.78), Math.round(bc * 0.78));
+    const soft = `rgba(${rc}, ${gc}, ${bc}, 0.12)`;
+    const sel = `rgba(${rc}, ${gc}, ${bc}, 0.22)`;
+    r.style.setProperty("--t-accent", c);
+    r.style.setProperty("--t-accent-strong", strong);
+    r.style.setProperty("--t-accent-soft", soft);
+    r.style.setProperty("--t-link", strong);
+    r.style.setProperty("--t-blockquote-rule", c);
+    r.style.setProperty("--t-statusbar-bg", strong);
+    r.style.setProperty("--t-selection", sel);
+  } else {
+    // Clear any previously-set custom overrides so the data-accent rule wins.
+    ["--t-accent", "--t-accent-strong", "--t-accent-soft", "--t-link", "--t-blockquote-rule", "--t-statusbar-bg", "--t-selection"]
+      .forEach(p => r.style.removeProperty(p));
+  }
+
+  // Custom theme overrides: applied as inline CSS vars on documentElement.
+  // Keep a record of which keys we set so we can clear them between renders.
+  const prev = applySettings._customKeys || new Set();
+  const next = new Set();
+  for (const [k, v] of Object.entries(t.customTheme || {})) {
+    if (v) { r.style.setProperty(k, v); next.add(k); }
+  }
+  for (const k of prev) if (!next.has(k)) r.style.removeProperty(k);
+  applySettings._customKeys = next;
+
+  els.toolbar.classList.toggle("chrome-hidden", !t.showChrome);
+  els.statusbar.classList.toggle("chrome-hidden", !t.showChrome);
+  els.sidebar.classList.toggle("collapsed", !t.showSidebar);
+  els.outline.classList.toggle(
+    "collapsed",
+    !t.showOutline || !activeFile() || state.mode === "split"
+  );
+}
+
+function hexToRgb(hex) {
+  const m = hex.replace("#", "");
+  return {
+    r: parseInt(m.slice(0, 2), 16),
+    g: parseInt(m.slice(2, 4), 16),
+    b: parseInt(m.slice(4, 6), 16),
+  };
+}
+function rgbToHex(r, g, b) {
+  const h = (n) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, "0");
+  return `#${h(r)}${h(g)}${h(b)}`;
+}
+
+// ---------- Web fonts (Google Fonts, loaded on demand) ----------
+const _gfontLoaded = new Set();
+function loadGFont(url) {
+  if (!url || _gfontLoaded.has(url)) return;
+  if (_gfontLoaded.size === 0) {
+    const pc1 = document.createElement("link");
+    pc1.rel = "preconnect"; pc1.href = "https://fonts.googleapis.com";
+    document.head.appendChild(pc1);
+    const pc2 = document.createElement("link");
+    pc2.rel = "preconnect"; pc2.href = "https://fonts.gstatic.com"; pc2.crossOrigin = "anonymous";
+    document.head.appendChild(pc2);
+  }
+  const link = document.createElement("link");
+  link.rel = "stylesheet"; link.href = url;
+  document.head.appendChild(link);
+  _gfontLoaded.add(url);
+}
+
+// ---------- Custom fonts ----------
+async function loadCustomFonts() {
+  for (const f of state.settings.customFonts) {
+    try {
+      const bytes = base64ToBytes(f.data);
+      const face = new FontFace(f.family, bytes);
+      await face.load();
+      document.fonts.add(face);
+    } catch (err) {
+      console.warn("Failed to load custom font", f.label, err);
+    }
+  }
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.buffer;
+}
+
+function bytesToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+async function addCustomFont(file) {
+  const buf = await file.arrayBuffer();
+  // Reject obviously-too-large files (localStorage is ~5–10MB total).
+  if (buf.byteLength > 2 * 1024 * 1024) {
+    alert(`That font is ${(buf.byteLength/1024/1024).toFixed(1)} MB — too large to embed. Use a smaller .woff2.`);
+    return null;
+  }
+  const family = file.name.replace(/\.(ttf|otf|woff2?|TTF|OTF|WOFF2?)$/i, "").trim() || "Custom Font";
+  const id = "custom-" + family.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-" + Date.now().toString(36);
+  const label = `${family} (custom)`;
+  const data = bytesToBase64(buf);
+  const entry = { id, family, label, data };
+  try {
+    const face = new FontFace(family, buf);
+    await face.load();
+    document.fonts.add(face);
+  } catch (err) {
+    alert("Could not load that font file: " + err);
+    return null;
+  }
+  state.settings.customFonts.push(entry);
+  saveSettings();
+  return entry;
+}
+
+function removeCustomFont(id) {
+  state.settings.customFonts = state.settings.customFonts.filter(f => f.id !== id);
+  if (state.settings.bodyFont === id) state.settings.bodyFont = "system";
+  if (state.settings.headingFont === id) state.settings.headingFont = "system";
+  saveSettings();
+  applySettings();
+  renderSettings();
+}
+
+function setTweak(key, value) {
+  state.settings[key] = value;
+  saveSettings();
+  applySettings();
+  if (key === "density" || key === "showGutter") renderContent();
+  if (key === "theme") { initMermaid(); rerunMermaidOnExisting(); }
+  renderTabs();
+  renderSettings();
+  renderSidebar();
+  renderStatus();
+}
+
+// When the theme flips, existing mermaid SVGs need a re-render to pick up
+// the new colours. Mark them as un-processed and run again.
+function rerunMermaidOnExisting() {
+  document.querySelectorAll("pre.mermaid").forEach(el => {
+    if (el.dataset.processed) {
+      // Mermaid stores the source somewhere else after rendering. We can't
+      // recover it here cheaply; the simplest correct move is a full preview
+      // re-render which we already do on edit. Just clear the flag so the
+      // next renderContent re-renders cleanly.
+      el.removeAttribute("data-processed");
+    }
+  });
+  // Re-render the active file's preview so the source is re-emitted fresh.
+  const a = activeFile();
+  if (!a) return;
+  const targets = [
+    document.getElementById("preview-inner"),
+    document.querySelector(".single .reader-inner"),
+  ].filter(Boolean);
+  for (const t of targets) {
+    t.innerHTML = renderMarkdown(a.content).html;
+  }
+  scheduleMermaid();
+}
+
+// ---------- Recent files ----------
+function pushRecent(path, name) {
+  if (!path) return;
+  const list = state.settings.recents.filter(r => r.path !== path);
+  list.unshift({ path, name, lastOpened: Date.now() });
+  state.settings.recents = list.slice(0, 12);
+  saveSettings();
+}
+
+async function openRecent(path) {
+  if (!invoke) return;
+  try {
+    const file = await invoke("open_file_at", { path });
+    adoptOpenedFile(file);
+  } catch (err) {
+    // File was moved/deleted — prune it.
+    state.settings.recents = state.settings.recents.filter(r => r.path !== path);
+    saveSettings();
+    renderSidebar();
+    alert(`Could not open ${path}: ${err}`);
+  }
+}
+
+function adoptOpenedFile(file) {
+  const existing = state.files.find(f => f.path === file.path);
+  if (existing) {
+    existing.content = file.content;
+    existing.dirty = false;
+    if (!state.openTabs.includes(existing.id)) state.openTabs.push(existing.id);
+    state.activeId = existing.id;
+  } else {
+    const f = newFile({ name: file.name, path: file.path, content: file.content });
+    state.files.push(f);
+    state.openTabs.push(f.id);
+    state.activeId = f.id;
+  }
+  pushRecent(file.path, file.name);
+  watchActive();
+  renderAll();
+}
+
+// ---------- Folder mode ----------
+state.folder = null; // { name, path, tree, expanded: Set<string> }
+
+async function openFolderDialog() {
+  if (!invoke) return;
+  try {
+    const path = await invoke("pick_folder");
+    if (!path) return;
+    await loadFolder(path);
+  } catch (err) {
+    alert("Could not open folder: " + err);
+  }
+}
+
+async function loadFolder(path) {
+  try {
+    const tree = await invoke("list_dir", { path });
+    state.folder = {
+      name: tree.name,
+      path: tree.path,
+      tree,
+      expanded: new Set([tree.path]),
+    };
+    state.settings.folderRoot = path;
+    saveSettings();
+    if (!state.settings.showSidebar) setTweak("showSidebar", true);
+    renderSidebar();
+  } catch (err) {
+    state.settings.folderRoot = "";
+    saveSettings();
+    throw err;
+  }
+}
+
+function toggleFolderNode(path) {
+  if (!state.folder) return;
+  if (state.folder.expanded.has(path)) state.folder.expanded.delete(path);
+  else state.folder.expanded.add(path);
+  renderSidebar();
+}
+
+async function refreshFolder() {
+  if (!state.folder) return;
+  try {
+    const tree = await invoke("list_dir", { path: state.folder.path });
+    state.folder.tree = tree;
+    renderSidebar();
+  } catch (_) {}
+}
+
+function closeFolder() {
+  state.folder = null;
+  state.settings.folderRoot = "";
+  saveSettings();
+  renderSidebar();
+}
+
+function renderFolderTree(node, depth) {
+  if (node.is_dir) {
+    const open = state.folder.expanded.has(node.path);
+    return `
+      <div class="sb-row folder" data-toggle-folder="${escapeHtml(node.path)}" style="padding-left:${8 + depth * 14}px">
+        <span class="sb-chev ${open ? "open" : ""}">${icon("chevron-right", 10)}</span>
+        <span class="sb-icon">${icon(open ? "folder-open" : "folder", 13)}</span>
+        <span class="sb-name">${escapeHtml(node.name)}</span>
+      </div>
+      ${open ? node.children.map(c => renderFolderTree(c, depth + 1)).join("") : ""}
+    `;
+  }
+  const active = state.files.find(f => f.path === node.path && f.id === state.activeId);
+  return `
+    <div class="sb-row file${active ? " active" : ""}" data-open-path="${escapeHtml(node.path)}" title="${escapeHtml(node.path)}" style="padding-left:${8 + depth * 14 + 18}px">
+      <span class="sb-icon">${icon("file-text", 13)}</span>
+      <span class="sb-name">${escapeHtml(node.name)}</span>
+    </div>
+  `;
+}
+
+// ---------- File watcher integration ----------
+let __watching = null;
+async function watchActive() {
+  if (!invoke) return;
+  const a = activeFile();
+  const path = a && a.path;
+  if (path === __watching) return;
+  try {
+    if (path) {
+      await invoke("watch_file", { path });
+      __watching = path;
+    } else if (__watching) {
+      await invoke("unwatch_file");
+      __watching = null;
+    }
+  } catch (err) {
+    console.warn("watch failed", err);
+  }
+}
+
+async function onExternalChange(path) {
+  const f = state.files.find(x => x.path === path);
+  if (!f) return;
+  let reload = true;
+  if (f.dirty) {
+    reload = confirm(
+      `"${f.name}" was changed outside the editor, but you have unsaved changes here.\n\nDiscard your changes and reload from disk?`
+    );
+  }
+  if (!reload) return;
+  try {
+    const fresh = await invoke("open_file_at", { path });
+    f.content = fresh.content;
+    f.dirty = false;
+    saveDraftsThrottled();
+    if (f.id === state.activeId) {
+      renderContent();
+      renderOutline();
+      renderStatus();
+      renderTitle();
+      renderTabs();
+    }
+  } catch (err) {
+    console.warn("reload failed", err);
+  }
+}
+
+// ---------- Auto-save + drafts ----------
+let __saveTimer = null;
+let __draftTimer = null;
+function scheduleAutoSave() {
+  if (__saveTimer) clearTimeout(__saveTimer);
+  if (!state.settings.autoSave) return;
+  const delay = state.settings.autoSaveDelay | 0 || 1500;
+  __saveTimer = setTimeout(() => {
+    const a = activeFile();
+    if (a && a.path && a.dirty) saveActive({ silent: true });
+  }, delay);
+}
+
+function saveDraftsThrottled() {
+  if (__draftTimer) clearTimeout(__draftTimer);
+  __draftTimer = setTimeout(saveDraftsNow, 400);
+}
+function saveDraftsNow() {
+  try {
+    // Persist only unsaved-without-path drafts (path-files are auto-saved).
+    const drafts = state.files
+      .filter(f => !f.path && !f.ephemeral && f.content.trim() !== "")
+      .map(f => ({ id: f.id, name: f.name, content: f.content }));
+    localStorage.setItem("jmg.drafts", JSON.stringify(drafts));
+  } catch (_) {}
+}
+function restoreDrafts() {
+  try {
+    const raw = localStorage.getItem("jmg.drafts");
+    if (!raw) return;
+    const drafts = JSON.parse(raw);
+    for (const d of drafts) {
+      const f = newFile({ name: d.name, content: d.content });
+      f.dirty = true;
+      state.files.push(f);
+      state.openTabs.push(f.id);
+    }
+  } catch (_) {}
+}
+
+// ---------- Scroll sync (split mode) ----------
+let __scrollSyncCleanup = null;
+function attachScrollSync() {
+  // Remove any previous listeners first.
+  if (__scrollSyncCleanup) { __scrollSyncCleanup(); __scrollSyncCleanup = null; }
+  if (!state.settings.scrollSync || state.mode !== "split") return;
+  const editorPane = document.querySelector(".split .pane:first-child .editor");
+  const readerPane = document.querySelector(".split .pane:last-child .reader");
+  if (!editorPane || !readerPane) return;
+
+  // Track which pane last initiated a scroll so we don't create ping-pong.
+  let leader = null;
+  let leaderTimer = null;
+  const setLeader = (side) => {
+    leader = side;
+    clearTimeout(leaderTimer);
+    leaderTimer = setTimeout(() => { leader = null; }, 150);
+  };
+
+  const syncEditorToReader = () => {
+    if (leader === "reader") return;
+    setLeader("editor");
+    const ratio = editorPane.scrollTop / Math.max(1, editorPane.scrollHeight - editorPane.clientHeight);
+    readerPane.scrollTop = ratio * Math.max(0, readerPane.scrollHeight - readerPane.clientHeight);
+  };
+  const syncReaderToEditor = () => {
+    if (leader === "editor") return;
+    setLeader("reader");
+    const ratio = readerPane.scrollTop / Math.max(1, readerPane.scrollHeight - readerPane.clientHeight);
+    editorPane.scrollTop = ratio * Math.max(0, editorPane.scrollHeight - editorPane.clientHeight);
+  };
+
+  editorPane.addEventListener("scroll", syncEditorToReader, { passive: true });
+  readerPane.addEventListener("scroll", syncReaderToEditor, { passive: true });
+  __scrollSyncCleanup = () => {
+    editorPane.removeEventListener("scroll", syncEditorToReader);
+    readerPane.removeEventListener("scroll", syncReaderToEditor);
+    clearTimeout(leaderTimer);
+  };
+}
+
+// ---------- Scroll position persistence across mode/file switches ----------
+function saveScrollPos() {
+  const a = activeFile();
+  if (!a) return;
+  const reader = document.querySelector(".reader");
+  const editor = document.querySelector(".editor");
+  if (reader) a._readerScroll = reader.scrollTop;
+  if (editor) a._editorScroll = editor.scrollTop;
+}
+
+function restoreScrollPos() {
+  const a = activeFile();
+  if (!a) return;
+  requestAnimationFrame(() => {
+    const reader = document.querySelector(".reader");
+    const editor = document.querySelector(".editor");
+    if (reader && a._readerScroll != null) reader.scrollTop = a._readerScroll;
+    if (editor && a._editorScroll != null) editor.scrollTop = a._editorScroll;
+  });
+}
+
+// ---------- Typewriter mode ----------
+function applyTypewriter() {
+  if (!state.settings.typewriter) return;
+  const ta = document.getElementById("editor-area");
+  if (!ta) return;
+  const editor = ta.closest(".editor");
+  if (!editor) return;
+  const lineHeight =
+    parseFloat(getComputedStyle(ta).lineHeight) || state.settings.bodySize * state.settings.lineHeight;
+  // line index of the caret
+  const upTo = ta.value.slice(0, ta.selectionStart);
+  const line = (upTo.match(/\n/g) || []).length;
+  // ta is the scroll content within .editor; .editor-inner pads it horizontally,
+  // so caret y inside `.editor` ≈ paddingTop + ta.offsetTop + line*lineHeight.
+  const caretY = ta.offsetTop + line * lineHeight;
+  const desired = caretY - editor.clientHeight / 2 + lineHeight / 2;
+  editor.scrollTo({ top: Math.max(0, desired), behavior: "smooth" });
+}
+
+// ---------- Settings export / import ----------
+async function exportSettings() {
+  if (!invoke) return;
+  try {
+    const path = await invoke("pick_save_json", { defaultName: "jmg-markdown-settings.json" });
+    if (!path) return;
+    const payload = JSON.stringify(state.settings, null, 2);
+    await invoke("save_file", { path, content: payload });
+  } catch (err) {
+    alert("Export failed: " + err);
+  }
+}
+async function importSettings() {
+  if (!invoke) return;
+  try {
+    const path = await invoke("pick_open_json");
+    if (!path) return;
+    const text = await invoke("read_text_file", { path });
+    const parsed = JSON.parse(text);
+    if (typeof parsed !== "object" || !parsed) throw new Error("Not a settings object");
+    state.settings = { ...TWEAK_DEFAULTS, ...parsed };
+    saveSettings();
+    await loadCustomFonts();
+    renderAll();
+  } catch (err) {
+    alert("Import failed: " + err);
+  }
+}
+
+// ---------- Renderers ----------
+function renderTitle() {
+  const a = activeFile();
+  const title = a ? `${a.name}${a.dirty ? " •" : ""} — simple-mark` : "simple-mark";
+  // Sync OS window title via Tauri (no-op outside the Tauri runtime).
+  const winApi = window.__TAURI__ && window.__TAURI__.window;
+  const getCurrent = winApi && (winApi.getCurrentWindow || winApi.getCurrent);
+  if (getCurrent) {
+    try { getCurrent().setTitle(title); } catch (_) {}
+  }
+  document.title = title;
+}
+
+function renderTabs() {
+  els.tabs.innerHTML = state.openTabs.map(id => {
+    const f = state.files.find(x => x.id === id);
+    if (!f) return "";
+    const active = id === state.activeId ? " active" : "";
+    return `
+      <div class="tab${active}" data-id="${f.id}">
+        ${f.dirty
+          ? '<span class="tab-dirty"></span>'
+          : `<span class="sb-icon" style="color: var(--t-fg-3); width:12px;height:12px;">${icon("file-text", 12)}</span>`}
+        <span class="tab-name">${escapeHtml(f.name)}</span>
+        <button class="tab-close" data-id="${f.id}" title="Close">${icon("x", 11)}</button>
+      </div>
+    `;
+  }).join("");
+
+  // Mode segments active state
+  document.querySelectorAll(".mode-seg").forEach(b => {
+    b.classList.toggle("active", b.dataset.mode === state.mode);
+  });
+
+  // Sidebar/outline toggle buttons
+  document.getElementById("btn-sidebar").classList.toggle("active", state.settings.showSidebar);
+  document.getElementById("btn-outline").classList.toggle("active", state.settings.showOutline);
+  document.getElementById("btn-find").classList.toggle("active", state.findOpen);
+}
+
+function renderSidebar() {
+  // "Open now" — files currently in tabs.
+  const open = state.openTabs
+    .map(id => state.files.find(f => f.id === id))
+    .filter(Boolean);
+  const openItems = open.map(f => `
+    <div class="sb-row file${f.id === state.activeId ? " active" : ""}" data-open="${f.id}">
+      <span class="sb-icon">${icon("file-text", 13)}</span>
+      <span class="sb-name">${escapeHtml(f.name)}</span>
+      ${f.dirty ? `<span class="sb-meta" title="Unsaved">•</span>` : ""}
+    </div>
+  `).join("");
+
+  // "Recent" — persisted, dedupes anything already open.
+  const openPaths = new Set(open.map(f => f.path).filter(Boolean));
+  const recents = state.settings.recents
+    .filter(r => !openPaths.has(r.path))
+    .slice(0, 10);
+  const recentItems = recents.map(r => `
+    <div class="sb-row file" data-recent="${escapeHtml(r.path)}" title="${escapeHtml(r.path)}">
+      <span class="sb-icon">${icon("file-text", 13)}</span>
+      <span class="sb-name">${escapeHtml(r.name)}</span>
+      <span class="sb-meta">${relativeTime(r.lastOpened)}</span>
+    </div>
+  `).join("");
+
+  const folder = state.folder;
+  const folderSection = folder ? `
+    <div class="sb-section">
+      <div class="sb-section-label folder-header">
+        <span style="display:inline-flex;gap:6px;align-items:center;min-width:0;">
+          ${icon("folder-open", 11)}
+          <span class="sb-folder-name" title="${escapeHtml(folder.path)}">${escapeHtml(folder.name)}</span>
+        </span>
+        <span class="folder-actions">
+          <button class="icon-btn" id="sb-folder-refresh" title="Refresh folder">${icon("clock", 11)}</button>
+          <button class="icon-btn" id="sb-folder-close" title="Close folder">${icon("x", 11)}</button>
+        </span>
+      </div>
+      <div class="sb-tree">
+        ${folder.tree.children.length
+          ? folder.tree.children.map(n => renderFolderTree(n, 0)).join("")
+          : `<div class="sb-empty">No markdown files in this folder.</div>`}
+      </div>
+    </div>
+  ` : "";
+
+  els.sidebar.innerHTML = `
+    <div class="sb-header">
+      <div class="sb-title">
+        <img class="sb-logo" src="logo-hash.svg" alt=""/>
+        <span>simple-mark</span>
+      </div>
+      <div style="display:flex;gap:2px;">
+        <button class="icon-btn" id="sb-openfolder" title="Open folder (${MOD_LABEL}+Shift+O)">${icon("folder-open", 14)}</button>
+        <button class="icon-btn" id="sb-newtab" title="New file (${MOD_LABEL}+N)">${icon("plus", 14)}</button>
+      </div>
+    </div>
+    <div class="sb-search">
+      ${icon("search", 14)}
+      <input placeholder="Search files…"/>
+    </div>
+    <div class="sb-nav">
+      ${folderSection}
+      ${openItems
+        ? `<div class="sb-section">
+            <div class="sb-section-label">${icon("file-text", 11)} Open</div>
+            <div class="sb-tree">${openItems}</div>
+           </div>`
+        : ""}
+      ${recentItems
+        ? `<div class="sb-section">
+            <div class="sb-section-label">${icon("clock", 11)} Recent</div>
+            <div class="sb-tree">${recentItems}</div>
+           </div>`
+        : ""}
+      ${(!openItems && !recentItems && !folderSection)
+        ? `<div class="sb-empty">Use <kbd>${MOD_LABEL}</kbd>+<kbd>O</kbd> to open a file, <kbd>${MOD_LABEL}</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> for a folder, or drop one onto this window.</div>`
+        : ""}
+    </div>
+    <div class="sb-footer">
+      <button class="icon-btn" id="sb-settings" title="Settings (${MOD_LABEL}+,)">${icon("settings", 14)}</button>
+      <button class="icon-btn" id="sb-palette" title="Command palette (${MOD_LABEL}+P)">${icon("command", 14)}</button>
+      <div class="ver">v0.1.0</div>
+    </div>
+  `;
+}
+
+function relativeTime(ts) {
+  if (!ts) return "";
+  const dt = Date.now() - ts;
+  const m = Math.floor(dt / 60000);
+  if (m < 1) return "just now";
+  if (m < 60) return m + "m";
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + "h";
+  const d = Math.floor(h / 24);
+  if (d < 30) return d + "d";
+  return new Date(ts).toLocaleDateString();
+}
+
+function renderOutline() {
+  const a = activeFile();
+  if (!a) { els.outline.innerHTML = ""; return; }
+  const heads = extractSectionWords(a.content);
+  if (!heads.length) {
+    els.outline.innerHTML = `
+      <div class="outline-title">On this page</div>
+      <div class="outline-empty">No headings yet.</div>
+    `;
+    return;
+  }
+  const total = heads.reduce((acc, h) => acc + h.words, 0);
+  const items = heads.map(h => `
+    <div class="outline-item h${h.level}${h.id === state.activeHeading ? " active" : ""}"
+         data-jump="${h.id}" title="${h.words} words">
+      <span>${escapeHtml(h.text)}</span>
+      <span class="outline-count">${h.words}</span>
+    </div>
+  `).join("");
+  els.outline.innerHTML = `
+    <div class="outline-title">On this page <span class="outline-total">${total} w</span></div>
+    <div class="outline-list">${items}</div>
+  `;
+}
+
+/// extractHeadings + sectional word counts (everything until the next heading
+/// of the same or lower depth).
+function extractSectionWords(src) {
+  const lines = src.split("\n");
+  const heads = [];
+  let inFence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (/^```/.test(ln)) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    const m = ln.match(/^(#{1,6})\s+(.*)$/);
+    if (m) heads.push({ level: m[1].length, text: m[2].trim(), id: slug(m[2]), line: i });
+  }
+  for (let i = 0; i < heads.length; i++) {
+    const start = heads[i].line + 1;
+    const end = heads[i + 1] ? heads[i + 1].line : lines.length;
+    const body = lines.slice(start, end).join(" ").replace(/[`*#>_~\-]/g, "").trim();
+    heads[i].words = body ? body.split(/\s+/).length : 0;
+  }
+  return heads;
+}
+
+function renderContent() {
+  scheduleMermaid(); // queued for after the new HTML lands
+  const a = activeFile();
+  if (!a) {
+    els.content.innerHTML = `
+      <div class="empty">
+        <img class="empty-logo" src="logo-hash.svg" alt=""/>
+        <h2>Open a file to begin</h2>
+        <p>Pick a markdown file from disk, drop one onto this window, or start a new draft.</p>
+        <div class="actions">
+          <button class="btn" id="empty-open">Open file</button>
+          <button class="btn ghost" id="empty-new">New document</button>
+        </div>
+        <p style="margin-top:12px;">or press <kbd>${MOD_LABEL}</kbd>+<kbd>O</kbd></p>
+      </div>
+    `;
+    return;
+  }
+
+  const t = state.settings;
+  const rendered = renderMarkdown(a.content);
+
+  if (state.mode === "view") {
+    els.content.innerHTML = `
+      <div class="single">
+        <div class="reader" data-density="${t.density}">
+          <div class="reader-inner md">${rendered.html}</div>
+        </div>
+      </div>
+    `;
+  } else if (state.mode === "edit") {
+    els.content.innerHTML = `
+      <div class="single">
+        <div class="editor" data-density="${t.density}">
+          <div class="editor-inner${t.showGutter ? " with-gutter" : ""}">
+            ${t.showGutter ? renderGutter(a.content) : ""}
+            <div class="hl-wrap">
+              <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
+              <textarea class="editor-textarea" id="editor-area" spellcheck="false"></textarea>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    const ta = document.getElementById("editor-area");
+    ta.value = a.content;
+    updateHighlight();
+    ta.focus();
+  } else {
+    // split
+    els.content.innerHTML = `
+      <div class="split">
+        <div class="pane">
+          <div class="pane-header"><span class="dot"></span> Source</div>
+          <div class="editor" data-density="${t.density}">
+            <div class="editor-inner${t.showGutter ? " with-gutter" : ""}">
+              ${t.showGutter ? renderGutter(a.content) : ""}
+              <div class="hl-wrap">
+                <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
+                <textarea class="editor-textarea" id="editor-area" spellcheck="false"></textarea>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="divider"></div>
+        <div class="pane">
+          <div class="pane-header"><span class="dot"></span> Preview</div>
+          <div class="reader" data-density="${t.density}">
+            <div class="reader-inner md" id="preview-inner">${rendered.html}</div>
+          </div>
+        </div>
+      </div>
+    `;
+    const ta = document.getElementById("editor-area");
+    ta.value = a.content;
+    updateHighlight();
+  }
+}
+
+function renderGutter(content) {
+  const n = content.split("\n").length;
+  let out = '<div class="editor-gutter" aria-hidden="true">';
+  for (let i = 1; i <= n; i++) out += `<div>${i}</div>`;
+  out += "</div>";
+  return out;
+}
+
+function renderStatus() {
+  const a = activeFile();
+  const t = state.settings;
+  if (!a) {
+    els.statusbar.innerHTML = `
+      <span class="group">${icon("file-text", 12)} No file</span>
+      <span class="right">
+        <span class="group">${THEMES.find(x => x.id === t.theme)?.label || ""}</span>
+      </span>
+    `;
+    return;
+  }
+  const text = a.content.replace(/[`*#>_~\-]/g, "").trim();
+  const words = text ? text.split(/\s+/).length : 0;
+  const minutes = Math.max(1, Math.ceil(words / 220));
+  els.statusbar.innerHTML = `
+    <span class="group">${icon("file-text", 12)} ${escapeHtml(a.path || a.name)}</span>
+    <span class="sep"></span>
+    <span class="group">Markdown</span>
+    <span class="sep"></span>
+    <span class="group">UTF-8</span>
+    <span class="right">
+      <span class="group">${words.toLocaleString()} words</span>
+      <span class="group">${icon("clock", 11)} ${minutes} min read</span>
+      <span class="group">${THEMES.find(x => x.id === t.theme)?.label || ""}</span>
+    </span>
+  `;
+}
+
+function renderSettings() {
+  els.settingsPanel.classList.toggle("open", state.settingsOpen);
+  els.settingsOverlay.classList.toggle("open", state.settingsOpen);
+  if (!state.settingsOpen) return;
+
+  const t = state.settings;
+  const bodyFonts = [...FONT_CHOICES.body, ...t.customFonts];
+  const headFonts = [...FONT_CHOICES.heading, ...t.customFonts];
+  const accentVal = t.customAccent || "#047857";
+
+  // Curated overrideable tokens for the custom-theme builder.
+  const themeKeys = [
+    ["--t-app-bg",       "App background"],
+    ["--t-canvas",       "Canvas"],
+    ["--t-sidebar-bg",   "Sidebar"],
+    ["--t-fg-1",         "Primary text"],
+    ["--t-fg-2",         "Muted text"],
+    ["--t-hairline",     "Border / hairline"],
+  ];
+
+  els.settingsBody.innerHTML = `
+    <div class="tweak-section">
+      <div class="tweak-section-title">Appearance</div>
+      ${row("Theme", TOOLTIPS.theme, `
+        <select class="tweak-select" data-tk="theme" title="${esc(TOOLTIPS.theme)}">
+          ${THEMES.map(x => `<option value="${x.id}"${x.id === t.theme ? " selected" : ""}>${x.label} — ${x.mood}</option>`).join("")}
+        </select>
+      `)}
+      ${row("Accent (preset)", TOOLTIPS.accent, `
+        <div class="accent-picker">
+          ${ACCENTS.map(a => `
+            <button class="accent-swatch${(a.id === t.accent && !t.customAccent) ? " active" : ""}" data-accent="${a.id}" title="${a.id}">
+              ${a.swatch.map(c => `<span style="background:${c}"></span>`).join("")}
+            </button>
+          `).join("")}
+        </div>
+      `)}
+      ${row(`Custom accent ${t.customAccent ? `<span class="val">${t.customAccent}</span>` : ""}`, TOOLTIPS.customAccent, `
+        <div class="color-row">
+          <input type="color" class="color-input" data-tk="customAccent" value="${accentVal}" title="${esc(TOOLTIPS.customAccent)}"/>
+          <input type="text" class="tweak-input mono-input" data-tk="customAccent" value="${t.customAccent}" placeholder="#RRGGBB or blank to use preset" title="${esc(TOOLTIPS.customAccent)}"/>
+          ${t.customAccent ? `<button class="icon-btn" data-clear-accent title="Clear custom accent">${icon("x")}</button>` : ""}
+        </div>
+      `)}
+    </div>
+
+    <div class="tweak-section">
+      <div class="tweak-section-title">Saved themes</div>
+      <div class="hint">Save the current theme + accent combination under a name so you can recall it instantly.</div>
+      ${(t.savedThemes || []).length > 0 ? `
+        <div class="saved-theme-list">
+          ${(t.savedThemes || []).map(st => `
+            <div class="saved-theme-row">
+              <span class="saved-theme-name">${escapeHtml(st.name)}</span>
+              <button class="icon-btn" data-load-theme="${st.id}" title="Apply this theme">${icon("eye", 12)}</button>
+              <button class="icon-btn" data-del-theme="${st.id}" title="Delete">${icon("trash", 12)}</button>
+            </div>
+          `).join("")}
+        </div>
+      ` : `<div class="cmd-empty">No saved themes yet.</div>`}
+      <button class="ghost-btn" id="btn-save-theme">${icon("bookmark", 12)} Save current as…</button>
+    </div>
+
+    <div class="tweak-section">
+      <div class="tweak-section-title">Custom theme</div>
+      <div class="hint">Override individual colours. Any value left blank inherits from <em>${THEMES.find(x => x.id === t.theme)?.label || "the chosen theme"}</em>.</div>
+      <div class="theme-grid">
+        ${themeKeys.map(([k, label]) => {
+          const cur = t.customTheme[k] || "";
+          const fallback = currentTokenValue(k);
+          return `
+            <div class="theme-row" title="${esc(label)}">
+              <input type="color" class="color-input small" data-tk-token="${k}" value="${cur || fallback || "#000000"}"/>
+              <div class="theme-row-label">
+                <div class="theme-row-name">${label}</div>
+                <input type="text" class="tweak-input mono-input" data-tk-token="${k}" value="${cur}" placeholder="${fallback || "auto"}"/>
+              </div>
+              ${cur ? `<button class="icon-btn" data-clear-token="${k}" title="Reset">${icon("x")}</button>` : ""}
+            </div>
+          `;
+        }).join("")}
+        ${Object.keys(t.customTheme).length ? `<button class="ghost-btn" id="reset-theme">Reset all overrides</button>` : ""}
+      </div>
+    </div>
+
+    <div class="tweak-section">
+      <div class="tweak-section-title">Typography</div>
+      ${row("Body font", TOOLTIPS.bodyFont, `
+        <select class="tweak-select" data-tk="bodyFont" title="${esc(TOOLTIPS.bodyFont)}">
+          ${bodyFonts.map(f => `<option value="${f.id}"${f.id === t.bodyFont ? " selected" : ""}>${f.label}</option>`).join("")}
+        </select>
+      `)}
+      ${row("Heading font", TOOLTIPS.headingFont, `
+        <select class="tweak-select" data-tk="headingFont" title="${esc(TOOLTIPS.headingFont)}">
+          ${headFonts.map(f => `<option value="${f.id}"${f.id === t.headingFont ? " selected" : ""}>${f.label}</option>`).join("")}
+        </select>
+      `)}
+      ${row("Custom fonts", "Upload your own .ttf, .otf, .woff or .woff2 file.", `
+        <div class="font-list">
+          ${t.customFonts.map(f => `
+            <div class="font-chip">
+              <span style="font-family: '${f.family}', sans-serif">${escapeHtml(f.family)}</span>
+              <button class="icon-btn" data-rm-font="${f.id}" title="Remove ${escapeHtml(f.label)}">${icon("x", 12)}</button>
+            </div>
+          `).join("")}
+          <label class="ghost-btn">
+            ${icon("plus", 12)} Add font
+            <input type="file" id="font-file" accept=".ttf,.otf,.woff,.woff2" style="display:none"/>
+          </label>
+        </div>
+      `)}
+      ${row(`Body size <span class="val">${t.bodySize}px</span>`, TOOLTIPS.bodySize, `
+        <input class="tweak-slider" type="range" min="13" max="22" step="1" value="${t.bodySize}" data-tk="bodySize" title="${esc(TOOLTIPS.bodySize)}"/>
+      `)}
+      ${row(`Line height <span class="val">${t.lineHeight.toFixed(2)}</span>`, TOOLTIPS.lineHeight, `
+        <input class="tweak-slider" type="range" min="1.3" max="2" step="0.05" value="${t.lineHeight}" data-tk="lineHeight" title="${esc(TOOLTIPS.lineHeight)}"/>
+      `)}
+    </div>
+
+    <div class="tweak-section">
+      <div class="tweak-section-title">Layout</div>
+      ${row(`Content width <span class="val">${t.contentWidth}px</span>`, TOOLTIPS.contentWidth, `
+        <input class="tweak-slider" type="range" min="520" max="1200" step="10" value="${t.contentWidth}" data-tk="contentWidth" title="${esc(TOOLTIPS.contentWidth)}"/>
+      `)}
+      ${row("Density", TOOLTIPS.density, `
+        <div class="tweak-radio" data-tk="density" title="${esc(TOOLTIPS.density)}">
+          ${["compact","cozy","spacious"].map(d => `<button data-val="${d}" class="${d === t.density ? "active" : ""}">${d[0].toUpperCase()+d.slice(1)}</button>`).join("")}
+        </div>
+      `)}
+      ${toggleRow("Sidebar",  "showSidebar", t.showSidebar, TOOLTIPS.showSidebar)}
+      ${toggleRow("Outline",  "showOutline", t.showOutline, TOOLTIPS.showOutline)}
+      ${toggleRow("Show chrome", "showChrome", t.showChrome, TOOLTIPS.showChrome)}
+      ${toggleRow("Line numbers (editor)", "showGutter", t.showGutter, TOOLTIPS.showGutter)}
+    </div>
+
+    <div class="tweak-section">
+      <div class="tweak-section-title">Behaviour</div>
+      ${toggleRow("Auto-save",       "autoSave",    t.autoSave,   TOOLTIPS.autoSave)}
+      ${toggleRow("Typewriter mode", "typewriter",  t.typewriter, TOOLTIPS.typewriter)}
+      ${toggleRow("Scroll sync (split)", "scrollSync", t.scrollSync, TOOLTIPS.scrollSync)}
+      ${row(`Auto-save delay <span class="val">${t.autoSaveDelay}ms</span>`, "Wait this long after the last keystroke before saving.", `
+        <input class="tweak-slider" type="range" min="500" max="5000" step="100" value="${t.autoSaveDelay}" data-tk="autoSaveDelay"/>
+      `)}
+    </div>
+
+    <div class="tweak-section">
+      <div class="tweak-section-title">Custom commands</div>
+      <div class="hint">Press <kbd>Ctrl</kbd>+<kbd>P</kbd> to open the palette. Add your own commands here — placeholders <code>\${date}</code>, <code>\${time}</code>, <code>\${file.name}</code>, <code>\${file.path}</code>, <code>\${selection}</code> are substituted at run time.</div>
+      ${renderCommandsList()}
+      ${renderCommandEditor()}
+    </div>
+
+    <div class="tweak-section">
+      <div class="tweak-section-title">Settings</div>
+      <div class="settings-actions">
+        <button class="ghost-btn" id="btn-export-settings" title="Save your settings as a JSON file">${icon("save", 12)} Export…</button>
+        <button class="ghost-btn" id="btn-import-settings" title="Load settings from a JSON file">${icon("folder-open", 12)} Import…</button>
+        <button class="ghost-btn" id="btn-reset-settings" title="Reset all customisation to defaults">${icon("x", 12)} Reset all</button>
+      </div>
+    </div>
+  `;
+}
+
+// ---------- Custom commands UI ----------
+// `state._cmdEdit` holds the in-progress command being added/edited:
+//   null    = nothing
+//   "new"   = adding a new one
+//   <id>    = editing an existing one
+function renderCommandsList() {
+  const cmds = state.settings.commands || [];
+  if (!cmds.length) {
+    return `<div class="cmd-empty">No custom commands yet.</div>`;
+  }
+  return `
+    <div class="cmd-list">
+      ${cmds.map(c => `
+        <div class="cmd-row">
+          <div class="cmd-row-main">
+            <div class="cmd-row-label">${escapeHtml(c.label || "(unnamed)")}</div>
+            <div class="cmd-row-meta">${escapeHtml(c.kind === "wrap" ? `wrap “${c.prefix || ""}…${c.suffix || ""}”` : (c.text || "").slice(0, 60))}</div>
+          </div>
+          <button class="icon-btn" data-cmd-edit="${c.id}" title="Edit">${icon("edit", 12)}</button>
+          <button class="icon-btn" data-cmd-del="${c.id}" title="Delete">${icon("trash", 12)}</button>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderCommandEditor() {
+  const editing = state._cmdEdit;
+  if (!editing) {
+    return `<button class="ghost-btn" id="btn-cmd-add">${icon("plus", 12)} Add command</button>`;
+  }
+  const cur =
+    editing === "new"
+      ? { id: "", label: "", keywords: "", kind: "snippet", text: "", prefix: "", suffix: "" }
+      : (state.settings.commands || []).find(c => c.id === editing) || { kind: "snippet" };
+  const kind = cur.kind === "wrap" ? "wrap" : "snippet";
+  return `
+    <div class="cmd-editor" data-kind="${kind}">
+      <div class="tweak-row">
+        <div class="tweak-label">Label</div>
+        <input type="text" class="tweak-input" id="cmd-label" value="${escapeHtml(cur.label || "")}" placeholder="e.g. Insert today's date"/>
+      </div>
+      <div class="tweak-row">
+        <div class="tweak-label">Keywords (optional)</div>
+        <input type="text" class="tweak-input" id="cmd-keywords" value="${escapeHtml(cur.keywords || "")}" placeholder="comma or space separated"/>
+      </div>
+      <div class="tweak-row">
+        <div class="tweak-label">Kind</div>
+        <div class="tweak-radio" id="cmd-kind">
+          <button data-val="snippet" class="${kind === "snippet" ? "active" : ""}">Insert text</button>
+          <button data-val="wrap" class="${kind === "wrap" ? "active" : ""}">Wrap selection</button>
+        </div>
+      </div>
+      <div class="cmd-kind-pane" data-kind-pane="snippet">
+        <div class="tweak-row">
+          <div class="tweak-label">Text to insert</div>
+          <textarea class="tweak-input cmd-text" id="cmd-text" rows="5" placeholder="Hello \${file.name}, today is \${date}.">${escapeHtml(cur.text || "")}</textarea>
+        </div>
+      </div>
+      <div class="cmd-kind-pane" data-kind-pane="wrap">
+        <div class="tweak-row">
+          <div class="tweak-label">Prefix</div>
+          <input type="text" class="tweak-input mono-input" id="cmd-prefix" value="${escapeHtml(cur.prefix || "")}" placeholder="e.g. **"/>
+        </div>
+        <div class="tweak-row">
+          <div class="tweak-label">Suffix</div>
+          <input type="text" class="tweak-input mono-input" id="cmd-suffix" value="${escapeHtml(cur.suffix || "")}" placeholder="e.g. **"/>
+        </div>
+      </div>
+      <div class="cmd-editor-actions">
+        <button class="ghost-btn" id="btn-cmd-save">${icon("save", 12)} Save</button>
+        <button class="ghost-btn" id="btn-cmd-cancel">${icon("x", 12)} Cancel</button>
+      </div>
+    </div>
+  `;
+}
+
+function startCommandEdit(id) {
+  state._cmdEdit = id;
+  renderSettings();
+}
+function cancelCommandEdit() {
+  state._cmdEdit = null;
+  renderSettings();
+}
+function saveCommandEdit() {
+  const label = document.getElementById("cmd-label").value.trim();
+  const keywords = document.getElementById("cmd-keywords").value.trim();
+  const kindBtn = document.querySelector("#cmd-kind button.active");
+  const kind = kindBtn ? kindBtn.dataset.val : "snippet";
+  if (!label) { alert("Please give the command a label."); return; }
+  const payload = { label, keywords, kind };
+  if (kind === "wrap") {
+    payload.prefix = document.getElementById("cmd-prefix").value;
+    payload.suffix = document.getElementById("cmd-suffix").value;
+    if (!payload.prefix && !payload.suffix) {
+      alert("Wrap commands need at least a prefix or suffix.");
+      return;
+    }
+  } else {
+    payload.text = document.getElementById("cmd-text").value;
+    if (!payload.text) { alert("Please enter some text to insert."); return; }
+  }
+  if (state._cmdEdit === "new") {
+    payload.id = "u-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
+    state.settings.commands = [...(state.settings.commands || []), payload];
+  } else {
+    payload.id = state._cmdEdit;
+    state.settings.commands = (state.settings.commands || []).map(c => c.id === payload.id ? payload : c);
+  }
+  saveSettings();
+  state._cmdEdit = null;
+  renderSettings();
+}
+function deleteCommand(id) {
+  if (!confirm("Delete this command?")) return;
+  state.settings.commands = (state.settings.commands || []).filter(c => c.id !== id);
+  saveSettings();
+  renderSettings();
+}
+
+function row(label, tooltip, body) {
+  return `
+    <div class="tweak-row" title="${esc(tooltip || "")}">
+      <div class="tweak-label">${label}</div>
+      ${body}
+    </div>
+  `;
+}
+function esc(s) {
+  return String(s || "").replace(/"/g, "&quot;");
+}
+
+// Entire row is clickable — bigger hit target than the 36px switch.
+function toggleRow(label, key, value, tooltip) {
+  return `
+    <div class="tweak-toggle" data-tk="${key}" data-toggle="1" title="${esc(tooltip || "")}">
+      <span class="tweak-toggle-name">${label}</span>
+      <span class="tweak-switch${value ? " on" : ""}"></span>
+    </div>
+  `;
+}
+
+function currentTokenValue(varName) {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(varName).trim();
+  // Color-input wants a literal hex. If the resolved value is rgb()/rgba()/var(), skip.
+  if (!v) return "";
+  if (/^#[0-9a-fA-F]{3,8}$/.test(v)) {
+    if (v.length === 4) return "#" + v[1]+v[1]+v[2]+v[2]+v[3]+v[3];
+    return v.slice(0, 7);
+  }
+  // Try to parse rgb()/rgba()
+  const m = v.match(/rgba?\(([^)]+)\)/);
+  if (m) {
+    const parts = m[1].split(",").map(s => parseFloat(s.trim()));
+    if (parts.length >= 3) return rgbToHex(parts[0], parts[1], parts[2]);
+  }
+  return "";
+}
+
+// ---------- Full render orchestrator ----------
+function renderAll() {
+  applySettings();
+  renderTitle();
+  renderTabs();
+  renderSidebar();
+  renderContent();
+  renderOutline();
+  renderStatus();
+  renderSettings();
+}
+
+// ---------- Event wiring ----------
+els.app.addEventListener("click", (e) => {
+  const target = e.target.closest("[data-mode]");
+  if (target) { setMode(target.dataset.mode); return; }
+
+  // tab activation
+  const tab = e.target.closest(".tab[data-id]");
+  if (tab && !e.target.closest(".tab-close")) {
+    setActive(tab.dataset.id);
+    return;
+  }
+  // tab close
+  const close = e.target.closest(".tab-close[data-id]");
+  if (close) { e.stopPropagation(); closeTab(close.dataset.id); return; }
+
+  // sidebar file row
+  const sbRow = e.target.closest("[data-open]");
+  if (sbRow) { setActive(sbRow.dataset.open); return; }
+
+  // sidebar recent file row
+  const rec = e.target.closest("[data-recent]");
+  if (rec) { openRecent(rec.dataset.recent); return; }
+
+  // outline jump
+  const jump = e.target.closest("[data-jump]");
+  if (jump) { jumpToHeading(jump.dataset.jump); return; }
+});
+
+document.getElementById("btn-settings").onclick = () => toggleSettings();
+document.getElementById("btn-settings-close").onclick = () => toggleSettings(false);
+els.settingsOverlay.onclick = () => toggleSettings(false);
+document.getElementById("btn-sidebar").onclick = () => setTweak("showSidebar", !state.settings.showSidebar);
+document.getElementById("btn-outline").onclick = () => setTweak("showOutline", !state.settings.showOutline);
+document.getElementById("btn-find").onclick = () => toggleFind();
+document.getElementById("btn-find-close").onclick = () => toggleFind(false);
+document.getElementById("btn-find-prev").onclick = () => findNext(true);
+document.getElementById("btn-find-next").onclick = () => findNext(false);
+document.getElementById("btn-find-regex").onclick = () => {
+  state.findRegex = !state.findRegex;
+  document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
+  highlightFind();
+};
+document.getElementById("btn-replace").onclick = () => replaceOnce();
+document.getElementById("btn-replace-all").onclick = () => replaceAll();
+els.replaceInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    if (e.shiftKey) replaceAll();
+    else replaceOnce();
+    e.preventDefault();
+  }
+});
+els.findInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { findNext(e.shiftKey); e.preventDefault(); }
+});
+document.getElementById("btn-open").onclick = () => openFileDialog();
+document.getElementById("btn-save").onclick = () => saveActive();
+document.getElementById("btn-newtab").onclick = () => createBlank();
+
+// Sidebar buttons attach after render — use delegation
+els.sidebar.addEventListener("click", (e) => {
+  if (e.target.closest("#sb-newtab")) createBlank();
+  if (e.target.closest("#sb-settings")) toggleSettings(true);
+  if (e.target.closest("#sb-palette")) togglePalette(true);
+  if (e.target.closest("#sb-openfolder")) openFolderDialog();
+  if (e.target.closest("#sb-folder-close")) closeFolder();
+  if (e.target.closest("#sb-folder-refresh")) refreshFolder();
+
+  const fold = e.target.closest("[data-toggle-folder]");
+  if (fold) { toggleFolderNode(fold.dataset.toggleFolder); return; }
+
+  const filePath = e.target.closest("[data-open-path]");
+  if (filePath) { openRecent(filePath.dataset.openPath); return; }
+});
+
+// Settings panel — delegated. Sliders + color inputs update state in-place
+// without rerendering the whole panel so the active control keeps focus.
+els.settingsBody.addEventListener("input", (e) => {
+  // Custom-theme token color/text input
+  const tokEl = e.target.closest("[data-tk-token]");
+  if (tokEl) {
+    const key = tokEl.dataset.tkToken;
+    let val = tokEl.value || "";
+    if (tokEl.type === "text" && val && !/^#[0-9a-fA-F]{3,8}$/.test(val) && !/^rgb/.test(val)) return;
+    if (val) state.settings.customTheme[key] = val;
+    else delete state.settings.customTheme[key];
+    saveSettings();
+    applySettings();
+    return;
+  }
+
+  const el = e.target.closest("[data-tk]");
+  if (!el) return;
+  const k = el.dataset.tk;
+  if (el.tagName === "SELECT") {
+    setTweak(k, el.value);
+  } else if (el.type === "range") {
+    const val = (k === "lineHeight") ? parseFloat(el.value) : parseInt(el.value, 10);
+    state.settings[k] = val;
+    saveSettings();
+    applySettings();
+    const lbl = el.parentElement.querySelector(".tweak-label .val");
+    if (lbl) {
+      let txt;
+      if (k === "lineHeight") txt = val.toFixed(2);
+      else if (k === "autoSaveDelay") txt = `${val}ms`;
+      else txt = `${val}px`;
+      lbl.textContent = txt;
+    }
+    renderStatus();
+  } else if (el.type === "color" && k === "customAccent") {
+    state.settings.customAccent = el.value;
+    saveSettings();
+    applySettings();
+    // Update the paired text input (sibling)
+    const text = el.parentElement.querySelector('input[type="text"][data-tk="customAccent"]');
+    if (text) text.value = el.value;
+  } else if (el.type === "text" && k === "customAccent") {
+    const v = el.value.trim();
+    if (v && !/^#[0-9a-fA-F]{6}$/.test(v)) return;
+    state.settings.customAccent = v;
+    saveSettings();
+    applySettings();
+  }
+});
+
+els.settingsBody.addEventListener("click", (e) => {
+  // Saved themes
+  if (e.target.closest("#btn-save-theme")) {
+    const name = prompt("Name for this theme:");
+    if (!name || !name.trim()) return;
+    const t = state.settings;
+    const entry = {
+      id: "st-" + Date.now().toString(36),
+      name: name.trim(),
+      theme: t.theme,
+      accent: t.accent,
+      customAccent: t.customAccent,
+      customTheme: { ...t.customTheme },
+    };
+    state.settings.savedThemes = [...(t.savedThemes || []), entry];
+    saveSettings();
+    renderSettings();
+    return;
+  }
+  const loadThemeBtn = e.target.closest("[data-load-theme]");
+  if (loadThemeBtn) {
+    const st = (state.settings.savedThemes || []).find(x => x.id === loadThemeBtn.dataset.loadTheme);
+    if (st) {
+      state.settings.theme = st.theme;
+      state.settings.accent = st.accent;
+      state.settings.customAccent = st.customAccent || "";
+      state.settings.customTheme = { ...(st.customTheme || {}) };
+      saveSettings();
+      applySettings();
+      renderSettings();
+    }
+    return;
+  }
+  const delThemeBtn = e.target.closest("[data-del-theme]");
+  if (delThemeBtn) {
+    state.settings.savedThemes = (state.settings.savedThemes || []).filter(x => x.id !== delThemeBtn.dataset.delTheme);
+    saveSettings();
+    renderSettings();
+    return;
+  }
+
+  // Accent preset
+  const swatch = e.target.closest(".accent-swatch");
+  if (swatch) {
+    // Picking a preset clears any custom accent so it can take effect.
+    state.settings.customAccent = "";
+    setTweak("accent", swatch.dataset.accent);
+    return;
+  }
+  // Clear-custom-accent button
+  if (e.target.closest("[data-clear-accent]")) {
+    state.settings.customAccent = "";
+    saveSettings();
+    applySettings();
+    renderSettings();
+    return;
+  }
+  // Reset one token override
+  const clearTok = e.target.closest("[data-clear-token]");
+  if (clearTok) {
+    delete state.settings.customTheme[clearTok.dataset.clearToken];
+    saveSettings();
+    applySettings();
+    renderSettings();
+    return;
+  }
+  // Reset all overrides
+  if (e.target.closest("#reset-theme")) {
+    state.settings.customTheme = {};
+    saveSettings();
+    applySettings();
+    renderSettings();
+    return;
+  }
+  // Remove a custom font
+  const rmFont = e.target.closest("[data-rm-font]");
+  if (rmFont) { removeCustomFont(rmFont.dataset.rmFont); return; }
+
+  // Custom commands actions
+  if (e.target.closest("#btn-cmd-add")) { startCommandEdit("new"); return; }
+  if (e.target.closest("#btn-cmd-cancel")) { cancelCommandEdit(); return; }
+  if (e.target.closest("#btn-cmd-save")) { saveCommandEdit(); return; }
+  const editBtn = e.target.closest("[data-cmd-edit]");
+  if (editBtn) { startCommandEdit(editBtn.dataset.cmdEdit); return; }
+  const delBtn = e.target.closest("[data-cmd-del]");
+  if (delBtn) { deleteCommand(delBtn.dataset.cmdDel); return; }
+  // Kind selector inside command editor — just toggles CSS, no re-render
+  const kindBtn = e.target.closest("#cmd-kind button");
+  if (kindBtn) {
+    document.querySelectorAll("#cmd-kind button").forEach(b => b.classList.remove("active"));
+    kindBtn.classList.add("active");
+    const editor = document.querySelector(".cmd-editor");
+    if (editor) editor.dataset.kind = kindBtn.dataset.val;
+    return;
+  }
+
+  // Settings actions
+  if (e.target.closest("#btn-export-settings")) { exportSettings(); return; }
+  if (e.target.closest("#btn-import-settings")) { importSettings(); return; }
+  if (e.target.closest("#btn-reset-settings")) {
+    if (confirm("Reset all settings to defaults? Custom fonts will be removed.")) {
+      state.settings = { ...TWEAK_DEFAULTS };
+      saveSettings();
+      applySettings();
+      renderAll();
+    }
+    return;
+  }
+
+  // Density / radio
+  const radioBtn = e.target.closest(".tweak-radio button");
+  if (radioBtn) {
+    const k = radioBtn.parentElement.dataset.tk;
+    setTweak(k, radioBtn.dataset.val);
+    return;
+  }
+  // Boolean toggle (entire row)
+  const toggle = e.target.closest("[data-toggle]");
+  if (toggle) { setTweak(toggle.dataset.tk, !state.settings[toggle.dataset.tk]); }
+});
+
+// Font file upload — change event fires on the hidden file input.
+els.settingsBody.addEventListener("change", async (e) => {
+  if (e.target.id !== "font-file") return;
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const entry = await addCustomFont(file);
+  if (entry) {
+    applySettings();
+    renderSettings();
+  }
+  e.target.value = "";
+});
+
+// Empty state buttons (re-bound on each renderContent)
+els.content.addEventListener("click", (e) => {
+  if (e.target.closest("#empty-open")) openFileDialog();
+  if (e.target.closest("#empty-new")) createBlank();
+});
+
+// Editor input — preserve focus, only update preview + outline + status.
+els.content.addEventListener("input", (e) => {
+  if (e.target.id !== "editor-area") return;
+  const a = activeFile();
+  if (!a) return;
+  a.content = e.target.value;
+  a.dirty = true;
+  updateHighlight();
+  onAfterEdit();
+});
+// Paste image → save to assets/ next to the doc, insert markdown ref.
+els.content.addEventListener("paste", async (e) => {
+  if (e.target.id !== "editor-area") return;
+  const a = activeFile();
+  const items = (e.clipboardData && e.clipboardData.items) || [];
+  for (const item of items) {
+    if (item.kind === "file" && item.type.startsWith("image/")) {
+      e.preventDefault();
+      const file = item.getAsFile();
+      if (!file) return;
+      if (!a || !a.path) {
+        alert("Save this document first so I know where to put the image.");
+        return;
+      }
+      const ext = (item.type.split("/")[1] || "png").replace(/[^a-z0-9]+/gi, "") || "png";
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      const suggested = `image-${stamp}.${ext}`;
+      try {
+        const buf = await file.arrayBuffer();
+        const dataB64 = bytesToBase64(buf);
+        const rel = await invoke("save_asset_next_to", {
+          docPath: a.path,
+          suggestedName: suggested,
+          dataB64,
+        });
+        insertAtCursor(`![](${rel})`);
+      } catch (err) {
+        alert("Failed to save pasted image: " + err);
+      }
+      return;
+    }
+  }
+});
+
+// Typewriter scroll on caret movement.
+els.content.addEventListener("keyup", (e) => {
+  if (e.target.id === "editor-area" && state.settings.typewriter) applyTypewriter();
+});
+els.content.addEventListener("click", (e) => {
+  if (e.target.id === "editor-area" && state.settings.typewriter) applyTypewriter();
+});
+
+// Find bar
+els.findInput.addEventListener("input", (e) => {
+  state.findText = e.target.value;
+  highlightFind();
+});
+
+// Keyboard
+// =====================================================================
+// KEYBOARD SHORTCUTS
+// =====================================================================
+//
+// `Mod` = Ctrl on Linux/Windows, Cmd on macOS.
+// Single source of truth: the SHORTCUTS table — handler reads it, the
+// palette renders the chip from the same row.
+// =====================================================================
+
+const IS_MAC = /Mac|iPod|iPhone|iPad/.test(navigator.platform || "");
+const MOD_LABEL = IS_MAC ? "⌘" : "Ctrl";
+
+const SHORTCUTS = [
+  { combo: "Mod+Z",         cmdId: "undo",           label: "Undo",                   run: () => undo() },
+  { combo: "Mod+Shift+Z",   cmdId: "redo",           label: "Redo",                   run: () => redo() },
+  { combo: "Mod+Y",         cmdId: "redo",           label: "Redo",                   run: () => redo() },
+  { combo: "Mod+1",         cmdId: "view",           label: "Mode: View",             run: () => setMode("view") },
+  { combo: "Mod+2",         cmdId: "split",          label: "Mode: Split",            run: () => setMode("split") },
+  { combo: "Mod+3",         cmdId: "edit",           label: "Mode: Edit",             run: () => setMode("edit") },
+  { combo: "Mod+B",         cmdId: "tog-sidebar",    label: "Toggle sidebar",         run: () => setTweak("showSidebar", !state.settings.showSidebar) },
+  { combo: "Mod+\\",        cmdId: "tog-outline",    label: "Toggle outline",         run: () => setTweak("showOutline", !state.settings.showOutline) },
+  { combo: "Mod+/",         cmdId: "tog-chrome",     label: "Toggle chrome",          run: () => setTweak("showChrome",  !state.settings.showChrome) },
+  { combo: "Mod+F",         cmdId: "find",           label: "Find",                   run: () => toggleFind() },
+  { combo: "Mod+O",         cmdId: "open",           label: "Open file",              run: () => openFileDialog() },
+  { combo: "Mod+Shift+O",   cmdId: "open-folder",    label: "Open folder",            run: () => openFolderDialog() },
+  { combo: "Mod+S",         cmdId: "save",           label: "Save",                   run: () => saveActive() },
+  { combo: "Mod+Shift+S",   cmdId: "save-as",        label: "Save As",                run: () => saveAs() },
+  { combo: "Mod+N",         cmdId: "new",            label: "New file",               run: () => createBlank() },
+  { combo: "Mod+W",         cmdId: "close",          label: "Close tab",              run: () => state.activeId && closeTab(state.activeId) },
+  { combo: "Mod+,",         cmdId: "settings",         label: "Settings panel",           run: () => toggleSettings() },
+  { combo: "Mod+P",         cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
+  { combo: "Mod+Shift+P",   cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
+  { combo: "Mod+=",         cmdId: "size-up",        label: "Increase body size",     run: () => setTweak("bodySize", Math.min(22, state.settings.bodySize + 1)) },
+  { combo: "Mod++",         cmdId: "size-up",        label: "Increase body size",     run: () => setTweak("bodySize", Math.min(22, state.settings.bodySize + 1)) },
+  { combo: "Mod+-",         cmdId: "size-down",      label: "Decrease body size",     run: () => setTweak("bodySize", Math.max(13, state.settings.bodySize - 1)) },
+  { combo: "Mod+0",         cmdId: "size-reset",     label: "Reset body size (16px)", run: () => setTweak("bodySize", 16) },
+  { combo: "Mod+Tab",       cmdId: "tab-next",       label: "Next tab",               run: () => cycleTab(+1) },
+  { combo: "Mod+Shift+Tab", cmdId: "tab-prev",       label: "Previous tab",           run: () => cycleTab(-1) },
+];
+
+function shortcutFor(cmdId) {
+  const s = SHORTCUTS.find(x => x.cmdId === cmdId);
+  return s ? formatCombo(s.combo) : "";
+}
+
+function cycleTab(dir) {
+  if (!state.openTabs.length) return;
+  const idx = Math.max(0, state.openTabs.indexOf(state.activeId));
+  const next = (idx + dir + state.openTabs.length) % state.openTabs.length;
+  setActive(state.openTabs[next]);
+}
+
+// Parse a real keydown event into a normalised "Mod+...+key" string we can
+// match against the SHORTCUTS table.
+function shortcutKey(e) {
+  const parts = [];
+  if (e.metaKey || e.ctrlKey) parts.push("Mod");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey) parts.push("Shift");
+  // Normalise printable keys: e.key is the layout-correct value; we lowercase
+  // ASCII letters but keep punctuation as-is.
+  let k = e.key;
+  if (/^[a-zA-Z]$/.test(k)) k = k.toUpperCase();
+  if (k === " ") k = "Space";
+  parts.push(k);
+  return parts.join("+");
+}
+
+function formatCombo(combo) {
+  return combo.replace(/Mod/g, MOD_LABEL);
+}
+
+window.addEventListener("keydown", (e) => {
+  // Escape closes overlays first.
+  if (e.key === "Escape") {
+    if (__palOpen)               { togglePalette(false); return; }
+    if (state.settingsOpen)        { toggleSettings(false); return; }
+    if (state.findOpen)          { toggleFind(false); return; }
+    return;
+  }
+
+  const mod = e.metaKey || e.ctrlKey;
+  if (!mod) return;
+
+  // When the command palette is open, only its own shortcut (Mod+P /
+  // Mod+Shift+P) closes it. Everything else is suppressed so the user
+  // can search for things like "Toggle: Sidebar" by typing "B".
+  if (__palOpen) {
+    if ((e.key === "p" || e.key === "P") && mod) {
+      togglePalette(false);
+      e.preventDefault();
+    }
+    return;
+  }
+
+  const key = shortcutKey(e);
+  for (const s of SHORTCUTS) {
+    if (s.combo === key) {
+      e.preventDefault();
+      s.run();
+      return;
+    }
+  }
+});
+
+// Palette wiring
+(function wirePalette() {
+  const ov = document.getElementById("palette-overlay");
+  const inp = document.getElementById("palette-input");
+  const list = document.getElementById("palette-list");
+  ov.addEventListener("click", (e) => {
+    if (e.target === ov) togglePalette(false);
+  });
+  inp.addEventListener("input", () => renderPalette(inp.value));
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); __palIndex = Math.min(__palFiltered.length - 1, __palIndex + 1); renderPalette(inp.value); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); __palIndex = Math.max(0, __palIndex - 1); renderPalette(inp.value); }
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      const cmd = __palFiltered[__palIndex];
+      togglePalette(false);
+      if (cmd) cmd.run();
+    } else if (e.key === "Escape") {
+      togglePalette(false);
+    }
+  });
+  list.addEventListener("click", (e) => {
+    const row = e.target.closest("[data-pal]");
+    if (!row) return;
+    const cmd = __palFiltered[+row.dataset.pal];
+    togglePalette(false);
+    if (cmd) cmd.run();
+  });
+})();
+
+// ---------- Actions ----------
+function setMode(m) {
+  if (state.mode === m) return;
+  saveScrollPos();
+  state.mode = m;
+  renderContent();
+  renderTabs();
+  applySettings();
+  attachScrollSync();
+  applyTypewriter();
+  restoreScrollPos();
+  // Replace controls only make sense when there's a textarea.
+  if (state.findOpen) toggleFind(true);
+}
+
+function setActive(id) {
+  if (state.activeId === id) return;
+  saveScrollPos();
+  state.activeId = id;
+  if (!state.openTabs.includes(id)) state.openTabs.push(id);
+  state.activeHeading = null;
+  renderAll();
+  watchActive();
+  attachScrollSync();
+  restoreScrollPos();
+}
+
+async function closeTab(id) {
+  const f = state.files.find(x => x.id === id);
+  if (f && f.dirty && !f.ephemeral) {
+    const choice = await showDialog(
+      `<strong>"${escapeHtml(f.name)}"</strong> has unsaved changes. What would you like to do?`,
+      ["Save", "Discard", "Cancel"]
+    );
+    if (choice === 2 || choice === null) return; // Cancel
+    if (choice === 0) { // Save
+      await saveActive();
+      if (f.dirty) return; // user cancelled the save dialog
+    }
+    // choice === 1: Discard — fall through
+  }
+  state.openTabs = state.openTabs.filter(t => t !== id);
+  if (state.activeId === id) {
+    state.activeId = state.openTabs[state.openTabs.length - 1] || null;
+  }
+  // Drop unsaved-without-path files when closed.
+  if (f && !state.openTabs.includes(id) && !f.path) {
+    state.files = state.files.filter(x => x.id !== id);
+  }
+  renderAll();
+}
+
+function createBlank() {
+  const f = newFile({ name: "Untitled.md", content: "" });
+  state.files.push(f);
+  state.openTabs.push(f.id);
+  state.activeId = f.id;
+  state.mode = "edit";
+  renderAll();
+  const ta = document.getElementById("editor-area");
+  if (ta) ta.focus();
+}
+
+function toggleSettings(force) {
+  state.settingsOpen = (typeof force === "boolean") ? force : !state.settingsOpen;
+  renderSettings();
+}
+
+function toggleFind(force) {
+  state.findOpen = (typeof force === "boolean") ? force : !state.findOpen;
+  els.findbar.style.display = state.findOpen ? "flex" : "none";
+  // Only show replace controls when there's a textarea to operate on.
+  const hasEditor = state.mode === "edit" || state.mode === "split";
+  els.findbar.classList.toggle("with-replace", state.findOpen && hasEditor);
+  renderTabs();
+  if (state.findOpen) els.findInput.focus();
+  else { clearFindHighlights(); els.findCount.textContent = "—"; }
+}
+
+// ---------- Find / Replace in edit-mode textarea ----------
+function buildFindRegex() {
+  const needle = state.findText;
+  if (!needle) return null;
+  try {
+    const pattern = state.findRegex
+      ? needle
+      : needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(pattern, "gi");
+  } catch (_) {
+    return null; // invalid regex — silently ignore
+  }
+}
+
+function findNext(reverse = false) {
+  const ta = document.getElementById("editor-area");
+
+  // View mode: navigate through highlighted marks in the reader.
+  if (!ta) {
+    const hits = Array.from(document.querySelectorAll("mark.__find_hit"));
+    if (!hits.length) return;
+    const curIdx = hits.findIndex(h => h.classList.contains("__find_active"));
+    let next;
+    if (curIdx === -1) {
+      next = reverse ? hits.length - 1 : 0;
+    } else {
+      next = reverse
+        ? (curIdx - 1 + hits.length) % hits.length
+        : (curIdx + 1) % hits.length;
+    }
+    hits.forEach(h => h.classList.remove("__find_active"));
+    const target = hits[next];
+    target.classList.add("__find_active");
+    target.scrollIntoView({ block: "center", behavior: "smooth" });
+    els.findCount.textContent = `${next + 1} / ${hits.length}`;
+    return;
+  }
+
+  // Edit / split mode: navigate inside the textarea.
+  const re = buildFindRegex();
+  if (!re) return;
+  const text = ta.value;
+  const from = reverse ? 0 : ta.selectionEnd;
+  let match, last = null;
+  if (reverse) {
+    while ((match = re.exec(text)) && match.index < ta.selectionStart) last = match;
+    if (!last) {
+      re.lastIndex = 0;
+      while ((match = re.exec(text))) last = match;
+    }
+  } else {
+    re.lastIndex = from;
+    last = re.exec(text);
+    if (!last) {
+      re.lastIndex = 0;
+      last = re.exec(text);
+    }
+  }
+  if (!last) return;
+  ta.focus();
+  ta.setSelectionRange(last.index, last.index + last[0].length);
+  const before = text.slice(0, last.index);
+  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+  const line = (before.match(/\n/g) || []).length;
+  const editor = ta.closest(".editor");
+  if (editor) editor.scrollTo({ top: Math.max(0, ta.offsetTop + line * lh - editor.clientHeight / 2) });
+}
+
+function replaceOnce() {
+  const ta = document.getElementById("editor-area");
+  const a = activeFile();
+  if (!ta || !a) return;
+  const repl = els.replaceInput.value;
+  const selected = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+  const needle = state.findText;
+  if (!needle) return;
+  // If the current selection IS the active match, replace it; otherwise find next.
+  const re = buildFindRegex();
+  const selMatchesNeedle = re && selected && new RegExp(`^(?:${re.source})$`, "i").test(selected);
+  if (selMatchesNeedle || (!state.findRegex && selected && selected.toLowerCase() === needle.toLowerCase())) {
+    const before = ta.value.slice(0, ta.selectionStart);
+    const after = ta.value.slice(ta.selectionEnd);
+    const next = before + repl + after;
+    ta.value = next;
+    a.content = next;
+    a.dirty = true;
+    const caret = before.length + repl.length;
+    ta.setSelectionRange(caret, caret);
+    onAfterEdit();
+  }
+  findNext();
+}
+
+function replaceAll() {
+  const ta = document.getElementById("editor-area");
+  const a = activeFile();
+  if (!ta || !a) return;
+  if (!state.findText) return;
+  const repl = els.replaceInput.value;
+  const re = buildFindRegex();
+  if (!re) return;
+  const before = ta.value;
+  const after = before.replace(re, repl);
+  if (before === after) return;
+  ta.value = after;
+  a.content = after;
+  a.dirty = true;
+  onAfterEdit();
+}
+
+function onAfterEdit() {
+  // Centralised post-edit refresh: preview + outline + status + auto-save + history.
+  const a = activeFile();
+  if (!a) return;
+  if (a.ephemeral) a.ephemeral = false; // user has invested in it now
+  const preview = document.getElementById("preview-inner");
+  if (preview) {
+    preview.innerHTML = renderMarkdown(a.content).html;
+    scheduleMermaid();
+  }
+  renderTitle();
+  renderTabs();
+  renderOutline();
+  renderStatus();
+  saveDraftsThrottled();
+  scheduleAutoSave();
+  scheduleHistorySnapshot();
+}
+
+function highlightFind() {
+  clearFindHighlights();
+  if (!state.findText) { els.findCount.textContent = "—"; return; }
+  const reader = document.querySelector(".reader-inner");
+  if (!reader) { els.findCount.textContent = "—"; return; }
+  const re = buildFindRegex();
+  if (!re) { els.findCount.textContent = "invalid regex"; return; }
+  let count = 0;
+  const walk = (node) => {
+    if (node.nodeType === 3) {
+      const text = node.textContent;
+      re.lastIndex = 0;
+      if (!re.test(text)) return;
+      re.lastIndex = 0;
+      const frag = document.createDocumentFragment();
+      let last = 0;
+      text.replace(re, (m, idx) => {
+        frag.appendChild(document.createTextNode(text.slice(last, idx)));
+        const mk = document.createElement("mark");
+        mk.className = "__find_hit";
+        mk.textContent = m;
+        frag.appendChild(mk);
+        last = idx + m.length;
+        count++;
+      });
+      frag.appendChild(document.createTextNode(text.slice(last)));
+      node.parentNode.replaceChild(frag, node);
+    } else if (node.nodeType === 1 && node.childNodes && !node.classList?.contains("__find_hit")) {
+      Array.from(node.childNodes).forEach(walk);
+    }
+  };
+  walk(reader);
+  if (count === 0) {
+    els.findCount.textContent = "0";
+    return;
+  }
+  // Auto-activate the first match and show 1/N counter.
+  const hits = document.querySelectorAll("mark.__find_hit");
+  hits[0].classList.add("__find_active");
+  hits[0].scrollIntoView({ block: "center", behavior: "smooth" });
+  els.findCount.textContent = `1 / ${count}`;
+}
+
+function clearFindHighlights() {
+  document.querySelectorAll("mark.__find_hit").forEach(m => {
+    const t = document.createTextNode(m.textContent);
+    m.parentNode.replaceChild(t, m);
+  });
+}
+
+function jumpToHeading(id) {
+  const el = document.querySelector(`.reader-inner [id="${cssEscape(id)}"]`);
+  if (!el) return;
+  const reader = el.closest(".reader");
+  if (!reader) return;
+  const readerRect = reader.getBoundingClientRect();
+  const elRect = el.getBoundingClientRect();
+  const scrollTarget = reader.scrollTop + elRect.top - readerRect.top - 48;
+  reader.scrollTo({ top: Math.max(0, scrollTarget), behavior: "smooth" });
+  state.activeHeading = id;
+  renderOutline();
+}
+
+async function openFileDialog() {
+  if (!invoke) { console.warn("Tauri not available"); return; }
+  try {
+    const file = await invoke("pick_and_open");
+    if (!file) return;
+    state.mode = "view";
+    adoptOpenedFile(file);
+  } catch (err) {
+    console.error("open failed", err);
+  }
+}
+
+async function saveActive(opts) {
+  const silent = opts && opts.silent;
+  const a = activeFile();
+  if (!a || !invoke) return;
+  try {
+    let path = a.path;
+    if (!path) {
+      if (silent) return; // never pop dialogs from autosave
+      path = await invoke("pick_save_path", { defaultName: a.name });
+      if (!path) return;
+      a.path = path;
+      a.name = path.split(/[\\/]/).pop();
+    }
+    await invoke("save_file", { path, content: a.content });
+    a.dirty = false;
+    pushRecent(a.path, a.name);
+    watchActive();
+    renderTitle(); renderTabs(); renderStatus(); renderSidebar();
+  } catch (err) {
+    console.error("save failed", err);
+  }
+}
+
+// ---------- Helpers ----------
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[c]);
+}
+function cssEscape(s) {
+  return (window.CSS && CSS.escape) ? CSS.escape(s) : s.replace(/"/g, '\\"');
+}
+
+// =====================================================================
+// COMMAND PALETTE
+// =====================================================================
+//
+// Built-in commands cover everything the toolbar and settings panel do.
+// Users add their own commands via the Settings panel (kind = "snippet" |
+// "wrap"). Both kinds support placeholders: ${date}, ${time}, ${file.name},
+// ${file.path}, ${selection}.
+// =====================================================================
+
+function builtinCommands() {
+  const t = state.settings;
+  const cmds = [
+    // File
+    { id: "open",     label: "File: Open…",         kw: "open file load", run: () => openFileDialog() },
+    { id: "save",     label: "File: Save",          kw: "save write disk", run: () => saveActive() },
+    { id: "save-as",  label: "File: Save As…",      kw: "save as new path", run: () => saveAs() },
+    { id: "new",      label: "File: New",           kw: "new untitled blank", run: () => createBlank() },
+    { id: "close",    label: "File: Close tab",     kw: "close", run: () => state.activeId && closeTab(state.activeId) },
+    { id: "tab-next", label: "File: Next tab",      kw: "next tab", run: () => cycleTab(+1) },
+    { id: "tab-prev", label: "File: Previous tab",  kw: "previous tab", run: () => cycleTab(-1) },
+    { id: "open-folder", label: "File: Open folder…", kw: "folder directory open",
+      run: () => openFolderDialog() },
+    { id: "undo",        label: "Edit: Undo",          kw: "undo", run: () => undo() },
+    { id: "redo",        label: "Edit: Redo",          kw: "redo", run: () => redo() },
+    { id: "reload",   label: "File: Reload from disk", kw: "reload revert refresh",
+      run: () => { const a = activeFile(); if (a && a.path) onExternalChange(a.path); } },
+
+    // Modes
+    { id: "view",   label: "Mode: View (Ctrl+1)",   kw: "view read reader", run: () => setMode("view") },
+    { id: "split",  label: "Mode: Split (Ctrl+2)",  kw: "split side", run: () => setMode("split") },
+    { id: "edit",   label: "Mode: Edit (Ctrl+3)",   kw: "edit write", run: () => setMode("edit") },
+
+    // Panels
+    { id: "tog-sidebar",   label: "Toggle: Sidebar (Ctrl+B)", kw: "sidebar files", run: () => setTweak("showSidebar", !t.showSidebar) },
+    { id: "tog-outline",   label: "Toggle: Outline (Ctrl+\\)", kw: "outline headings", run: () => setTweak("showOutline", !t.showOutline) },
+    { id: "tog-chrome",    label: "Toggle: Chrome (distraction-free)", kw: "chrome focus zen distraction-free", run: () => setTweak("showChrome", !t.showChrome) },
+    { id: "tog-gutter",    label: "Toggle: Editor line numbers", kw: "gutter lines numbers", run: () => setTweak("showGutter", !t.showGutter) },
+    { id: "tog-typewriter",label: "Toggle: Typewriter mode", kw: "typewriter center caret", run: () => setTweak("typewriter", !t.typewriter) },
+    { id: "tog-autosave",  label: "Toggle: Auto-save", kw: "autosave save automatic", run: () => setTweak("autoSave", !t.autoSave) },
+    { id: "tog-scrollsync",label: "Toggle: Scroll sync (split)", kw: "scroll sync split", run: () => setTweak("scrollSync", !t.scrollSync) },
+
+    // Find / palette / settings
+    { id: "find",     label: "Find (Ctrl+F)",       kw: "find search", run: () => toggleFind(true) },
+    { id: "settings",   label: "Open Settings panel (Ctrl+,)", kw: "settings preferences settings", run: () => toggleSettings(true) },
+    { id: "palette",  label: "Show command palette (Ctrl+P)", kw: "command palette", run: () => togglePalette(true) },
+
+    // Typography quick steps
+    { id: "size-up",    label: "Type: Increase body size", kw: "font size larger bigger", run: () => setTweak("bodySize", Math.min(22, t.bodySize + 1)) },
+    { id: "size-down",  label: "Type: Decrease body size", kw: "font size smaller", run: () => setTweak("bodySize", Math.max(13, t.bodySize - 1)) },
+    { id: "size-reset", label: "Type: Reset body size (16px)", kw: "font size reset", run: () => setTweak("bodySize", 16) },
+    { id: "lh-up",     label: "Type: Looser line height", kw: "line height airy loose", run: () => setTweak("lineHeight", Math.min(2, +(t.lineHeight + 0.05).toFixed(2))) },
+    { id: "lh-down",   label: "Type: Tighter line height", kw: "line height tighter dense", run: () => setTweak("lineHeight", Math.max(1.3, +(t.lineHeight - 0.05).toFixed(2))) },
+
+    // Layout presets
+    { id: "width-narrow",  label: "Width: Narrow (640px)",  run: () => setTweak("contentWidth", 640) },
+    { id: "width-default", label: "Width: Default (760px)", run: () => setTweak("contentWidth", 760) },
+    { id: "width-wide",    label: "Width: Wide (920px)",    run: () => setTweak("contentWidth", 920) },
+    { id: "density-compact",  label: "Density: Compact",  run: () => setTweak("density", "compact") },
+    { id: "density-cozy",     label: "Density: Cozy",     run: () => setTweak("density", "cozy") },
+    { id: "density-spacious", label: "Density: Spacious", run: () => setTweak("density", "spacious") },
+
+    // Settings
+    { id: "export-settings", label: "Settings: Export…", kw: "export backup settings", run: () => exportSettings() },
+    { id: "import-settings", label: "Settings: Import…", kw: "import restore settings", run: () => importSettings() },
+    { id: "reset-settings",  label: "Settings: Reset all (with confirm)", kw: "reset defaults",
+      run: () => { if (confirm("Reset all settings to defaults?")) { state.settings = { ...TWEAK_DEFAULTS }; saveSettings(); applySettings(); renderAll(); } } },
+
+    // Markdown formatting (use built-ins because they're universally useful)
+    { id: "fmt-bold",    label: "Format: Bold selection",    kw: "bold strong **", run: () => wrapSelection("**", "**") },
+    { id: "fmt-italic",  label: "Format: Italic selection",  kw: "italic em *", run: () => wrapSelection("*", "*") },
+    { id: "fmt-code",    label: "Format: Inline code",       kw: "code inline `", run: () => wrapSelection("`", "`") },
+    { id: "fmt-strike",  label: "Format: Strikethrough",     kw: "strike strikethrough ~", run: () => wrapSelection("~~", "~~") },
+    { id: "ins-link",    label: "Insert: Link",              kw: "link [", run: () => insertAtCursor("[${selection|text}](url)") },
+    { id: "ins-image",   label: "Insert: Image",             kw: "image ![", run: () => insertAtCursor("![alt](url)") },
+    { id: "ins-table",   label: "Insert: Table",             kw: "table grid", run: () => insertAtCursor("\n| Header | Header |\n| --- | --- |\n| Cell | Cell |\n") },
+    { id: "ins-code",    label: "Insert: Fenced code block", kw: "code fenced ```",
+      run: () => {
+        const lang = (prompt("Language (e.g. javascript, python — leave blank for none):") || "").trim();
+        insertAtCursor(`\n\`\`\`${lang}\n\${selection}\n\`\`\`\n`);
+      }
+    },
+    { id: "ins-date",    label: "Insert: Today's date",      kw: "date today timestamp", run: () => insertAtCursor("${date}") },
+    { id: "ins-time",    label: "Insert: Current time",      kw: "time clock now", run: () => insertAtCursor("${time}") },
+    { id: "ins-h2-toc",  label: "Insert: ## Table of contents", kw: "toc table contents", run: () => insertAtCursor("\n## Table of contents\n\n") },
+    { id: "ins-frontmatter", label: "Insert: YAML frontmatter", kw: "frontmatter yaml metadata",
+      run: () => insertAtCursor("---\ntitle: ${file.name}\ndate: ${date}\n---\n\n") },
+  ];
+
+  // Themes & accents
+  for (const th of THEMES) {
+    cmds.push({ id: "theme-" + th.id, label: `Theme: ${th.label}`, kw: "theme " + th.label.toLowerCase() + " " + th.mood.toLowerCase(),
+      run: () => setTweak("theme", th.id) });
+  }
+  for (const ac of ACCENTS) {
+    cmds.push({ id: "accent-" + ac.id, label: `Accent: ${ac.id[0].toUpperCase() + ac.id.slice(1)}`, kw: "accent " + ac.id,
+      run: () => { state.settings.customAccent = ""; setTweak("accent", ac.id); } });
+  }
+
+  // Recent files (so you can open one without leaving the keyboard)
+  for (const r of t.recents) {
+    cmds.push({ id: "recent-" + r.path, label: `Open recent: ${r.name}`, kw: "open recent " + r.name + " " + r.path,
+      run: () => openRecent(r.path) });
+  }
+
+  return cmds;
+}
+
+function userCommands() {
+  return (state.settings.commands || []).map(c => ({
+    id: c.id,
+    label: c.label || "(unnamed)",
+    kw: (c.keywords || "") + " custom",
+    custom: true,
+    run: () => executeUserCommand(c),
+  }));
+}
+
+function allCommands() {
+  return [...userCommands(), ...builtinCommands()];
+}
+
+function executeUserCommand(c) {
+  if (c.kind === "wrap") {
+    wrapSelection(interpolate(c.prefix || ""), interpolate(c.suffix || ""));
+  } else {
+    // default: snippet
+    insertAtCursor(c.text || "");
+  }
+}
+
+// ---------- Command primitives ----------
+function ensureEditorFocus() {
+  let ta = document.getElementById("editor-area");
+  if (!ta) {
+    if (state.mode !== "edit" && state.mode !== "split") {
+      setMode("edit");
+      ta = document.getElementById("editor-area");
+    }
+  }
+  if (ta) ta.focus();
+  return ta;
+}
+
+function getEditorSelection() {
+  const ta = document.getElementById("editor-area");
+  if (!ta) return "";
+  return ta.value.slice(ta.selectionStart, ta.selectionEnd);
+}
+
+function interpolate(s) {
+  const a = activeFile();
+  const now = new Date();
+  const pad = n => String(n).padStart(2, "0");
+  const sel = getEditorSelection();
+  return String(s)
+    .replace(/\$\{date\}/g, `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}`)
+    .replace(/\$\{time\}/g, `${pad(now.getHours())}:${pad(now.getMinutes())}`)
+    .replace(/\$\{file\.name\}/g, a ? a.name.replace(/\.\w+$/, "") : "")
+    .replace(/\$\{file\.path\}/g, a ? (a.path || "") : "")
+    .replace(/\$\{selection\}/g, sel)
+    .replace(/\$\{selection\|([^}]*)\}/g, sel ? sel : "$1");
+}
+
+function insertAtCursor(textRaw) {
+  const ta = ensureEditorFocus();
+  if (!ta) return;
+  const text = interpolate(textRaw);
+  const start = ta.selectionStart, end = ta.selectionEnd;
+  ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
+  const caret = start + text.length;
+  ta.setSelectionRange(caret, caret);
+  flushEdit(ta);
+}
+
+function wrapSelection(prefix, suffix) {
+  const ta = ensureEditorFocus();
+  if (!ta) return;
+  const start = ta.selectionStart, end = ta.selectionEnd;
+  const sel = ta.value.slice(start, end);
+  const out = prefix + sel + suffix;
+  ta.value = ta.value.slice(0, start) + out + ta.value.slice(end);
+  ta.setSelectionRange(start + prefix.length, start + prefix.length + sel.length);
+  flushEdit(ta);
+}
+
+function flushEdit(ta) {
+  const a = activeFile();
+  if (!a) return;
+  a.content = ta.value;
+  a.dirty = true;
+  // Programmatic edits bypass typing — take an immediate snapshot so each
+  // command is an undo-step on its own.
+  pushHistory(a, { force: true });
+  onAfterEdit();
+}
+
+// =====================================================================
+// UNDO / REDO  — per-file content snapshots.
+//
+// We keep an app-level history because the textarea is destroyed/recreated
+// on mode + file changes (which would clear native undo), and because
+// programmatic edits (insert / wrap / replace / paste-image) bypass the
+// native undo stack anyway. Snapshots are taken when typing pauses for
+// 600 ms, and forced before/after every programmatic edit.
+// =====================================================================
+
+const HISTORY_CAP = 200;
+
+function pushHistory(file, opts) {
+  opts = opts || {};
+  if (!file.history) file.history = [];
+  if (file.historyIndex == null) file.historyIndex = -1;
+  const last = file.history[file.historyIndex];
+  if (last && last.content === file.content && !opts.force) return;
+  // Drop any "future" if user undid then made a new change.
+  if (file.historyIndex < file.history.length - 1) {
+    file.history = file.history.slice(0, file.historyIndex + 1);
+  }
+  let caret = 0;
+  if (state.activeId === file.id) {
+    const ta = document.getElementById("editor-area");
+    if (ta) caret = ta.selectionStart;
+  }
+  file.history.push({ content: file.content, caret });
+  if (file.history.length > HISTORY_CAP) file.history.shift();
+  file.historyIndex = file.history.length - 1;
+}
+
+let __historyTimer = null;
+function scheduleHistorySnapshot() {
+  clearTimeout(__historyTimer);
+  __historyTimer = setTimeout(() => {
+    const a = activeFile();
+    if (a) pushHistory(a);
+  }, 600);
+}
+
+function undo() {
+  const a = activeFile();
+  if (!a || !a.history || a.historyIndex <= 0) return;
+  // If pending edits haven't been snapshotted yet, capture them first so
+  // redo can return to the current state.
+  if (a.history[a.historyIndex].content !== a.content) {
+    pushHistory(a, { force: true });
+  }
+  a.historyIndex--;
+  applySnapshot(a, a.history[a.historyIndex]);
+}
+
+function redo() {
+  const a = activeFile();
+  if (!a || !a.history) return;
+  if (a.historyIndex >= a.history.length - 1) return;
+  a.historyIndex++;
+  applySnapshot(a, a.history[a.historyIndex]);
+}
+
+function applySnapshot(file, snap) {
+  file.content = snap.content;
+  file.dirty = true;
+  const ta = document.getElementById("editor-area");
+  if (ta) {
+    ta.value = snap.content;
+    if (typeof snap.caret === "number") {
+      const c = Math.min(snap.caret, snap.content.length);
+      ta.setSelectionRange(c, c);
+      ta.focus();
+    }
+  }
+  // Re-render the preview / reader.
+  const preview = document.getElementById("preview-inner");
+  if (preview) preview.innerHTML = renderMarkdown(snap.content).html;
+  if (state.mode === "view") {
+    const inner = document.querySelector(".single .reader-inner");
+    if (inner) inner.innerHTML = renderMarkdown(snap.content).html;
+  }
+  renderTitle(); renderTabs(); renderOutline(); renderStatus();
+  scheduleMermaid();
+  saveDraftsThrottled();
+  scheduleAutoSave();
+}
+
+async function saveAs() {
+  const a = activeFile();
+  if (!a || !invoke) return;
+  const oldPath = a.path;
+  a.path = null;
+  await saveActive();
+  if (!a.path) a.path = oldPath; // user cancelled
+}
+
+// ---------- Palette state + render ----------
+let __palOpen = false;
+let __palIndex = 0;
+let __palFiltered = [];
+
+function togglePalette(force) {
+  __palOpen = (typeof force === "boolean") ? force : !__palOpen;
+  const ov = document.getElementById("palette-overlay");
+  ov.classList.toggle("open", __palOpen);
+  if (__palOpen) {
+    const inp = document.getElementById("palette-input");
+    inp.value = "";
+    __palIndex = 0;
+    renderPalette("");
+    setTimeout(() => inp.focus(), 0);
+  }
+}
+
+function renderPalette(query) {
+  __palFiltered = filterCommands(query);
+  if (__palIndex >= __palFiltered.length) __palIndex = Math.max(0, __palFiltered.length - 1);
+  const list = document.getElementById("palette-list");
+  if (!__palFiltered.length) {
+    list.innerHTML = `<div class="palette-empty">No matching commands.</div>`;
+    return;
+  }
+  list.innerHTML = __palFiltered.map((c, i) => {
+    const sc = c.shortcut || shortcutFor(c.id);
+    return `
+      <div class="palette-row${i === __palIndex ? " active" : ""}" data-pal="${i}">
+        <span class="palette-row-label">${escapeHtml(c.label)}</span>
+        ${c.custom ? `<span class="palette-row-tag">custom</span>` : ""}
+        ${sc ? `<span class="palette-row-kbd">${escapeHtml(sc)}</span>` : ""}
+      </div>
+    `;
+  }).join("");
+  // Scroll active row into view
+  const active = list.querySelector(".palette-row.active");
+  if (active) active.scrollIntoView({ block: "nearest" });
+}
+
+function filterCommands(q) {
+  const all = allCommands();
+  const needle = q.trim().toLowerCase();
+  if (!needle) return all;
+  return all
+    .map(c => ({ cmd: c, score: fuzzyScore(needle, (c.label + " " + (c.kw || "")).toLowerCase()) }))
+    .filter(x => x.score > -Infinity)
+    .sort((a, b) => b.score - a.score)
+    .map(x => x.cmd);
+}
+
+// Subsequence fuzzy match: every char in `needle` must appear in `hay` in
+// order. Score rewards consecutive runs and earlier matches.
+function fuzzyScore(needle, hay) {
+  let score = 0;
+  let j = 0;
+  let streak = 0;
+  for (let i = 0; i < hay.length && j < needle.length; i++) {
+    if (hay[i] === needle[j]) {
+      streak++;
+      score += 1 + streak * 2;
+      if (i < 12) score += (12 - i); // earlier matches win
+      j++;
+    } else {
+      streak = 0;
+    }
+  }
+  if (j < needle.length) return -Infinity;
+  return score;
+}
+const tauriEvent = window.__TAURI__ && window.__TAURI__.event;
+if (tauriEvent) {
+  tauriEvent.listen("file-changed", (e) => {
+    const path = typeof e.payload === "string" ? e.payload : (e.payload && e.payload.path);
+    if (path) onExternalChange(path);
+  });
+  // Tauri 2 emits one of these depending on platform/version; listen to both.
+  const onDrop = async (e) => {
+    const payload = e.payload || {};
+    const paths = payload.paths || (Array.isArray(payload) ? payload : []);
+    if (!paths || !paths.length) return;
+    for (const p of paths) {
+      if (!/\.(md|markdown|mdx|txt)$/i.test(p)) continue;
+      try {
+        const file = await invoke("open_file_at", { path: p });
+        adoptOpenedFile(file);
+      } catch (err) {
+        console.warn("drop open failed", p, err);
+      }
+    }
+  };
+  tauriEvent.listen("tauri://drag-drop", onDrop);
+  tauriEvent.listen("tauri://file-drop", onDrop);
+}
+
+// ---------- Confirm dialog ----------
+function showDialog(htmlMsg, buttons) {
+  return new Promise((resolve) => {
+    const overlay = document.getElementById("confirm-overlay");
+    const msgEl   = document.getElementById("confirm-msg");
+    const actEl   = document.getElementById("confirm-actions");
+    msgEl.innerHTML = htmlMsg;
+    actEl.innerHTML = buttons.map((label, i) =>
+      `<button class="confirm-btn${i === 0 ? " primary" : ""}" data-di="${i}">${escapeHtml(label)}</button>`
+    ).join("");
+    overlay.classList.add("open");
+    const close = (idx) => {
+      overlay.classList.remove("open");
+      resolve(idx);
+    };
+    actEl.querySelectorAll("[data-di]").forEach(btn => {
+      btn.onclick = () => close(+btn.dataset.di);
+    });
+    overlay.onclick = (e) => { if (e.target === overlay) close(null); };
+    // Focus last button (Cancel) by default.
+    const btns = actEl.querySelectorAll("[data-di]");
+    if (btns.length) btns[btns.length - 1].focus();
+  });
+}
+
+// ---------- Editor markdown syntax highlight overlay ----------
+function updateHighlight() {
+  const pre = document.getElementById("editor-hl");
+  const ta  = document.getElementById("editor-area");
+  if (!pre || !ta) return;
+  pre.innerHTML = highlightMd(ta.value) + "\n"; // trailing \n keeps heights in sync
+}
+
+function hlEsc(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function highlightMd(text) {
+  let inFence = false;
+  return text.split("\n").map(line => {
+    // Fenced code block boundary
+    const fenceM = line.match(/^(`{3,}|~{3,})/);
+    if (fenceM) {
+      inFence = !inFence;
+      return `<span class="sh-fence">${hlEsc(line)}</span>`;
+    }
+    if (inFence) return `<span class="sh-code-block">${hlEsc(line)}</span>`;
+
+    // Heading
+    const headM = line.match(/^(#{1,6})([ \t]+)(.*)/);
+    if (headM) {
+      const lvl = headM[1].length;
+      return `<span class="sh-hashes">${hlEsc(headM[1])}</span>`
+           + `<span class="sh-h${lvl}">${hlEsc(headM[2])}${hlInline(headM[3])}</span>`;
+    }
+
+    // Blockquote
+    if (/^>/.test(line)) return `<span class="sh-bq">${hlEsc(line)}</span>`;
+
+    // HR
+    if (/^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) return `<span class="sh-hr">${hlEsc(line)}</span>`;
+
+    // Unordered list marker
+    const ulM = line.match(/^(\s*)([-*+])([ \t]+)(.*)/);
+    if (ulM) {
+      return hlEsc(ulM[1])
+        + `<span class="sh-list-marker">${hlEsc(ulM[2])}</span>`
+        + hlEsc(ulM[3])
+        + hlInline(ulM[4]);
+    }
+
+    // Ordered list marker
+    const olM = line.match(/^(\s*)(\d+\.)([ \t]+)(.*)/);
+    if (olM) {
+      return hlEsc(olM[1])
+        + `<span class="sh-list-marker">${hlEsc(olM[2])}</span>`
+        + hlEsc(olM[3])
+        + hlInline(olM[4]);
+    }
+
+    return hlInline(line);
+  }).join("\n");
+}
+
+function hlInline(text) {
+  let out = "";
+  let i = 0;
+  const len = text.length;
+  while (i < len) {
+    const ch = text[i];
+
+    // Inline code: `...`
+    if (ch === "`") {
+      let j = i + 1;
+      while (j < len && text[j] === "`") j++;
+      const ticks = j - i;
+      const close = text.indexOf("`".repeat(ticks), j);
+      if (close !== -1) {
+        out += `<span class="sh-code-inline">${hlEsc(text.slice(i, close + ticks))}</span>`;
+        i = close + ticks;
+        continue;
+      }
+    }
+
+    // Bold+italic ***
+    if ((ch === "*" || ch === "_") && text[i+1] === ch && text[i+2] === ch) {
+      const marker = ch.repeat(3);
+      const end = text.indexOf(marker, i + 3);
+      if (end !== -1) {
+        out += `<span class="sh-bold sh-italic">${hlEsc(text.slice(i, end + 3))}</span>`;
+        i = end + 3; continue;
+      }
+    }
+
+    // Bold **
+    if ((ch === "*" || ch === "_") && text[i+1] === ch && text[i+2] !== ch) {
+      const marker = ch.repeat(2);
+      const end = text.indexOf(marker, i + 2);
+      if (end !== -1 && end > i + 1) {
+        out += `<span class="sh-bold">${hlEsc(text.slice(i, end + 2))}</span>`;
+        i = end + 2; continue;
+      }
+    }
+
+    // Italic * or _
+    if ((ch === "*" || ch === "_") && text[i+1] !== ch) {
+      const end = text.indexOf(ch, i + 1);
+      if (end !== -1) {
+        out += `<span class="sh-italic">${hlEsc(text.slice(i, end + 1))}</span>`;
+        i = end + 1; continue;
+      }
+    }
+
+    // Strikethrough ~~
+    if (ch === "~" && text[i+1] === "~") {
+      const end = text.indexOf("~~", i + 2);
+      if (end !== -1) {
+        out += `<span class="sh-strike">${hlEsc(text.slice(i, end + 2))}</span>`;
+        i = end + 2; continue;
+      }
+    }
+
+    // Image ![alt](url)
+    if (ch === "!" && text[i+1] === "[") {
+      const cb = text.indexOf("]", i + 2);
+      if (cb !== -1 && text[cb+1] === "(") {
+        const cp = text.indexOf(")", cb + 2);
+        if (cp !== -1) {
+          out += `<span class="sh-img">${hlEsc(text.slice(i, cp + 1))}</span>`;
+          i = cp + 1; continue;
+        }
+      }
+    }
+
+    // Link [text](url)
+    if (ch === "[") {
+      const cb = text.indexOf("]", i + 1);
+      if (cb !== -1 && text[cb+1] === "(") {
+        const cp = text.indexOf(")", cb + 2);
+        if (cp !== -1) {
+          out += `<span class="sh-link">${hlEsc(text.slice(i, cp + 1))}</span>`;
+          i = cp + 1; continue;
+        }
+      }
+    }
+
+    out += hlEsc(ch);
+    i++;
+  }
+  return out;
+}
+
+// ---------- Boot ----------
+restoreDrafts();
+openWelcome();
+initMermaid();
+renderAll();
+watchActive();
+attachScrollSync();
+scheduleMermaid();
+// Custom fonts are stored as base64 in localStorage. Load them async so the
+// initial paint isn't blocked, then re-apply once they're ready.
+loadCustomFonts().then(() => {
+  applySettings();
+  if (state.settingsOpen) renderSettings();
+});
+// Restore last-opened folder if any. We do this after the first paint so
+// the sidebar isn't blocked on the filesystem call.
+if (state.settings.folderRoot) {
+  loadFolder(state.settings.folderRoot).catch(err =>
+    console.warn("could not restore folder", state.settings.folderRoot, err)
+  );
+}
