@@ -404,6 +404,7 @@ const els = {
 };
 
 // ---------- Apply settings (CSS custom props + data-attrs) ----------
+let _customThemeKeys = new Set();
 function applySettings() {
   const r = document.documentElement;
   const t = state.settings;
@@ -446,13 +447,12 @@ function applySettings() {
 
   // Custom theme overrides: applied as inline CSS vars on documentElement.
   // Keep a record of which keys we set so we can clear them between renders.
-  const prev = applySettings._customKeys || new Set();
   const next = new Set();
   for (const [k, v] of Object.entries(t.customTheme || {})) {
     if (v) { r.style.setProperty(k, v); next.add(k); }
   }
-  for (const k of prev) if (!next.has(k)) r.style.removeProperty(k);
-  applySettings._customKeys = next;
+  for (const k of _customThemeKeys) if (!next.has(k)) r.style.removeProperty(k);
+  _customThemeKeys = next;
 
   els.toolbar.classList.toggle("chrome-hidden", !t.showChrome);
   els.statusbar.classList.toggle("chrome-hidden", !t.showChrome);
@@ -684,7 +684,7 @@ async function refreshFolder() {
     const tree = await invoke("list_dir", { path: state.folder.path });
     state.folder.tree = tree;
     renderSidebar();
-  } catch (_) {}
+  } catch (err) { console.warn("folder refresh failed", err); }
 }
 
 function closeFolder() {
@@ -786,7 +786,7 @@ function saveDraftsNow() {
       .filter(f => !f.path && !f.ephemeral && f.content.trim() !== "")
       .map(f => ({ id: f.id, name: f.name, content: f.content }));
     localStorage.setItem("jmg.drafts", JSON.stringify(drafts));
-  } catch (_) {}
+  } catch (err) { console.warn("draft save failed", err); }
 }
 function restoreDrafts() {
   try {
@@ -1181,10 +1181,8 @@ function renderContent() {
 
 function renderGutter(content) {
   const n = content.split("\n").length;
-  let out = '<div class="editor-gutter" aria-hidden="true">';
-  for (let i = 1; i <= n; i++) out += `<div>${i}</div>`;
-  out += "</div>";
-  return out;
+  const lines = Array.from({ length: n }, (_, i) => `<div>${i + 1}</div>`).join("");
+  return `<div class="editor-gutter" aria-hidden="true">${lines}</div>`;
 }
 
 function renderStatus() {
@@ -1869,9 +1867,11 @@ els.content.addEventListener("click", (e) => {
 });
 
 // Find bar
+let __findHighlightTimer = null;
 els.findInput.addEventListener("input", (e) => {
   state.findText = e.target.value;
-  highlightFind();
+  clearTimeout(__findHighlightTimer);
+  __findHighlightTimer = setTimeout(highlightFind, 50);
 });
 
 // Keyboard
@@ -2336,102 +2336,102 @@ function cssEscape(s) {
 // ${file.path}, ${selection}.
 // =====================================================================
 
+// Static commands built once at module load. run() closures read state lazily
+// at call time, so hoisting them here is safe.
+const _STATIC_CMDS = [
+  // File
+  { id: "open",     label: "File: Open…",         kw: "open file load", run: () => openFileDialog() },
+  { id: "save",     label: "File: Save",          kw: "save write disk", run: () => saveActive() },
+  { id: "save-as",  label: "File: Save As…",      kw: "save as new path", run: () => saveAs() },
+  { id: "new",      label: "File: New",           kw: "new untitled blank", run: () => createBlank() },
+  { id: "close",    label: "File: Close tab",     kw: "close", run: () => state.activeId && closeTab(state.activeId) },
+  { id: "tab-next", label: "File: Next tab",      kw: "next tab", run: () => cycleTab(+1) },
+  { id: "tab-prev", label: "File: Previous tab",  kw: "previous tab", run: () => cycleTab(-1) },
+  { id: "open-folder", label: "File: Open folder…", kw: "folder directory open",
+    run: () => openFolderDialog() },
+  { id: "undo",        label: "Edit: Undo",          kw: "undo", run: () => undo() },
+  { id: "redo",        label: "Edit: Redo",          kw: "redo", run: () => redo() },
+  { id: "reload",   label: "File: Reload from disk", kw: "reload revert refresh",
+    run: () => { const a = activeFile(); if (a && a.path) onExternalChange(a.path); } },
+
+  // Modes
+  { id: "view",   label: "Mode: View (Ctrl+1)",   kw: "view read reader", run: () => setMode("view") },
+  { id: "split",  label: "Mode: Split (Ctrl+2)",  kw: "split side", run: () => setMode("split") },
+  { id: "edit",   label: "Mode: Edit (Ctrl+3)",   kw: "edit write", run: () => setMode("edit") },
+
+  // Panels
+  { id: "tog-sidebar",   label: "Toggle: Sidebar (Ctrl+B)", kw: "sidebar files", run: () => setTweak("showSidebar", !state.settings.showSidebar) },
+  { id: "tog-outline",   label: "Toggle: Outline (Ctrl+\\)", kw: "outline headings", run: () => setTweak("showOutline", !state.settings.showOutline) },
+  { id: "tog-chrome",    label: "Toggle: Chrome (distraction-free)", kw: "chrome focus zen distraction-free", run: () => setTweak("showChrome", !state.settings.showChrome) },
+  { id: "tog-gutter",    label: "Toggle: Editor line numbers", kw: "gutter lines numbers", run: () => setTweak("showGutter", !state.settings.showGutter) },
+  { id: "tog-typewriter",label: "Toggle: Typewriter mode", kw: "typewriter center caret", run: () => setTweak("typewriter", !state.settings.typewriter) },
+  { id: "tog-autosave",  label: "Toggle: Auto-save", kw: "autosave save automatic", run: () => setTweak("autoSave", !state.settings.autoSave) },
+  { id: "tog-scrollsync",label: "Toggle: Scroll sync (split)", kw: "scroll sync split", run: () => setTweak("scrollSync", !state.settings.scrollSync) },
+
+  // Find / palette / settings
+  { id: "find",     label: "Find (Ctrl+F)",       kw: "find search", run: () => toggleFind(true) },
+  { id: "settings",   label: "Open Settings panel (Ctrl+,)", kw: "settings preferences settings", run: () => toggleSettings(true) },
+  { id: "palette",  label: "Show command palette (Ctrl+P)", kw: "command palette", run: () => togglePalette(true) },
+
+  // Typography quick steps
+  { id: "size-up",    label: "Type: Increase body size", kw: "font size larger bigger", run: () => setTweak("bodySize", Math.min(22, state.settings.bodySize + 1)) },
+  { id: "size-down",  label: "Type: Decrease body size", kw: "font size smaller", run: () => setTweak("bodySize", Math.max(13, state.settings.bodySize - 1)) },
+  { id: "size-reset", label: "Type: Reset body size (16px)", kw: "font size reset", run: () => setTweak("bodySize", 16) },
+  { id: "lh-up",     label: "Type: Looser line height", kw: "line height airy loose", run: () => setTweak("lineHeight", Math.min(2, +(state.settings.lineHeight + 0.05).toFixed(2))) },
+  { id: "lh-down",   label: "Type: Tighter line height", kw: "line height tighter dense", run: () => setTweak("lineHeight", Math.max(1.3, +(state.settings.lineHeight - 0.05).toFixed(2))) },
+
+  // Layout presets
+  { id: "width-narrow",  label: "Width: Narrow (640px)",  run: () => setTweak("contentWidth", 640) },
+  { id: "width-default", label: "Width: Default (760px)", run: () => setTweak("contentWidth", 760) },
+  { id: "width-wide",    label: "Width: Wide (920px)",    run: () => setTweak("contentWidth", 920) },
+  { id: "density-compact",  label: "Density: Compact",  run: () => setTweak("density", "compact") },
+  { id: "density-cozy",     label: "Density: Cozy",     run: () => setTweak("density", "cozy") },
+  { id: "density-spacious", label: "Density: Spacious", run: () => setTweak("density", "spacious") },
+
+  // Settings
+  { id: "export-settings", label: "Settings: Export…", kw: "export backup settings", run: () => exportSettings() },
+  { id: "import-settings", label: "Settings: Import…", kw: "import restore settings", run: () => importSettings() },
+  { id: "reset-settings",  label: "Settings: Reset all (with confirm)", kw: "reset defaults",
+    run: () => { if (confirm("Reset all settings to defaults?")) { state.settings = { ...TWEAK_DEFAULTS }; saveSettings(); applySettings(); renderAll(); } } },
+
+  // Markdown formatting (use built-ins because they're universally useful)
+  { id: "fmt-bold",    label: "Format: Bold selection",    kw: "bold strong **", run: () => wrapSelection("**", "**") },
+  { id: "fmt-italic",  label: "Format: Italic selection",  kw: "italic em *", run: () => wrapSelection("*", "*") },
+  { id: "fmt-code",    label: "Format: Inline code",       kw: "code inline `", run: () => wrapSelection("`", "`") },
+  { id: "fmt-strike",  label: "Format: Strikethrough",     kw: "strike strikethrough ~", run: () => wrapSelection("~~", "~~") },
+  { id: "ins-link",    label: "Insert: Link",              kw: "link [", run: () => insertAtCursor("[${selection|text}](url)") },
+  { id: "ins-image",   label: "Insert: Image",             kw: "image ![", run: () => insertAtCursor("![alt](url)") },
+  { id: "ins-table",   label: "Insert: Table",             kw: "table grid", run: () => insertAtCursor("\n| Header | Header |\n| --- | --- |\n| Cell | Cell |\n") },
+  { id: "ins-code",    label: "Insert: Fenced code block", kw: "code fenced ```",
+    run: () => {
+      const lang = (prompt("Language (e.g. javascript, python — leave blank for none):") || "").trim();
+      insertAtCursor(`\n\`\`\`${lang}\n\${selection}\n\`\`\`\n`);
+    }
+  },
+  { id: "ins-date",    label: "Insert: Today's date",      kw: "date today timestamp", run: () => insertAtCursor("${date}") },
+  { id: "ins-time",    label: "Insert: Current time",      kw: "time clock now", run: () => insertAtCursor("${time}") },
+  { id: "ins-h2-toc",  label: "Insert: ## Table of contents", kw: "toc table contents", run: () => insertAtCursor("\n## Table of contents\n\n") },
+  { id: "ins-frontmatter", label: "Insert: YAML frontmatter", kw: "frontmatter yaml metadata",
+    run: () => insertAtCursor("---\ntitle: ${file.name}\ndate: ${date}\n---\n\n") },
+
+  // Themes (derived from the THEMES constant — never changes at runtime)
+  ...THEMES.map(th => ({ id: "theme-" + th.id, label: `Theme: ${th.label}`, kw: "theme " + th.label.toLowerCase() + " " + th.mood.toLowerCase(),
+    run: () => setTweak("theme", th.id) })),
+
+  // Accents (derived from the ACCENTS constant — never changes at runtime)
+  ...ACCENTS.map(ac => ({ id: "accent-" + ac.id, label: `Accent: ${ac.id[0].toUpperCase() + ac.id.slice(1)}`, kw: "accent " + ac.id,
+    run: () => { state.settings.customAccent = ""; setTweak("accent", ac.id); } })),
+];
+
 function builtinCommands() {
-  const t = state.settings;
-  const cmds = [
-    // File
-    { id: "open",     label: "File: Open…",         kw: "open file load", run: () => openFileDialog() },
-    { id: "save",     label: "File: Save",          kw: "save write disk", run: () => saveActive() },
-    { id: "save-as",  label: "File: Save As…",      kw: "save as new path", run: () => saveAs() },
-    { id: "new",      label: "File: New",           kw: "new untitled blank", run: () => createBlank() },
-    { id: "close",    label: "File: Close tab",     kw: "close", run: () => state.activeId && closeTab(state.activeId) },
-    { id: "tab-next", label: "File: Next tab",      kw: "next tab", run: () => cycleTab(+1) },
-    { id: "tab-prev", label: "File: Previous tab",  kw: "previous tab", run: () => cycleTab(-1) },
-    { id: "open-folder", label: "File: Open folder…", kw: "folder directory open",
-      run: () => openFolderDialog() },
-    { id: "undo",        label: "Edit: Undo",          kw: "undo", run: () => undo() },
-    { id: "redo",        label: "Edit: Redo",          kw: "redo", run: () => redo() },
-    { id: "reload",   label: "File: Reload from disk", kw: "reload revert refresh",
-      run: () => { const a = activeFile(); if (a && a.path) onExternalChange(a.path); } },
-
-    // Modes
-    { id: "view",   label: "Mode: View (Ctrl+1)",   kw: "view read reader", run: () => setMode("view") },
-    { id: "split",  label: "Mode: Split (Ctrl+2)",  kw: "split side", run: () => setMode("split") },
-    { id: "edit",   label: "Mode: Edit (Ctrl+3)",   kw: "edit write", run: () => setMode("edit") },
-
-    // Panels
-    { id: "tog-sidebar",   label: "Toggle: Sidebar (Ctrl+B)", kw: "sidebar files", run: () => setTweak("showSidebar", !t.showSidebar) },
-    { id: "tog-outline",   label: "Toggle: Outline (Ctrl+\\)", kw: "outline headings", run: () => setTweak("showOutline", !t.showOutline) },
-    { id: "tog-chrome",    label: "Toggle: Chrome (distraction-free)", kw: "chrome focus zen distraction-free", run: () => setTweak("showChrome", !t.showChrome) },
-    { id: "tog-gutter",    label: "Toggle: Editor line numbers", kw: "gutter lines numbers", run: () => setTweak("showGutter", !t.showGutter) },
-    { id: "tog-typewriter",label: "Toggle: Typewriter mode", kw: "typewriter center caret", run: () => setTweak("typewriter", !t.typewriter) },
-    { id: "tog-autosave",  label: "Toggle: Auto-save", kw: "autosave save automatic", run: () => setTweak("autoSave", !t.autoSave) },
-    { id: "tog-scrollsync",label: "Toggle: Scroll sync (split)", kw: "scroll sync split", run: () => setTweak("scrollSync", !t.scrollSync) },
-
-    // Find / palette / settings
-    { id: "find",     label: "Find (Ctrl+F)",       kw: "find search", run: () => toggleFind(true) },
-    { id: "settings",   label: "Open Settings panel (Ctrl+,)", kw: "settings preferences settings", run: () => toggleSettings(true) },
-    { id: "palette",  label: "Show command palette (Ctrl+P)", kw: "command palette", run: () => togglePalette(true) },
-
-    // Typography quick steps
-    { id: "size-up",    label: "Type: Increase body size", kw: "font size larger bigger", run: () => setTweak("bodySize", Math.min(22, t.bodySize + 1)) },
-    { id: "size-down",  label: "Type: Decrease body size", kw: "font size smaller", run: () => setTweak("bodySize", Math.max(13, t.bodySize - 1)) },
-    { id: "size-reset", label: "Type: Reset body size (16px)", kw: "font size reset", run: () => setTweak("bodySize", 16) },
-    { id: "lh-up",     label: "Type: Looser line height", kw: "line height airy loose", run: () => setTweak("lineHeight", Math.min(2, +(t.lineHeight + 0.05).toFixed(2))) },
-    { id: "lh-down",   label: "Type: Tighter line height", kw: "line height tighter dense", run: () => setTweak("lineHeight", Math.max(1.3, +(t.lineHeight - 0.05).toFixed(2))) },
-
-    // Layout presets
-    { id: "width-narrow",  label: "Width: Narrow (640px)",  run: () => setTweak("contentWidth", 640) },
-    { id: "width-default", label: "Width: Default (760px)", run: () => setTweak("contentWidth", 760) },
-    { id: "width-wide",    label: "Width: Wide (920px)",    run: () => setTweak("contentWidth", 920) },
-    { id: "density-compact",  label: "Density: Compact",  run: () => setTweak("density", "compact") },
-    { id: "density-cozy",     label: "Density: Cozy",     run: () => setTweak("density", "cozy") },
-    { id: "density-spacious", label: "Density: Spacious", run: () => setTweak("density", "spacious") },
-
-    // Settings
-    { id: "export-settings", label: "Settings: Export…", kw: "export backup settings", run: () => exportSettings() },
-    { id: "import-settings", label: "Settings: Import…", kw: "import restore settings", run: () => importSettings() },
-    { id: "reset-settings",  label: "Settings: Reset all (with confirm)", kw: "reset defaults",
-      run: () => { if (confirm("Reset all settings to defaults?")) { state.settings = { ...TWEAK_DEFAULTS }; saveSettings(); applySettings(); renderAll(); } } },
-
-    // Markdown formatting (use built-ins because they're universally useful)
-    { id: "fmt-bold",    label: "Format: Bold selection",    kw: "bold strong **", run: () => wrapSelection("**", "**") },
-    { id: "fmt-italic",  label: "Format: Italic selection",  kw: "italic em *", run: () => wrapSelection("*", "*") },
-    { id: "fmt-code",    label: "Format: Inline code",       kw: "code inline `", run: () => wrapSelection("`", "`") },
-    { id: "fmt-strike",  label: "Format: Strikethrough",     kw: "strike strikethrough ~", run: () => wrapSelection("~~", "~~") },
-    { id: "ins-link",    label: "Insert: Link",              kw: "link [", run: () => insertAtCursor("[${selection|text}](url)") },
-    { id: "ins-image",   label: "Insert: Image",             kw: "image ![", run: () => insertAtCursor("![alt](url)") },
-    { id: "ins-table",   label: "Insert: Table",             kw: "table grid", run: () => insertAtCursor("\n| Header | Header |\n| --- | --- |\n| Cell | Cell |\n") },
-    { id: "ins-code",    label: "Insert: Fenced code block", kw: "code fenced ```",
-      run: () => {
-        const lang = (prompt("Language (e.g. javascript, python — leave blank for none):") || "").trim();
-        insertAtCursor(`\n\`\`\`${lang}\n\${selection}\n\`\`\`\n`);
-      }
-    },
-    { id: "ins-date",    label: "Insert: Today's date",      kw: "date today timestamp", run: () => insertAtCursor("${date}") },
-    { id: "ins-time",    label: "Insert: Current time",      kw: "time clock now", run: () => insertAtCursor("${time}") },
-    { id: "ins-h2-toc",  label: "Insert: ## Table of contents", kw: "toc table contents", run: () => insertAtCursor("\n## Table of contents\n\n") },
-    { id: "ins-frontmatter", label: "Insert: YAML frontmatter", kw: "frontmatter yaml metadata",
-      run: () => insertAtCursor("---\ntitle: ${file.name}\ndate: ${date}\n---\n\n") },
+  // Append dynamic recent-file entries (change on every open) to the static list.
+  return [
+    ..._STATIC_CMDS,
+    ...state.settings.recents.map(r => ({
+      id: "recent-" + r.path, label: `Open recent: ${r.name}`, kw: "open recent " + r.name + " " + r.path,
+      run: () => openRecent(r.path),
+    })),
   ];
-
-  // Themes & accents
-  for (const th of THEMES) {
-    cmds.push({ id: "theme-" + th.id, label: `Theme: ${th.label}`, kw: "theme " + th.label.toLowerCase() + " " + th.mood.toLowerCase(),
-      run: () => setTweak("theme", th.id) });
-  }
-  for (const ac of ACCENTS) {
-    cmds.push({ id: "accent-" + ac.id, label: `Accent: ${ac.id[0].toUpperCase() + ac.id.slice(1)}`, kw: "accent " + ac.id,
-      run: () => { state.settings.customAccent = ""; setTweak("accent", ac.id); } });
-  }
-
-  // Recent files (so you can open one without leaving the keyboard)
-  for (const r of t.recents) {
-    cmds.push({ id: "recent-" + r.path, label: `Open recent: ${r.name}`, kw: "open recent " + r.name + " " + r.path,
-      run: () => openRecent(r.path) });
-  }
-
-  return cmds;
 }
 
 function userCommands() {
@@ -2667,7 +2667,7 @@ function filterCommands(q) {
   if (!needle) return all;
   return all
     .map(c => ({ cmd: c, score: fuzzyScore(needle, (c.label + " " + (c.kw || "")).toLowerCase()) }))
-    .filter(x => x.score > -Infinity)
+    .filter(x => x.score !== -Infinity)
     .sort((a, b) => b.score - a.score)
     .map(x => x.cmd);
 }
@@ -2717,6 +2717,9 @@ if (tauriEvent) {
 }
 
 // ---------- Confirm dialog ----------
+// @param htmlMsg {string} Pre-sanitized HTML for the message body. All
+//   user-controlled strings (filenames, paths) must be passed through
+//   escapeHtml() before interpolation — this function sets innerHTML directly.
 function showDialog(htmlMsg, buttons) {
   return new Promise((resolve) => {
     const overlay = document.getElementById("confirm-overlay");
