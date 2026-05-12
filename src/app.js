@@ -53,6 +53,10 @@ const ACCENTS = [
   { id: "slate",   swatch: ["#475569", "#334155", "#94a3b8"] },
 ];
 
+let _sessionStart = null;
+let _sessionLastEdit = null;
+const SESSION_IDLE_MS = 5 * 60 * 1000;
+
 const TWEAK_DEFAULTS = {
   theme: "eggshell",
   accent: "emerald",
@@ -381,7 +385,7 @@ function extractHeadings(src) {
 const root = document.getElementById("root");
 root.innerHTML = `
 <div class="app" id="app">
-  <div class="titlebar" id="titlebar" data-tauri-drag-region>
+  <div class="titlebar" id="titlebar">
     <div class="tb-title" id="tb-title">
       <span class="tb-app-name">simple-mark</span>
     </div>
@@ -507,12 +511,19 @@ const els = {
 // ---------- Window controls ----------
 (function setupWindowControls() {
   const winApi = window.__TAURI__ && window.__TAURI__.window;
-  const getCurrent = winApi && (winApi.getCurrentWindow || winApi.getCurrent);
-  if (!getCurrent) return;
-  const win = getCurrent();
+  if (!winApi) return;
+  const win = (winApi.getCurrentWindow || winApi.getCurrent).call(winApi);
+
   $("btn-win-close").addEventListener("click", () => win.close());
   $("btn-win-min").addEventListener("click",   () => win.minimize());
   $("btn-win-max").addEventListener("click",   () => win.toggleMaximize());
+
+  // Drag the window when mousedown hits the titlebar background (not controls).
+  $("titlebar").addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest(".tb-wincontrols")) return;
+    win.startDragging();
+  });
 })();
 
 // ---------- Apply settings (CSS custom props + data-attrs) ----------
@@ -1383,6 +1394,20 @@ function renderGutter(content) {
   return `<div class="editor-gutter" aria-hidden="true">${lines}</div>`;
 }
 
+function tickSession() {
+  const now = Date.now();
+  if (_sessionStart === null || (now - _sessionLastEdit) > SESSION_IDLE_MS) {
+    _sessionStart = now;
+  }
+  _sessionLastEdit = now;
+}
+
+function fmtSession(ms) {
+  const m = Math.floor(ms / 60000);
+  if (m < 60) return m + "m";
+  return Math.floor(m / 60) + "h " + (m % 60) + "m";
+}
+
 function renderStatus() {
   const a = activeFile();
   const t = state.settings;
@@ -1398,6 +1423,9 @@ function renderStatus() {
   const text = a.content.replace(/[`*#>_~\-]/g, "").trim();
   const words = text ? text.split(/\s+/).length : 0;
   const minutes = Math.max(1, Math.ceil(words / 220));
+  const sessionSpan = (_sessionStart !== null)
+    ? `<span class="group">↑ ${fmtSession(Date.now() - _sessionStart)}</span>`
+    : "";
   els.statusbar.innerHTML = `
     <span class="group">${icon("file-text", 12)} ${escapeHtml(a.path || a.name)}</span>
     <span class="sep"></span>
@@ -1406,6 +1434,7 @@ function renderStatus() {
     <span class="group">UTF-8</span>
     <span class="right">
       <span class="group">${words.toLocaleString()} words</span>
+      ${sessionSpan}
       <span class="group">${icon("clock", 11)} ${minutes} min read</span>
       <span class="group">${THEMES.find(x => x.id === t.theme)?.label || ""}</span>
     </span>
@@ -2368,6 +2397,8 @@ function setActive(id) {
   state.activeId = id;
   if (!state.openTabs.includes(id)) state.openTabs.push(id);
   state.activeHeading = null;
+  _sessionStart = null;
+  _sessionLastEdit = null;
   renderAll();
   watchActive();
   attachScrollSync();
@@ -2406,6 +2437,8 @@ function createBlank() {
   state.openTabs.push(f.id);
   state.activeId = f.id;
   state.mode = "edit";
+  _sessionStart = null;
+  _sessionLastEdit = null;
   renderAll();
   const ta = document.getElementById("editor-area");
   if (ta) ta.focus();
@@ -2541,6 +2574,7 @@ function replaceAll() {
 
 function onAfterEdit() {
   // Centralised post-edit refresh: preview + outline + status + auto-save + history.
+  tickSession();
   const a = activeFile();
   if (!a) return;
   if (a.ephemeral) a.ephemeral = false; // user has invested in it now
