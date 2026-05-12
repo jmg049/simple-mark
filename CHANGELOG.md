@@ -11,6 +11,8 @@ All notable changes to this project will be documented in this file.
 - Frontmatter card: YAML `---` blocks at the start of a document are parsed and rendered as a metadata card above the document body instead of raw text
 - Pinned tabs: right-click any tab to pin it; pinned tabs sort to the front, show a pin icon, cannot be closed until unpinned, and their paths persist across sessions
 - Custom titlebar with traffic-light window controls, replacing the native window frame
+- Focus mode (`Ctrl+Shift+F`): dims content above and below the current line so only the paragraph you're writing stays fully visible; tracks the cursor in real time
+- Ko-fi and GitHub Sponsors buttons in the settings panel for supporting the project
 
 ### Changed
 
