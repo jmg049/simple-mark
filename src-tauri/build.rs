@@ -29,10 +29,7 @@ fn compile_scss() {
         }
     }
 
-    let result = Command::new("grass")
-        .arg(&input)
-        .arg(&output)
-        .status();
+    let result = Command::new("grass").arg(&input).arg(&output).status();
 
     match result {
         Ok(s) if s.success() => {}

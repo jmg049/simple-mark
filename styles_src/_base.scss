@@ -17,7 +17,7 @@ body {
 
 .app {
   display: grid;
-  grid-template-rows: auto auto 1fr auto;
+  grid-template-rows: auto 1fr auto;
   height: 100vh;
   width: 100vw;
   background: var(--t-app-bg);
@@ -890,6 +890,61 @@ body {
   border-radius: 3px;
   background: var(--t-canvas);
   color: var(--t-fg-2);
+}
+
+/* ============================================================
+   Confirm dialog
+   ============================================================ */
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.3);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+  &.open { display: flex; }
+}
+.confirm-box {
+  width: min(400px, 100vw - 48px);
+  background: var(--t-panel-solid);
+  border: 1px solid var(--t-hairline-strong);
+  border-radius: 12px;
+  box-shadow: var(--t-shadow-lg);
+  padding: 22px 24px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.confirm-msg {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  color: var(--t-fg-1);
+  line-height: 1.5;
+}
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.confirm-btn {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--t-hairline-strong);
+  background: transparent;
+  color: var(--t-fg-2);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms, color 120ms;
+  &:hover { background: var(--t-hairline); color: var(--t-fg-1); }
+  &.primary {
+    background: var(--t-accent);
+    color: var(--t-statusbar-fg);
+    border-color: transparent;
+    &:hover { filter: brightness(1.05); }
+  }
 }
 
 /* ============================================================

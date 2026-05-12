@@ -216,7 +216,11 @@ fn watch_file(
     .map_err(|e| e.to_string())?;
 
     let p = Path::new(&path);
-    let target = if p.is_file() { p.parent().unwrap_or(p) } else { p };
+    let target = if p.is_file() {
+        p.parent().unwrap_or(p)
+    } else {
+        p
+    };
     watcher
         .watch(target, RecursiveMode::NonRecursive)
         .map_err(|e| e.to_string())?;
@@ -226,11 +230,7 @@ fn watch_file(
 
 #[tauri::command]
 fn unwatch_file(state: tauri::State<'_, WatcherState>) -> Result<(), String> {
-    state
-        .watcher
-        .lock()
-        .map_err(|e| e.to_string())?
-        .take();
+    state.watcher.lock().map_err(|e| e.to_string())?.take();
     Ok(())
 }
 
