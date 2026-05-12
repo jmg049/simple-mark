@@ -469,8 +469,8 @@ body {
   height: 42px;
   padding: 0 8px 0 0;
   gap: 8px;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .toolbar.chrome-hidden {
@@ -1954,7 +1954,7 @@ body {
   flex: 1;
   overflow-y: auto;
   padding: 56px 64px 120px;
-  scroll-behavior: smooth;
+  scroll-behavior: auto;
 }
 
 .reader-inner {

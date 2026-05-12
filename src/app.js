@@ -245,6 +245,30 @@ function scheduleMermaid() {
   clearTimeout(__mermaidTimer);
   __mermaidTimer = setTimeout(runMermaid, 250);
 }
+
+let __renderTimer = null;
+function schedulePreviewRender() {
+  clearTimeout(__renderTimer);
+  __renderTimer = setTimeout(() => {
+    const a = activeFile();
+    if (!a) return;
+    const preview = document.getElementById("preview-inner");
+    if (preview) {
+      preview.innerHTML = renderMarkdown(a.content).html;
+      scheduleMermaid();
+    }
+    renderOutline();
+  }, 150);
+}
+
+let __hlRaf = null;
+function scheduleHighlight() {
+  if (__hlRaf) return;
+  __hlRaf = requestAnimationFrame(() => {
+    __hlRaf = null;
+    updateHighlight();
+  });
+}
 async function runMermaid() {
   if (!window.mermaid) return;
   const nodes = document.querySelectorAll("pre.mermaid:not([data-processed])");
@@ -1799,7 +1823,7 @@ els.content.addEventListener("input", (e) => {
   if (!a) return;
   a.content = e.target.value;
   a.dirty = true;
-  updateHighlight();
+  scheduleHighlight(); // rAF-coalesced: at most one highlight pass per frame
   onAfterEdit();
 });
 // Paste image → save to assets/ next to the doc, insert markdown ref.
@@ -2153,6 +2177,7 @@ function replaceOnce() {
     a.dirty = true;
     const caret = before.length + repl.length;
     ta.setSelectionRange(caret, caret);
+    scheduleHighlight();
     onAfterEdit();
   }
   findNext();
@@ -2172,6 +2197,7 @@ function replaceAll() {
   ta.value = after;
   a.content = after;
   a.dirty = true;
+  scheduleHighlight();
   onAfterEdit();
 }
 
@@ -2180,15 +2206,13 @@ function onAfterEdit() {
   const a = activeFile();
   if (!a) return;
   if (a.ephemeral) a.ephemeral = false; // user has invested in it now
-  const preview = document.getElementById("preview-inner");
-  if (preview) {
-    preview.innerHTML = renderMarkdown(a.content).html;
-    scheduleMermaid();
-  }
+  // Cheap synchronous updates — these are fast DOM label writes.
   renderTitle();
   renderTabs();
-  renderOutline();
   renderStatus();
+  // Expensive re-renders (full markdown parse + outline scan) are debounced
+  // so rapid keystrokes collapse into a single render pass.
+  schedulePreviewRender();
   saveDraftsThrottled();
   scheduleAutoSave();
   scheduleHistorySnapshot();
@@ -2496,6 +2520,7 @@ function flushEdit(ta) {
   // Programmatic edits bypass typing — take an immediate snapshot so each
   // command is an undo-step on its own.
   pushHistory(a, { force: true });
+  scheduleHighlight();
   onAfterEdit();
 }
 
@@ -2579,6 +2604,7 @@ function applySnapshot(file, snap) {
     const inner = document.querySelector(".single .reader-inner");
     if (inner) inner.innerHTML = renderMarkdown(snap.content).html;
   }
+  updateHighlight();
   renderTitle(); renderTabs(); renderOutline(); renderStatus();
   scheduleMermaid();
   saveDraftsThrottled();
