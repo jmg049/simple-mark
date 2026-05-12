@@ -12,7 +12,10 @@ All notable changes to this project will be documented in this file.
 - Pinned tabs: right-click any tab to pin it; pinned tabs sort to the front, show a pin icon, cannot be closed until unpinned, and their paths persist across sessions
 - Custom titlebar with traffic-light window controls, replacing the native window frame
 - Focus mode (`Ctrl+Shift+F`): dims content above and below the current line so only the paragraph you're writing stays fully visible; tracks the cursor in real time
-- Ko-fi and GitHub Sponsors buttons in the settings panel for supporting the project
+- Ko-fi and GitHub Sponsors buttons in the settings panel for supporting the project; links open in the system browser via the Tauri opener plugin
+- Auto-pair delimiters: typing `[`, `(`, `` ` ``, `*`, `_`, or `~` inserts the closing pair; wraps selected text when a selection is active; Backspace removes empty pairs
+- Smart punctuation (opt-in): straight quotes become curly, `--` becomes em-dash, `...` becomes ellipsis
+- Quick file switcher (`Ctrl+Shift+E`): fuzzy-search overlay across open tabs, folder files, and recent files
 
 ### Changed
 

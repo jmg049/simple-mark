@@ -76,6 +76,8 @@ const TWEAK_DEFAULTS = {
   autoSaveDelay: 1500,       // ms debounce after the last keystroke
   typewriter: false,         // keep the caret line centered in the editor
   focusMode: false,          // dim content outside the current line/paragraph
+  autopair: true,            // auto-close bracket and delimiter pairs as you type
+  smartPunctuation: false,   // convert straight quotes to curly, -- to em-dash, and ... to ellipsis
   scrollSync: true,          // split mode: source scroll → preview scroll
   recents: [],               // [{ path, name, lastOpened }] persisted across sessions
   commands: [],              // user-defined custom commands
@@ -99,9 +101,11 @@ const TOOLTIPS = {
   showChrome:   "Show the toolbar and status bar. Disable for a distraction-free view.",
   showGutter:   "Show line numbers in the editor.",
   autoSave:     "Automatically save files with a path after you stop typing.",
-  typewriter:   "Keep the caret line centred vertically as you type.",
-  focusMode:    "Dim everything outside the current paragraph to reduce distraction.",
-  scrollSync:   "In split mode, scroll the preview when you scroll the source.",
+  typewriter:        "Keep the caret line centred vertically as you type.",
+  focusMode:         "Dim everything outside the current paragraph to reduce distraction.",
+  autopair:          "Auto-close bracket and delimiter pairs as you type",
+  smartPunctuation:  "Convert straight quotes to curly, -- to em-dash, and ... to ellipsis",
+  scrollSync:        "In split mode, scroll the preview when you scroll the source.",
 };
 
 // ---------- State ----------
@@ -450,6 +454,14 @@ root.innerHTML = `
       </div>
     </div>
   </div>
+  <div class="switcher-overlay" id="switcher-overlay">
+    <div class="switcher" role="dialog" aria-label="Quick file switcher">
+      <div class="switcher-input-wrap">
+        <input id="switcher-input" placeholder="Jump to file…" autocomplete="off" spellcheck="false"/>
+      </div>
+      <div class="switcher-list" id="switcher-list"></div>
+    </div>
+  </div>
   <aside class="settings-panel" id="settings-panel">
     <div class="settings-head">
       <h3>Settings</h3>
@@ -487,6 +499,9 @@ const els = {
   settingsPanel:    $("settings-panel"),
   settingsOverlay:  $("settings-overlay"),
   settingsBody:     $("settings-body"),
+  switcher:         $("switcher-overlay"),
+  switcherInput:    $("switcher-input"),
+  switcherList:     $("switcher-list"),
 };
 
 // ---------- Window controls ----------
@@ -1537,6 +1552,8 @@ function renderSettings() {
       ${toggleRow("Auto-save",       "autoSave",    t.autoSave,   TOOLTIPS.autoSave)}
       ${toggleRow("Typewriter mode", "typewriter",  t.typewriter, TOOLTIPS.typewriter)}
       ${toggleRow("Focus mode", "focusMode", t.focusMode, TOOLTIPS.focusMode)}
+      ${toggleRow("Auto-pair delimiters", "autopair", t.autopair, TOOLTIPS.autopair)}
+      ${toggleRow("Smart punctuation", "smartPunctuation", t.smartPunctuation, TOOLTIPS.smartPunctuation)}
       ${toggleRow("Scroll sync (split)", "scrollSync", t.scrollSync, TOOLTIPS.scrollSync)}
       ${row(`Auto-save delay <span class="val">${t.autoSaveDelay}ms</span>`, "Wait this long after the last keystroke before saving.", `
         <input class="tweak-slider" type="range" min="500" max="5000" step="100" value="${t.autoSaveDelay}" data-tk="autoSaveDelay"/>
@@ -2035,6 +2052,101 @@ els.content.addEventListener("input", (e) => {
   scheduleHighlight(); // rAF-coalesced: at most one highlight pass per frame
   onAfterEdit();
 });
+els.content.addEventListener("keydown", (e) => {
+  if (e.target.id !== "editor-area") return;
+  if (!state.settings.autopair) return;
+  const ta = e.target;
+  const start = ta.selectionStart;
+  const end = ta.selectionEnd;
+  const hasSelection = start !== end;
+  const after = ta.value[end] || "";
+
+  const PAIRS = { "[": "]", "(": ")", "`": "`", "*": "*", "_": "_", "~": "~" };
+  const CLOSE_SKIP = new Set([")", "`"]);
+
+  if (e.key === "Backspace" && !hasSelection) {
+    const ch = ta.value[start - 1];
+    const nxt = ta.value[start];
+    const pairs2 = { "[": "]", "(": ")", "`": "`", "*": "*", "_": "_" };
+    if (ch && pairs2[ch] && nxt === pairs2[ch]) {
+      e.preventDefault();
+      ta.setSelectionRange(start - 1, start + 1);
+      document.execCommand("insertText", false, "");
+      flushEdit(ta);
+      return;
+    }
+    if (ch === "~" && ta.value[start - 2] === "~" && nxt === "~" && ta.value[start + 1] === "~") {
+      e.preventDefault();
+      ta.setSelectionRange(start - 2, start + 2);
+      document.execCommand("insertText", false, "");
+      flushEdit(ta);
+      return;
+    }
+    return;
+  }
+
+  const close = PAIRS[e.key];
+  if (!close) return;
+
+  if (CLOSE_SKIP.has(e.key) && !hasSelection && after === e.key) {
+    e.preventDefault();
+    ta.setSelectionRange(end + 1, end + 1);
+    return;
+  }
+
+  e.preventDefault();
+  if (hasSelection) {
+    const sel = ta.value.slice(start, end);
+    const wrapped = e.key + sel + close;
+    document.execCommand("insertText", false, wrapped);
+    ta.setSelectionRange(start + 1, start + 1 + sel.length);
+  } else {
+    document.execCommand("insertText", false, e.key + close);
+    ta.setSelectionRange(start + 1, start + 1);
+  }
+  flushEdit(ta);
+});
+
+els.content.addEventListener("input", (e) => {
+  if (e.target.id !== "editor-area") return;
+  if (!state.settings.smartPunctuation) return;
+  if (e.inputType !== "insertText") return;
+  const ta = e.target;
+  const pos = ta.selectionStart;
+  const before = ta.value.slice(0, pos);
+
+  const replace = (deleteCount, insert) => {
+    const newVal = ta.value.slice(0, pos - deleteCount) + insert + ta.value.slice(pos);
+    ta.value = newVal;
+    const newPos = pos - deleteCount + insert.length;
+    ta.setSelectionRange(newPos, newPos);
+    flushEdit(ta);
+  };
+
+  if (before.endsWith("...")) {
+    replace(3, "…");
+    return;
+  }
+  if (before.endsWith("--")) {
+    replace(2, "—");
+    return;
+  }
+  if (before.endsWith('"')) {
+    const prev = before[before.length - 2] || "";
+    const isOpen = /[\s\n]/.test(prev) || before.length === 1;
+    replace(1, isOpen ? "“" : "”");
+    return;
+  }
+  if (before.endsWith("'")) {
+    const prev = before[before.length - 2] || "";
+    const beforePrev = before.slice(0, -1);
+    const isContraction = /[stSTdD]$/.test(beforePrev) || /re$|ve$|ll$/i.test(beforePrev);
+    const isOpen = /[\s\n]/.test(prev) || before.length === 1;
+    replace(1, (isOpen && !isContraction) ? "‘" : "’");
+    return;
+  }
+});
+
 // Paste image → save to assets/ next to the doc, insert markdown ref.
 els.content.addEventListener("paste", async (e) => {
   if (e.target.id !== "editor-area") return;
@@ -2121,6 +2233,7 @@ const SHORTCUTS = [
   { combo: "Mod+,",         cmdId: "settings",         label: "Settings panel",           run: () => toggleSettings() },
   { combo: "Mod+P",         cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
   { combo: "Mod+Shift+P",   cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
+  { combo: "Mod+Shift+E",   cmdId: "switcher",       label: "Quick file switcher",    run: () => toggleSwitcher() },
   { combo: "Mod+=",         cmdId: "size-up",        label: "Increase body size",     run: () => setTweak("bodySize", Math.min(22, state.settings.bodySize + 1)) },
   { combo: "Mod++",         cmdId: "size-up",        label: "Increase body size",     run: () => setTweak("bodySize", Math.min(22, state.settings.bodySize + 1)) },
   { combo: "Mod+-",         cmdId: "size-down",      label: "Decrease body size",     run: () => setTweak("bodySize", Math.max(13, state.settings.bodySize - 1)) },
@@ -2164,6 +2277,7 @@ function formatCombo(combo) {
 window.addEventListener("keydown", (e) => {
   // Escape closes overlays first.
   if (e.key === "Escape") {
+    if (__swOpen)                { toggleSwitcher(false); return; }
     if (__palOpen)               { togglePalette(false); return; }
     if (state.settingsOpen)        { toggleSettings(false); return; }
     if (state.findOpen)          { toggleFind(false); return; }
@@ -2172,6 +2286,14 @@ window.addEventListener("keydown", (e) => {
 
   const mod = e.metaKey || e.ctrlKey;
   if (!mod) return;
+
+  if (__swOpen) {
+    if ((e.key === "e" || e.key === "E") && mod && e.shiftKey) {
+      toggleSwitcher(false);
+      e.preventDefault();
+    }
+    return;
+  }
 
   // When the command palette is open, only its own shortcut (Mod+P /
   // Mod+Shift+P) closes it. Everything else is suppressed so the user
@@ -2589,6 +2711,7 @@ const _STATIC_CMDS = [
   { id: "find",     label: "Find (Ctrl+F)",       kw: "find search", run: () => toggleFind(true) },
   { id: "settings",   label: "Open Settings panel (Ctrl+,)", kw: "settings preferences settings", run: () => toggleSettings(true) },
   { id: "palette",  label: "Show command palette (Ctrl+P)", kw: "command palette", run: () => togglePalette(true) },
+  { id: "switcher", label: "File: Quick switcher", kw: "jump open file switch", run: () => toggleSwitcher() },
 
   // Typography quick steps
   { id: "size-up",    label: "Type: Increase body size", kw: "font size larger bigger", run: () => setTweak("bodySize", Math.min(22, state.settings.bodySize + 1)) },
@@ -2854,6 +2977,119 @@ function togglePalette(force) {
     setTimeout(() => inp.focus(), 0);
   }
 }
+
+let __swOpen = false;
+let __swIndex = 0;
+let __swFiltered = [];
+
+function flattenTree(node, out) {
+  if (!node.is_dir) {
+    out.push({ path: node.path, name: node.name });
+  } else if (node.children) {
+    for (const child of node.children) flattenTree(child, out);
+  }
+}
+
+function switcherFiles() {
+  const result = [];
+  const seen = new Set();
+
+  for (const id of state.openTabs) {
+    const f = state.files[id];
+    if (f && f.path) {
+      result.push({ path: f.path, name: f.name, open: true });
+      seen.add(f.path);
+    }
+  }
+
+  if (state.folder && state.folder.tree) {
+    const folderFiles = [];
+    flattenTree(state.folder.tree, folderFiles);
+    for (const f of folderFiles) {
+      if (!seen.has(f.path)) {
+        result.push({ path: f.path, name: f.name, open: false });
+        seen.add(f.path);
+      }
+    }
+  }
+
+  for (const r of (state.settings.recents || [])) {
+    if (!seen.has(r.path)) {
+      result.push({ path: r.path, name: r.name, open: false });
+      seen.add(r.path);
+    }
+  }
+
+  return result;
+}
+
+function toggleSwitcher(force) {
+  __swOpen = typeof force === "boolean" ? force : !__swOpen;
+  els.switcher.classList.toggle("open", __swOpen);
+  if (__swOpen) {
+    els.switcherInput.value = "";
+    __swIndex = 0;
+    renderSwitcher("");
+    els.switcherInput.focus();
+  }
+}
+
+function renderSwitcher(query) {
+  const all = switcherFiles();
+  if (query.trim()) {
+    __swFiltered = all
+      .map(f => ({ ...f, score: fuzzyScore(query.toLowerCase(), f.name.toLowerCase()) }))
+      .filter(f => f.score > 0)
+      .sort((a, b) => b.score - a.score);
+  } else {
+    __swFiltered = all;
+  }
+  __swIndex = Math.min(__swIndex, Math.max(0, __swFiltered.length - 1));
+  els.switcherList.innerHTML = __swFiltered.slice(0, 50).map((f, i) => `
+    <div class="sw-item${i === __swIndex ? " active" : ""}" data-sw-idx="${i}">
+      <span class="sw-name">${escapeHtml(f.name)}</span>
+      ${f.open ? '<span class="sw-badge">open</span>' : ''}
+      <span class="sw-path">${escapeHtml(f.path)}</span>
+    </div>
+  `).join("");
+}
+
+els.switcher.addEventListener("click", (e) => {
+  if (e.target === els.switcher) toggleSwitcher(false);
+});
+
+els.switcherInput.addEventListener("input", () => {
+  __swIndex = 0;
+  renderSwitcher(els.switcherInput.value);
+});
+
+els.switcherInput.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { toggleSwitcher(false); return; }
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    __swIndex = Math.min(__swFiltered.length - 1, __swIndex + 1);
+    renderSwitcher(els.switcherInput.value);
+    return;
+  }
+  if (e.key === "ArrowUp") {
+    e.preventDefault();
+    __swIndex = Math.max(0, __swIndex - 1);
+    renderSwitcher(els.switcherInput.value);
+    return;
+  }
+  if (e.key === "Enter") {
+    const f = __swFiltered[__swIndex];
+    if (f) { openRecent(f.path); toggleSwitcher(false); }
+    return;
+  }
+});
+
+els.switcherList.addEventListener("click", (e) => {
+  const item = e.target.closest("[data-sw-idx]");
+  if (!item) return;
+  const f = __swFiltered[parseInt(item.dataset.swIdx, 10)];
+  if (f) { openRecent(f.path); toggleSwitcher(false); }
+});
 
 function renderPalette(query) {
   __palFiltered = filterCommands(query);
