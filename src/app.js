@@ -75,6 +75,7 @@ const TWEAK_DEFAULTS = {
   autoSave: true,            // save dirty files-with-path automatically
   autoSaveDelay: 1500,       // ms debounce after the last keystroke
   typewriter: false,         // keep the caret line centered in the editor
+  focusMode: false,          // dim content outside the current line/paragraph
   scrollSync: true,          // split mode: source scroll → preview scroll
   recents: [],               // [{ path, name, lastOpened }] persisted across sessions
   commands: [],              // user-defined custom commands
@@ -99,6 +100,7 @@ const TOOLTIPS = {
   showGutter:   "Show line numbers in the editor.",
   autoSave:     "Automatically save files with a path after you stop typing.",
   typewriter:   "Keep the caret line centred vertically as you type.",
+  focusMode:    "Dim everything outside the current paragraph to reduce distraction.",
   scrollSync:   "In split mode, scroll the preview when you scroll the source.",
 };
 
@@ -375,14 +377,14 @@ function extractHeadings(src) {
 const root = document.getElementById("root");
 root.innerHTML = `
 <div class="app" id="app">
-  <div class="titlebar" id="titlebar">
-    <div class="tb-controls">
-      <button class="tb-dot close" id="btn-win-close" title="Close"></button>
-      <button class="tb-dot min"   id="btn-win-min"   title="Minimize"></button>
-      <button class="tb-dot max"   id="btn-win-max"   title="Maximize"></button>
-    </div>
+  <div class="titlebar" id="titlebar" data-tauri-drag-region>
     <div class="tb-title" id="tb-title">
       <span class="tb-app-name">simple-mark</span>
+    </div>
+    <div class="tb-wincontrols">
+      <button class="wc-btn wc-min"   id="btn-win-min"   title="Minimize">${icon("win-min",   13)}</button>
+      <button class="wc-btn wc-max"   id="btn-win-max"   title="Maximize">${icon("win-max",   13)}</button>
+      <button class="wc-btn wc-close" id="btn-win-close" title="Close"   >${icon("x",         13)}</button>
     </div>
   </div>
   <div class="toolbar" id="toolbar">
@@ -557,6 +559,7 @@ function applySettings() {
     "collapsed",
     !t.showOutline || !activeFile() || state.mode === "split"
   );
+  els.app.classList.toggle("focus-mode", !!(t.focusMode && state.mode !== "view"));
 }
 
 function hexToRgb(hex) {
@@ -979,6 +982,19 @@ function applyTypewriter() {
   const caretY = ta.offsetTop + line * lineHeight;
   const desired = caretY - editor.clientHeight / 2 + lineHeight / 2;
   editor.scrollTo({ top: Math.max(0, desired), behavior: "smooth" });
+}
+
+// ---------- Focus mode ----------
+function applyFocusMode() {
+  if (!state.settings.focusMode) return;
+  const ta = document.getElementById("editor-area");
+  if (!ta) return;
+  const lh = parseFloat(getComputedStyle(ta).lineHeight) || state.settings.bodySize * state.settings.lineHeight;
+  const line = (ta.value.slice(0, ta.selectionStart).match(/\n/g) || []).length;
+  const editor = ta.closest(".editor");
+  if (!editor) return;
+  const caretY = ta.offsetTop + line * lh - editor.scrollTop;
+  els.app.style.setProperty("--focus-caret-y", caretY + "px");
 }
 
 // ---------- Settings export / import ----------
@@ -1520,6 +1536,7 @@ function renderSettings() {
       <div class="tweak-section-title">Behaviour</div>
       ${toggleRow("Auto-save",       "autoSave",    t.autoSave,   TOOLTIPS.autoSave)}
       ${toggleRow("Typewriter mode", "typewriter",  t.typewriter, TOOLTIPS.typewriter)}
+      ${toggleRow("Focus mode", "focusMode", t.focusMode, TOOLTIPS.focusMode)}
       ${toggleRow("Scroll sync (split)", "scrollSync", t.scrollSync, TOOLTIPS.scrollSync)}
       ${row(`Auto-save delay <span class="val">${t.autoSaveDelay}ms</span>`, "Wait this long after the last keystroke before saving.", `
         <input class="tweak-slider" type="range" min="500" max="5000" step="100" value="${t.autoSaveDelay}" data-tk="autoSaveDelay"/>
@@ -1539,6 +1556,19 @@ function renderSettings() {
         <button class="ghost-btn" id="btn-export-settings" title="Save your settings as a JSON file">${icon("save", 12)} Export…</button>
         <button class="ghost-btn" id="btn-import-settings" title="Load settings from a JSON file">${icon("folder-open", 12)} Import…</button>
         <button class="ghost-btn" id="btn-reset-settings" title="Reset all customisation to defaults">${icon("x", 12)} Reset all</button>
+      </div>
+    </div>
+
+    <div class="tweak-section">
+      <div class="tweak-section-title">Support simple-mark</div>
+      <div class="hint">simple-mark is free and open source. If it saves you time, a coffee or a sponsor goes a long way.</div>
+      <div class="support-links">
+        <button class="support-btn kofi-btn" data-open-url="https://ko-fi.com/TODO" title="Buy me a coffee on Ko-fi">
+          ${icon("coffee", 13)} Buy me a coffee
+        </button>
+        <button class="support-btn github-btn" data-open-url="https://github.com/sponsors/TODO" title="Sponsor on GitHub">
+          ${icon("heart", 13)} GitHub Sponsors
+        </button>
       </div>
     </div>
   `;
@@ -1947,6 +1977,10 @@ els.settingsBody.addEventListener("click", (e) => {
     return;
   }
 
+  // Support links
+  const openUrlBtn = e.target.closest("[data-open-url]");
+  if (openUrlBtn) { openUrl(openUrlBtn.dataset.openUrl); return; }
+
   // Settings actions
   if (e.target.closest("#btn-export-settings")) { exportSettings(); return; }
   if (e.target.closest("#btn-import-settings")) { importSettings(); return; }
@@ -2038,9 +2072,11 @@ els.content.addEventListener("paste", async (e) => {
 // Typewriter scroll on caret movement.
 els.content.addEventListener("keyup", (e) => {
   if (e.target.id === "editor-area" && state.settings.typewriter) applyTypewriter();
+  if (e.target.id === "editor-area") applyFocusMode();
 });
 els.content.addEventListener("click", (e) => {
   if (e.target.id === "editor-area" && state.settings.typewriter) applyTypewriter();
+  if (e.target.id === "editor-area") applyFocusMode();
 });
 
 // Find bar
@@ -2074,6 +2110,7 @@ const SHORTCUTS = [
   { combo: "Mod+B",         cmdId: "tog-sidebar",    label: "Toggle sidebar",         run: () => setTweak("showSidebar", !state.settings.showSidebar) },
   { combo: "Mod+\\",        cmdId: "tog-outline",    label: "Toggle outline",         run: () => setTweak("showOutline", !state.settings.showOutline) },
   { combo: "Mod+/",         cmdId: "tog-chrome",     label: "Toggle chrome",          run: () => setTweak("showChrome",  !state.settings.showChrome) },
+  { combo: "Mod+Shift+F",  cmdId: "tog-focus",      label: "Toggle focus mode",      run: () => setTweak("focusMode", !state.settings.focusMode) },
   { combo: "Mod+F",         cmdId: "find",           label: "Find",                   run: () => toggleFind() },
   { combo: "Mod+O",         cmdId: "open",           label: "Open file",              run: () => openFileDialog() },
   { combo: "Mod+Shift+O",   cmdId: "open-folder",    label: "Open folder",            run: () => openFolderDialog() },
@@ -2197,6 +2234,7 @@ function setMode(m) {
   applySettings();
   attachScrollSync();
   applyTypewriter();
+  applyFocusMode();
   restoreScrollPos();
   // Replace controls only make sense when there's a textarea.
   if (state.findOpen) toggleFind(true);
@@ -2543,6 +2581,7 @@ const _STATIC_CMDS = [
   { id: "tog-chrome",    label: "Toggle: Chrome (distraction-free)", kw: "chrome focus zen distraction-free", run: () => setTweak("showChrome", !state.settings.showChrome) },
   { id: "tog-gutter",    label: "Toggle: Editor line numbers", kw: "gutter lines numbers", run: () => setTweak("showGutter", !state.settings.showGutter) },
   { id: "tog-typewriter",label: "Toggle: Typewriter mode", kw: "typewriter center caret", run: () => setTweak("typewriter", !state.settings.typewriter) },
+  { id: "tog-focus",    label: "Toggle: Focus mode (Ctrl+Shift+F)", kw: "focus dim spotlight concentration", run: () => setTweak("focusMode", !state.settings.focusMode) },
   { id: "tog-autosave",  label: "Toggle: Auto-save", kw: "autosave save automatic", run: () => setTweak("autoSave", !state.settings.autoSave) },
   { id: "tog-scrollsync",label: "Toggle: Scroll sync (split)", kw: "scroll sync split", run: () => setTweak("scrollSync", !state.settings.scrollSync) },
 
