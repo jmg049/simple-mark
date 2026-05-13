@@ -450,6 +450,16 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
         .map(|p| p.to_string_lossy().to_string()))
 }
 
+#[tauri::command]
+async fn rename_file(old_path: String, new_path: String) -> Result<(), String> {
+    std::fs::rename(&old_path, &new_path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn file_exists(path: String) -> bool {
+    std::path::Path::new(&path).exists()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -471,6 +481,8 @@ pub fn run() {
             list_dir,
             pick_folder,
             search_folder,
+            rename_file,
+            file_exists,
         ])
         .setup(|app| {
             // Linux/X11 reads the window icon from _NET_WM_ICON. Bundle icons

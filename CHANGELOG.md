@@ -28,6 +28,15 @@ All notable changes to this project will be documented in this file.
 - Sort selected lines alphabetically via command palette ("Edit: Sort selected lines")
 - Tab key inserts 2 spaces on non-list/table lines; Shift+Tab outdents; Enter preserves leading indentation
 - Tabs can be dragged to reorder
+- File rename: right-click any saved tab and choose "Rename file…" to rename it on disk; the tab, title bar, and recents list update immediately
+- Word wrap toggle: new setting in Settings → Behaviour and command palette; disabling shows each source line as a single unwrapped row
+- Insert: Table of Contents command generates an indented link list from all headings in the document
+- Named snapshots: "Snapshot: Save named snapshot…" and "Snapshot: Restore snapshot…" let you checkpoint and roll back a document (up to 20 per file, persisted locally)
+- Snippet expansion: define trigger words in Settings → Snippets; typing a trigger word then Space replaces it with the configured expansion (supports `${date}`, `${time}`, `${file.name}`, `${selection}`)
+- Outline section folding: headings that have sub-headings show a ▾/▸ toggle; clicking collapses or expands that branch
+- Auto-save timestamp: the status bar shows "saved Xs ago" after each successful save and refreshes every 20 seconds
+- Drag image from file sidebar into editor textarea to insert a Markdown image reference
+- Edit: Renumber ordered list re-sequences the numbered list at the cursor from 1, 2, 3 …
 
 ### Fixed
 

@@ -61,6 +61,9 @@ let _lintIssues = [];
 let _lintTimer = null;
 let __lintPanelOpen = false;
 
+let _lastSaveTime = null;       // timestamp of most recent successful save
+const _outlineCollapsed = new Set(); // heading IDs that are collapsed in the outline
+
 // Vim mode state
 let _vim = {
   on: false,       // vim mode enabled
@@ -100,11 +103,13 @@ const TWEAK_DEFAULTS = {
   smartPunctuation: false,   // convert straight quotes to curly, -- to em-dash, and ... to ellipsis
   spellcheck: false,         // browser spell-check underlines in the editor
   wordGoal: 0,               // target word count shown as progress in the status bar; 0 = disabled
+  wordWrap: true,            // wrap long lines in the editor textarea
   vimMode: false,            // vim-style modal editing in the editor textarea
   scrollSync: true,          // split mode: source scroll → preview scroll
   splitRatio: 0.5,           // fraction of split view given to the source pane
   recents: [],               // [{ path, name, lastOpened }] persisted across sessions
   commands: [],              // user-defined custom commands
+  snippets: [],              // [{ trigger, body }] — typing the trigger word then Space expands
   folderRoot: "",            // last-opened folder; reloads on next launch
   pinnedPaths: [],           // paths of pinned tabs, restored across sessions
 };
@@ -131,6 +136,7 @@ const TOOLTIPS = {
   smartPunctuation:  "Convert straight quotes to curly, -- to em-dash, and ... to ellipsis",
   spellcheck:        "Show browser spell-check underlines in the editor textarea.",
   wordGoal:          "Target word count. When set, the status bar shows a progress bar. 0 = off.",
+  wordWrap:          "Wrap long lines in the editor. Disable for code-heavy files.",
   scrollSync:        "In split mode, scroll the preview when you scroll the source.",
 };
 
@@ -722,7 +728,10 @@ function applySettings() {
   if (t.vimMode !== _vim.on) vimActivate(t.vimMode);
 
   const ta = document.getElementById("editor-area");
-  if (ta) ta.spellcheck = t.spellcheck;
+  if (ta) {
+    ta.spellcheck = t.spellcheck;
+    ta.style.whiteSpace = t.wordWrap !== false ? "pre-wrap" : "pre";
+  }
 }
 
 function hexToRgb(hex) {
@@ -971,9 +980,13 @@ function renderFolderTree(node, depth) {
     `;
   }
   const active = state.files.find(f => f.path === node.path && f.id === state.activeId);
+  const isImg = /\.(png|jpe?g|gif|svg|webp|avif|bmp)$/i.test(node.name);
+  const dragAttrs = isImg
+    ? ` draggable="true" data-drag-path="${escapeHtml(node.path)}" data-drag-name="${escapeHtml(node.name)}"`
+    : "";
   return `
-    <div class="sb-row file${active ? " active" : ""}" data-open-path="${escapeHtml(node.path)}" title="${escapeHtml(node.path)}" style="padding-left:${8 + depth * 14 + 18}px">
-      <span class="sb-icon">${icon("file-text", 13)}</span>
+    <div class="sb-row file${active ? " active" : ""}" data-open-path="${escapeHtml(node.path)}" title="${escapeHtml(node.path)}" style="padding-left:${8 + depth * 14 + 18}px"${dragAttrs}>
+      <span class="sb-icon">${icon(isImg ? "image" : "file-text", 13)}</span>
       <span class="sb-name">${escapeHtml(node.name)}</span>
     </div>
   `;
@@ -1456,6 +1469,13 @@ function showTabMenu(id, pinned, x, y) {
   menu.style.left = x + "px";
   menu.style.top = y + "px";
 
+  const f = state.files.find(x => x.id === id);
+
+  const renameItem = document.createElement("div");
+  renameItem.className = "tab-ctx-item" + (f && f.path ? "" : " disabled");
+  renameItem.textContent = "Rename file…";
+  if (f && f.path) renameItem.onclick = () => { renameFile(id); menu.remove(); };
+
   const pinItem = document.createElement("div");
   pinItem.className = "tab-ctx-item";
   pinItem.textContent = pinned ? "Unpin tab" : "Pin tab";
@@ -1478,13 +1498,38 @@ function showTabMenu(id, pinned, x, y) {
     menu.remove();
   };
 
-  menu.append(pinItem, closeItem, closeOthers);
+  menu.append(renameItem, pinItem, closeItem, closeOthers);
   document.body.append(menu);
 
   const onDocClick = () => { menu.remove(); document.removeEventListener("click", onDocClick); document.removeEventListener("keydown", onDocKey); };
   const onDocKey = (e) => { if (e.key === "Escape") { menu.remove(); document.removeEventListener("click", onDocClick); document.removeEventListener("keydown", onDocKey); } };
   document.addEventListener("click", onDocClick, { once: true });
   document.addEventListener("keydown", onDocKey, { once: true });
+}
+
+async function renameFile(id) {
+  if (!invoke) return;
+  const f = state.files.find(x => x.id === id);
+  if (!f || !f.path) return;
+  const newName = prompt("Rename to:", f.name);
+  if (!newName || newName === f.name) return;
+  const sep = f.path.includes("/") ? "/" : "\\";
+  const dir = f.path.substring(0, f.path.lastIndexOf(sep));
+  const newPath = dir + sep + newName;
+  try {
+    await invoke("rename_file", { old_path: f.path, new_path: newPath });
+    const oldPath = f.path;
+    f.path = newPath;
+    f.name = newName;
+    // Update pinned paths if needed
+    const pp = state.settings.pinnedPaths;
+    const pi = pp.indexOf(oldPath);
+    if (pi !== -1) { pp[pi] = newPath; saveSettings(); }
+    pushRecent(newPath, newName);
+    renderTitle(); renderTabs(); renderSidebar(); renderStatus();
+  } catch (err) {
+    showWlToast("Rename failed: " + err);
+  }
 }
 
 // ---------- Renderers ----------
@@ -1648,13 +1693,29 @@ function renderOutline() {
     html = `<div class="outline-title">On this page</div><div class="outline-empty">No headings yet.</div>`;
   } else {
     const total = heads.reduce((acc, h) => acc + h.words, 0);
-    const items = heads.map(h => `
-      <div class="outline-item h${h.level}${h.id === state.activeHeading ? " active" : ""}"
-           data-jump="${h.id}" title="${h.words} words">
-        <span>${escapeHtml(h.text)}</span>
-        <span class="outline-count">${h.words}</span>
-      </div>
-    `).join("");
+    // Compute which headings have children (next heading is deeper)
+    for (let i = 0; i < heads.length; i++) {
+      heads[i].hasChildren = i < heads.length - 1 && heads[i + 1].level > heads[i].level;
+    }
+    let skipAbove = null; // if set, skip children with level > skipAbove
+    const items = heads.map(h => {
+      if (skipAbove !== null) {
+        if (h.level > skipAbove) return "";
+        skipAbove = null;
+      }
+      const collapsed = _outlineCollapsed.has(h.id);
+      if (collapsed && h.hasChildren) skipAbove = h.level;
+      const fold = h.hasChildren
+        ? `<span class="outline-fold" data-fold="${escapeHtml(h.id)}">${collapsed ? "▸" : "▾"}</span>`
+        : "";
+      return `
+        <div class="outline-item h${h.level}${h.id === state.activeHeading ? " active" : ""}"
+             data-jump="${h.id}" title="${h.words} words">
+          ${fold}<span>${escapeHtml(h.text)}</span>
+          <span class="outline-count">${h.words}</span>
+        </div>
+      `;
+    }).join("");
     html = `<div class="outline-title">On this page <span class="outline-total">${total} w</span></div><div class="outline-list">${items}</div>`;
   }
 
@@ -1749,6 +1810,7 @@ function renderContent() {
     `;
     const ta = document.getElementById("editor-area");
     ta.value = a.content;
+    ta.style.whiteSpace = state.settings.wordWrap !== false ? "pre-wrap" : "pre";
     updateHighlight();
     ta.focus();
   } else {
@@ -1779,6 +1841,7 @@ function renderContent() {
     `;
     const ta = document.getElementById("editor-area");
     ta.value = a.content;
+    ta.style.whiteSpace = state.settings.wordWrap !== false ? "pre-wrap" : "pre";
     updateHighlight();
     attachSplitResizer();
   }
@@ -1842,6 +1905,15 @@ function fmtSession(ms) {
   const m = Math.floor(ms / 60000);
   if (m < 60) return m + "m";
   return Math.floor(m / 60) + "h " + (m % 60) + "m";
+}
+
+function timeSince(ts) {
+  const s = Math.floor((Date.now() - ts) / 1000);
+  if (s < 5) return "just now";
+  if (s < 60) return s + "s ago";
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + "m ago";
+  return Math.floor(m / 60) + "h ago";
 }
 
 // ---------- Markdown linting ----------
@@ -2006,6 +2078,9 @@ function renderStatus() {
   const sessionSpan = (_sessionStart !== null)
     ? `<span class="group">↑ ${fmtSession(Date.now() - _sessionStart)}</span>`
     : "";
+  const savedSpan = _lastSaveTime
+    ? `<span class="group saved-indicator" title="Last saved at ${new Date(_lastSaveTime).toLocaleTimeString()}">${icon("check", 11)} ${timeSince(_lastSaveTime)}</span>`
+    : "";
   const lintSpan = _lintIssues.length
     ? `<span class="group lint-indicator" id="lint-indicator" title="${_lintIssues.length} lint issue${_lintIssues.length !== 1 ? "s" : ""}">● ${_lintIssues.length}</span>`
     : "";
@@ -2018,11 +2093,81 @@ function renderStatus() {
     <span class="right">
       ${wordSpan}
       ${sessionSpan}
+      ${savedSpan}
       ${lintSpan}
       <span class="group">${icon("clock", 11)} ${minutes} min read</span>
       <span class="group">${THEMES.find(x => x.id === t.theme)?.label || ""}</span>
     </span>
   `;
+}
+
+// =====================================================================
+// Named snapshots
+// =====================================================================
+
+function _snapKey(pathOrName) {
+  try { return "jmg.snap." + btoa(pathOrName).replace(/[=+/]/g, c => ({ "=": "", "+": "-", "/": "_" })[c]); }
+  catch { return "jmg.snap." + pathOrName.replace(/\W/g, "_"); }
+}
+function getSnapshots(pathOrName) {
+  try { return JSON.parse(localStorage.getItem(_snapKey(pathOrName)) || "[]"); } catch { return []; }
+}
+function setSnapshots(pathOrName, snaps) {
+  try { localStorage.setItem(_snapKey(pathOrName), JSON.stringify(snaps)); } catch (err) { console.warn("snapshot save failed", err); }
+}
+
+function saveSnapshot() {
+  const a = activeFile();
+  if (!a) return;
+  const name = prompt("Snapshot name (e.g. 'Draft 1', 'Before rewrite'):");
+  if (!name) return;
+  const key = a.path || a.name;
+  const snaps = getSnapshots(key);
+  snaps.unshift({ name, content: a.content, time: Date.now() });
+  setSnapshots(key, snaps.slice(0, 20));
+  showWlToast("Snapshot saved: " + name);
+}
+
+function restoreSnapshot() {
+  const a = activeFile();
+  const ta = document.getElementById("editor-area");
+  if (!a || !ta) return;
+  const key = a.path || a.name;
+  const snaps = getSnapshots(key);
+  if (!snaps.length) { showWlToast("No snapshots for this file."); return; }
+  const menu = document.createElement("div");
+  menu.className = "snapshot-menu";
+  menu.innerHTML = `
+    <div class="snap-title">Restore snapshot</div>
+    ${snaps.map((s, i) => `
+      <div class="snap-item" data-snap-idx="${i}">
+        <span class="snap-name">${escapeHtml(s.name)}</span>
+        <span class="snap-date">${new Date(s.time).toLocaleString()}</span>
+      </div>
+    `).join("")}
+    <div class="snap-item snap-cancel">Cancel</div>
+  `;
+  document.body.append(menu);
+  const remove = () => menu.remove();
+  menu.addEventListener("click", (e) => {
+    const item = e.target.closest("[data-snap-idx]");
+    if (e.target.closest(".snap-cancel")) { remove(); return; }
+    if (!item) return;
+    const idx = parseInt(item.dataset.snapIdx, 10);
+    if (isNaN(idx)) return;
+    remove();
+    if (!confirm(`Restore "${snaps[idx].name}"? Current content will be replaced.`)) return;
+    ta.value = snaps[idx].content;
+    a.content = snaps[idx].content;
+    a.dirty = true;
+    flushEdit(ta);
+    showWlToast("Restored: " + snaps[idx].name);
+  });
+  document.addEventListener("click", function onOut(ev) {
+    if (!menu.contains(ev.target)) { remove(); document.removeEventListener("click", onOut); }
+  }, { capture: true, once: false });
+  // position near centre
+  Object.assign(menu.style, { top: "30%", left: "50%", transform: "translateX(-50%)" });
 }
 
 // =====================================================================
@@ -2159,6 +2304,47 @@ async function openDailyNote() {
 }
 
 // Sort the selected lines (or current line) alphabetically.
+function generateToc() {
+  const a = activeFile();
+  if (!a) return;
+  const heads = extractSectionWords(a.content);
+  if (!heads.length) { showWlToast("No headings found."); return; }
+  const lines = heads.map(h => {
+    const indent = "  ".repeat(Math.max(0, h.level - 1));
+    return `${indent}- [${h.text}](#${slug(h.text)})`;
+  });
+  insertAtCursor("\n## Contents\n\n" + lines.join("\n") + "\n\n");
+}
+
+function renumberList() {
+  const ta = document.getElementById("editor-area");
+  if (!ta) return;
+  const val = ta.value;
+  const pos = ta.selectionStart;
+  const lineNum = (val.slice(0, pos).match(/\n/g) || []).length;
+  const lines = val.split("\n");
+  if (!/^\s*\d+\. /.test(lines[lineNum] || "")) {
+    showWlToast("Place the cursor inside a numbered list to renumber it.");
+    return;
+  }
+  let start = lineNum;
+  while (start > 0 && /^\s*\d+\. /.test(lines[start - 1])) start--;
+  let end = lineNum;
+  while (end < lines.length - 1 && /^\s*\d+\. /.test(lines[end + 1])) end++;
+  let counter = 1;
+  for (let i = start; i <= end; i++) {
+    lines[i] = lines[i].replace(/^(\s*)\d+\. /, (_, ind) => `${ind}${counter++}. `);
+  }
+  const newVal = lines.join("\n");
+  if (newVal === val) { showWlToast("List is already numbered correctly."); return; }
+  ta.value = newVal;
+  ta.setSelectionRange(pos, pos);
+  const a = activeFile();
+  if (a) { a.content = newVal; a.dirty = true; }
+  flushEdit(ta);
+  showWlToast("List renumbered.");
+}
+
 function sortSelectedLines() {
   const ta = document.getElementById("editor-area");
   if (!ta) return;
@@ -2322,6 +2508,7 @@ function renderSettings() {
       ${toggleRow("Auto-pair delimiters", "autopair", t.autopair, TOOLTIPS.autopair)}
       ${toggleRow("Smart punctuation", "smartPunctuation", t.smartPunctuation, TOOLTIPS.smartPunctuation)}
       ${toggleRow("Spell check", "spellcheck", t.spellcheck, TOOLTIPS.spellcheck)}
+      ${toggleRow("Word wrap", "wordWrap", t.wordWrap !== false, TOOLTIPS.wordWrap)}
       ${toggleRow("Vim mode", "vimMode", t.vimMode, "Modal editing: Normal, Insert, and Visual modes with standard vim keybindings.")}
       ${toggleRow("Scroll sync (split)", "scrollSync", t.scrollSync, TOOLTIPS.scrollSync)}
       ${row(`Auto-save delay <span class="val">${t.autoSaveDelay}ms</span>`, "Wait this long after the last keystroke before saving.", `
@@ -2331,6 +2518,12 @@ function renderSettings() {
         <input class="tweak-input word-goal-input" type="number" min="0" max="1000000" step="100"
           value="${t.wordGoal || 0}" placeholder="0 = off" data-tk="wordGoal"/>
       `)}
+    </div>
+
+    <div class="tweak-section">
+      <div class="tweak-section-title">Snippets</div>
+      <div class="hint">Type a trigger word then <kbd>Space</kbd> to expand it. Placeholders: <code>\${date}</code>, <code>\${time}</code>, <code>\${file.name}</code>, <code>\${selection}</code>.</div>
+      ${renderSnippetsList()}
     </div>
 
     <div class="tweak-section">
@@ -2369,6 +2562,27 @@ function renderSettings() {
 //   null    = nothing
 //   "new"   = adding a new one
 //   <id>    = editing an existing one
+function renderSnippetsList() {
+  const snips = state.settings.snippets || [];
+  const rows = snips.map((s, i) => `
+    <div class="cmd-row">
+      <div class="cmd-row-main">
+        <div class="cmd-row-label">${escapeHtml(s.trigger)}</div>
+        <div class="cmd-row-meta">${escapeHtml((s.body || "").slice(0, 60))}</div>
+      </div>
+      <button class="icon-btn" data-snip-del="${i}" title="Delete">${icon("trash", 12)}</button>
+    </div>
+  `).join("");
+  return `
+    ${snips.length ? `<div class="cmd-list">${rows}</div>` : `<div class="cmd-empty">No snippets yet.</div>`}
+    <div class="tweak-row" style="gap:6px;margin-top:6px">
+      <input type="text" class="tweak-input" id="snip-trigger" placeholder="trigger" style="width:90px" title="Trigger word (no spaces)"/>
+      <input type="text" class="tweak-input" id="snip-body" placeholder="expansion text" title="Expanded text"/>
+      <button class="ghost-btn" id="btn-snip-add">${icon("plus", 12)} Add</button>
+    </div>
+  `;
+}
+
 function renderCommandsList() {
   const cmds = state.settings.commands || [];
   if (!cmds.length) {
@@ -2559,6 +2773,16 @@ els.app.addEventListener("click", (e) => {
   const rec = e.target.closest("[data-recent]");
   if (rec) { openRecent(rec.dataset.recent); return; }
 
+  // outline fold toggle
+  const fold = e.target.closest("[data-fold]");
+  if (fold) {
+    const fid = fold.dataset.fold;
+    if (_outlineCollapsed.has(fid)) _outlineCollapsed.delete(fid);
+    else _outlineCollapsed.add(fid);
+    renderOutline();
+    return;
+  }
+
   // outline jump
   const jump = e.target.closest("[data-jump]");
   if (jump) { jumpToHeading(jump.dataset.jump); return; }
@@ -2618,6 +2842,42 @@ els.app.addEventListener("drop", (e) => {
   state.openTabs.splice(toIdx, 0, _dragTabId);
   renderTabs();
   document.querySelectorAll(".tab.drag-over").forEach(t => t.classList.remove("drag-over"));
+});
+
+// Drag image from sidebar → drop into editor as markdown reference
+els.app.addEventListener("dragstart", (e) => {
+  const row = e.target.closest("[data-drag-path]");
+  if (!row) return;
+  e.dataTransfer.setData("text/x-sm-img-path", row.dataset.dragPath);
+  e.dataTransfer.setData("text/x-sm-img-name", row.dataset.dragName || row.dataset.dragPath.split(/[\\/]/).pop());
+  e.dataTransfer.effectAllowed = "copy";
+});
+
+els.content.addEventListener("dragover", (e) => {
+  if (!e.dataTransfer.types.includes("text/x-sm-img-path")) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+});
+
+els.content.addEventListener("drop", (e) => {
+  if (!e.dataTransfer.types.includes("text/x-sm-img-path")) return;
+  e.preventDefault();
+  const ta = document.getElementById("editor-area");
+  if (!ta) return;
+  const imgPath = e.dataTransfer.getData("text/x-sm-img-path");
+  const imgName = e.dataTransfer.getData("text/x-sm-img-name");
+  const a = activeFile();
+  let relPath = imgPath;
+  if (a && a.path) {
+    const sep = a.path.includes("/") ? "/" : "\\";
+    const docDir = a.path.substring(0, a.path.lastIndexOf(sep));
+    if (imgPath.startsWith(docDir + sep)) {
+      relPath = imgPath.slice(docDir.length + 1);
+    }
+  }
+  // Position cursor at drop point if possible, otherwise insert at current cursor
+  ta.focus();
+  insertAtCursor(`![${imgName.replace(/\.[^.]+$/, "")}](${relPath})`);
 });
 
 document.getElementById("btn-settings").onclick = () => toggleSettings();
@@ -2797,6 +3057,29 @@ els.settingsBody.addEventListener("click", (e) => {
   // Remove a custom font
   const rmFont = e.target.closest("[data-rm-font]");
   if (rmFont) { removeCustomFont(rmFont.dataset.rmFont); return; }
+
+  // Snippet add/delete
+  if (e.target.closest("#btn-snip-add")) {
+    const trigger = (document.getElementById("snip-trigger")?.value || "").trim().replace(/\s/g, "");
+    const body = (document.getElementById("snip-body")?.value || "").trim();
+    if (!trigger || !body) return;
+    state.settings.snippets = [...(state.settings.snippets || []).filter(s => s.trigger !== trigger), { trigger, body }];
+    saveSettings();
+    renderSettings();
+    return;
+  }
+  const snipDelBtn = e.target.closest("[data-snip-del]");
+  if (snipDelBtn) {
+    const idx = parseInt(snipDelBtn.dataset.snipDel, 10);
+    const snips = state.settings.snippets || [];
+    if (!isNaN(idx) && idx >= 0 && idx < snips.length) {
+      snips.splice(idx, 1);
+      state.settings.snippets = snips;
+      saveSettings();
+      renderSettings();
+    }
+    return;
+  }
 
   // Custom commands actions
   if (e.target.closest("#btn-cmd-add")) { startCommandEdit("new"); return; }
@@ -3189,6 +3472,29 @@ els.content.addEventListener("input", (e) => {
     replace(1, (isOpen && !isContraction) ? "‘" : "’");
     return;
   }
+});
+
+// Snippet expansion: typing a trigger word then Space expands it.
+els.content.addEventListener("keydown", (e) => {
+  if (e.target.id !== "editor-area") return;
+  if (e.key !== " ") return;
+  const snips = state.settings.snippets;
+  if (!snips || !snips.length) return;
+  const ta = e.target;
+  if (ta.selectionStart !== ta.selectionEnd) return;
+  const pos = ta.selectionStart;
+  const before = ta.value.slice(0, pos);
+  const wordM = before.match(/(\S+)$/);
+  if (!wordM) return;
+  const trigger = wordM[1];
+  const snip = snips.find(s => s.trigger === trigger);
+  if (!snip) return;
+  e.preventDefault();
+  const wordStart = pos - trigger.length;
+  ta.setSelectionRange(wordStart, pos);
+  const expanded = interpolate(snip.body) + " ";
+  document.execCommand("insertText", false, expanded);
+  flushEdit(ta);
 });
 
 // Paste image → save to assets/ next to the doc, insert markdown ref.
@@ -3792,6 +4098,7 @@ async function saveActive(opts) {
     }
     await invoke("save_file", { path, content: a.content });
     a.dirty = false;
+    _lastSaveTime = Date.now();
     pushRecent(a.path, a.name);
     watchActive();
     renderTitle(); renderTabs(); renderStatus(); renderSidebar();
@@ -3913,7 +4220,15 @@ const _STATIC_CMDS = [
   } },
   { id: "sort-lines",  label: "Edit: Sort selected lines",  kw: "sort lines alphabetical selection", run: () => sortSelectedLines() },
   { id: "daily-note",  label: "File: Open today's daily note", kw: "daily note today date journal", run: () => openDailyNote() },
-  { id: "fmt-table",   label: "Format: Align table columns", kw: "table align format pretty", run: () => formatTable() },
+  { id: "fmt-table",   label: "Format: Align table columns",  kw: "table align format pretty", run: () => formatTable() },
+  { id: "renumber-list", label: "Edit: Renumber ordered list", kw: "list renumber fix numbers ordered", run: () => renumberList() },
+  { id: "ins-toc",    label: "Insert: Table of Contents",    kw: "toc contents headings index", run: () => generateToc() },
+  { id: "snap-save",  label: "Snapshot: Save named snapshot…", kw: "snapshot save version history backup", run: () => saveSnapshot() },
+  { id: "snap-restore", label: "Snapshot: Restore snapshot…", kw: "snapshot restore version history", run: () => restoreSnapshot() },
+  { id: "tog-wordwrap", label: "Toggle: Word wrap", kw: "word wrap line nowrap toggle", run: () => setTweak("wordWrap", !state.settings.wordWrap) },
+  { id: "rename-file",  label: "File: Rename…", kw: "rename file move name",
+    run: () => { if (state.activeId) renameFile(state.activeId); }
+  },
   { id: "ins-link",    label: "Insert: Link",              kw: "link [", run: () => insertAtCursor("[${selection|text}](url)") },
   { id: "ins-image",   label: "Insert: Image",             kw: "image ![", run: () => insertAtCursor("![alt](url)") },
   { id: "ins-table",   label: "Insert: Table",             kw: "table grid", run: () => insertAtCursor("\n| Header | Header |\n| --- | --- |\n| Cell | Cell |\n") },
@@ -5222,6 +5537,8 @@ renderAll();
 watchActive();
 attachScrollSync();
 scheduleMermaid();
+// Refresh "saved X ago" every 20 seconds without triggering heavy re-renders.
+setInterval(() => { if (_lastSaveTime) renderStatus(); }, 20000);
 // Custom fonts are stored as base64 in localStorage. Load them async so the
 // initial paint isn't blocked, then re-apply once they're ready.
 loadCustomFonts().then(() => {
