@@ -7,7 +7,7 @@ arch=('x86_64')
 url="https://github.com/jmg049/simple-mark"
 license=('MIT')
 depends=('webkit2gtk-4.1' 'gtk3' 'openssl')
-makedepends=('rust' 'cargo' 'pkgconf')
+makedepends=('rust' 'pkgconf')
 provides=('simple-mark')
 conflicts=('simple-mark-git')
 install="$pkgname.install"
@@ -15,8 +15,8 @@ source=("$pkgname-$pkgver.tar.gz::https://github.com/jmg049/simple-mark/archive/
 sha256sums=('SKIP')
 
 build() {
-    cd "$srcdir/$pkgname-$pkgver"
-    cargo tauri build --no-bundle
+    cd "$srcdir/$pkgname-$pkgver/src-tauri"
+    cargo build --release
 }
 
 package() {
