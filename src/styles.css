@@ -2496,9 +2496,7 @@ body {
   border-bottom: 1px solid var(--t-hairline);
   flex-shrink: 0;
 }
-
-.formatbar[hidden],
-.formatbar.chrome-hidden {
+.formatbar[hidden], .formatbar.chrome-hidden {
   display: none;
 }
 
@@ -2519,26 +2517,24 @@ body {
   line-height: 1;
   transition: background 100ms, color 100ms;
 }
-
-.fmt-btn:hover,
+.fmt-btn:hover {
+  background: var(--t-accent-soft);
+  color: var(--t-accent-strong);
+}
 .fmt-btn.active {
   background: var(--t-accent-soft);
   color: var(--t-accent-strong);
 }
-
 .fmt-btn b {
   font-weight: 700;
   font-style: normal;
 }
-
 .fmt-btn i {
   font-style: italic;
 }
-
 .fmt-btn s {
   text-decoration: line-through;
 }
-
 .fmt-btn svg {
   width: 13px;
   height: 13px;

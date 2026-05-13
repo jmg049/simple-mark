@@ -2360,6 +2360,62 @@ els.content.addEventListener("keydown", (e) => {
   flushEdit(ta);
 });
 
+// Table keyboard navigation: Tab between cells, Enter to add a row.
+els.content.addEventListener("keydown", (e) => {
+  if (e.target.id !== "editor-area") return;
+  if (e.key !== "Tab" && e.key !== "Enter") return;
+  const ta = e.target;
+  const val = ta.value;
+  const pos = ta.selectionStart;
+  const lineStart = val.lastIndexOf("\n", pos - 1) + 1;
+  const lineEndIdx = val.indexOf("\n", pos);
+  const lineEnd = lineEndIdx === -1 ? val.length : lineEndIdx;
+  const line = val.slice(lineStart, lineEnd);
+  if (!/^\s*\|/.test(line)) return;
+
+  if (e.key === "Tab") {
+    e.preventDefault();
+    const rel = pos - lineStart;
+    if (!e.shiftKey) {
+      const next = line.indexOf("|", rel + 1);
+      if (next !== -1 && line.indexOf("|", next + 1) !== -1) {
+        let p = lineStart + next + 1;
+        if (val[p] === " ") p++;
+        ta.setSelectionRange(p, p);
+      } else {
+        _tableAddRow(ta, val, lineEnd, line);
+      }
+    } else {
+      const prev = line.lastIndexOf("|", rel - 1);
+      if (prev > 0) {
+        const pp = line.lastIndexOf("|", prev - 1);
+        if (pp !== -1) {
+          let p = lineStart + pp + 1;
+          if (val[p] === " ") p++;
+          ta.setSelectionRange(p, p);
+        }
+      }
+    }
+    return;
+  }
+
+  if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+    if (/^\s*\|[\s\-|:]+$/.test(line)) return; // skip separator rows
+    e.preventDefault();
+    _tableAddRow(ta, val, lineEnd, line);
+  }
+});
+
+function _tableAddRow(ta, val, lineEnd, currentLine) {
+  const cols = Math.max(1, (currentLine.match(/\|/g) || []).length - 1);
+  const newRow = "\n" + "| ".repeat(cols) + "|";
+  ta.value = val.slice(0, lineEnd) + newRow + val.slice(lineEnd);
+  let p = lineEnd + 2; // after \n and first |
+  if (ta.value[p] === " ") p++;
+  ta.setSelectionRange(p, p);
+  flushEdit(ta);
+}
+
 els.content.addEventListener("input", (e) => {
   if (e.target.id !== "editor-area") return;
   if (!state.settings.smartPunctuation) return;
