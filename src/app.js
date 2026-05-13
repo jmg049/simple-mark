@@ -102,6 +102,7 @@ const TWEAK_DEFAULTS = {
   wordGoal: 0,               // target word count shown as progress in the status bar; 0 = disabled
   vimMode: false,            // vim-style modal editing in the editor textarea
   scrollSync: true,          // split mode: source scroll → preview scroll
+  splitRatio: 0.5,           // fraction of split view given to the source pane
   recents: [],               // [{ path, name, lastOpened }] persisted across sessions
   commands: [],              // user-defined custom commands
   folderRoot: "",            // last-opened folder; reloads on next launch
@@ -230,6 +231,13 @@ marked.use({
       const body = text.replace(/^<p>\[!(?:NOTE|TIP|WARNING|CAUTION|IMPORTANT)\](<br\s*\/?>)?/i, "<p>").replace(/^<p><\/p>/, "");
       return `<div class="callout callout-${type.toLowerCase()}" style="--callout-hue:${CALLOUT_HUES[type]}"><div class="callout-header">${CALLOUT_ICONS[type]} ${type}</div><div class="callout-body">${body}</div></div>\n`;
     },
+    // Image sizing: ![alt](url "=300x") sets max-width to 300px.
+    image({ href, title, text }) {
+      const sizeM = (title || "").match(/^=(\d+)x?$/);
+      const style = sizeM ? ` style="max-width:${sizeM[1]}px"` : "";
+      const titleAttr = title && !sizeM ? ` title="${escapeHtmlBasic(title)}"` : "";
+      return `<img src="${href}" alt="${escapeHtmlBasic(text)}"${titleAttr}${style}>`;
+    },
   },
   extensions: [
     // Inline math: $x^2$ — requires non-whitespace at both boundaries so
@@ -280,6 +288,39 @@ marked.use({
       renderer(t) {
         return `<a class="wikilink" data-target="${escapeHtmlBasic(t.target)}">${escapeHtmlBasic(t.label)}</a>`;
       },
+    },
+    // ==highlight== → <mark>
+    {
+      name: "highlight",
+      level: "inline",
+      start(src) { return src.indexOf("=="); },
+      tokenizer(src) {
+        const m = src.match(/^==([^=\n]+)==/);
+        if (m) return { type: "highlight", raw: m[0], text: m[1] };
+      },
+      renderer(t) { return `<mark>${t.text}</mark>`; },
+    },
+    // ^superscript^
+    {
+      name: "superscript",
+      level: "inline",
+      start(src) { return src.indexOf("^"); },
+      tokenizer(src) {
+        const m = src.match(/^\^([^\^\n]+)\^/);
+        if (m) return { type: "superscript", raw: m[0], text: m[1] };
+      },
+      renderer(t) { return `<sup>${t.text}</sup>`; },
+    },
+    // ~subscript~ (single tilde; ~~ is still strikethrough)
+    {
+      name: "subscript",
+      level: "inline",
+      start(src) { return src.indexOf("~"); },
+      tokenizer(src) {
+        const m = src.match(/^~(?!~)([^~\n]+)~(?!~)/);
+        if (m) return { type: "subscript", raw: m[0], text: m[1] };
+      },
+      renderer(t) { return `<sub>${t.text}</sub>`; },
     },
   ],
 });
@@ -387,6 +428,11 @@ function renderMarkdown(src) {
   });
 
   let html = marked.parse(src);
+
+  // Make task-list checkboxes interactive: remove disabled, add index for click handling.
+  let _taskIdx = 0;
+  html = html.replace(/<input disabled="" type="checkbox"/g,
+    () => `<input data-task-idx="${_taskIdx++}" type="checkbox"`);
 
   if (order.length) {
     const lis = order.map(id => {
@@ -1467,7 +1513,7 @@ function renderTabs() {
     if (!f) return "";
     const active = id === state.activeId ? " active" : "";
     return `
-      <div class="tab${active}" data-id="${f.id}" data-pinned="${f.pinned}">
+      <div class="tab${active}" data-id="${f.id}" data-pinned="${f.pinned}" draggable="true">
         ${f.dirty
           ? '<span class="tab-dirty"></span>'
           : `<span class="sb-icon" style="color: var(--t-fg-3); width:12px;height:12px;">${icon("file-text", 12)}</span>`}
@@ -1707,8 +1753,9 @@ function renderContent() {
     ta.focus();
   } else {
     // split
+    const _sr = Math.min(0.8, Math.max(0.2, t.splitRatio || 0.5));
     els.content.innerHTML = `
-      <div class="split">
+      <div class="split" id="split-view" style="grid-template-columns:${_sr}fr 4px ${1 - _sr}fr">
         <div class="pane">
           <div class="pane-header"><span class="dot"></span> Source</div>
           <div class="editor" data-density="${t.density}">
@@ -1721,7 +1768,7 @@ function renderContent() {
             </div>
           </div>
         </div>
-        <div class="divider"></div>
+        <div class="divider" id="split-divider"></div>
         <div class="pane">
           <div class="pane-header"><span class="dot"></span> Preview</div>
           <div class="reader" data-density="${t.density}">
@@ -1733,7 +1780,37 @@ function renderContent() {
     const ta = document.getElementById("editor-area");
     ta.value = a.content;
     updateHighlight();
+    attachSplitResizer();
   }
+}
+
+function attachSplitResizer() {
+  const split = document.getElementById("split-view");
+  const divider = document.getElementById("split-divider");
+  if (!split || !divider) return;
+  let dragging = false;
+  divider.addEventListener("mousedown", (e) => {
+    dragging = true;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    e.preventDefault();
+  });
+  const onMove = (e) => {
+    if (!dragging) return;
+    const rect = split.getBoundingClientRect();
+    const ratio = Math.min(0.8, Math.max(0.2, (e.clientX - rect.left) / rect.width));
+    split.style.gridTemplateColumns = `${ratio}fr 4px ${1 - ratio}fr`;
+    state.settings.splitRatio = ratio;
+  };
+  const onUp = () => {
+    if (!dragging) return;
+    dragging = false;
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    saveSettings();
+  };
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", onUp);
 }
 
 function renderGutter(content) {
@@ -2060,6 +2137,46 @@ async function copyAsRichText() {
       alert("Copy failed: " + e2);
     }
   }
+}
+
+// Open or create today's YYYY-MM-DD.md in the open folder.
+async function openDailyNote() {
+  const root = state.settings.folderRoot;
+  if (!root) { showWlToast("Open a folder first to use daily notes."); return; }
+  const today = new Date().toISOString().slice(0, 10);
+  const sep = root.includes("/") ? "/" : "\\";
+  const path = root + sep + today + ".md";
+  try {
+    const file = await invoke("open_file_at", { path });
+    adoptOpenedFile(file);
+  } catch (_) {
+    const content = `# ${today}\n\n`;
+    try {
+      await invoke("save_file", { path, content });
+      adoptOpenedFile({ path, name: today + ".md", content });
+    } catch (err) { alert("Could not create daily note: " + err); }
+  }
+}
+
+// Sort the selected lines (or current line) alphabetically.
+function sortSelectedLines() {
+  const ta = document.getElementById("editor-area");
+  if (!ta) return;
+  const val = ta.value;
+  const selStart = ta.selectionStart;
+  const selEnd = ta.selectionEnd;
+  if (selStart === selEnd) return;
+  const lineStart = val.lastIndexOf("\n", selStart - 1) + 1;
+  const lineEndIdx = val.lastIndexOf("\n", selEnd - 1);
+  const blockEnd = lineEndIdx < selStart
+    ? (val.indexOf("\n", selEnd) === -1 ? val.length : val.indexOf("\n", selEnd))
+    : (val.indexOf("\n", lineEndIdx) === -1 ? val.length : val.indexOf("\n", lineEndIdx));
+  const block = val.slice(lineStart, blockEnd);
+  const sorted = block.split("\n").sort((a, b) => a.localeCompare(b)).join("\n");
+  if (sorted === block) return;
+  ta.setSelectionRange(lineStart, blockEnd);
+  document.execCommand("insertText", false, sorted);
+  flushEdit(ta);
 }
 
 function renderSettings() {
@@ -2465,6 +2582,42 @@ els.app.addEventListener("contextmenu", (e) => {
   const f = state.files.find(x => x.id === id);
   if (!f) return;
   showTabMenu(id, f.pinned, e.clientX, e.clientY);
+});
+
+// Tab drag-to-reorder
+let _dragTabId = null;
+els.app.addEventListener("dragstart", (e) => {
+  const tab = e.target.closest(".tab[data-id]");
+  if (!tab) return;
+  _dragTabId = tab.dataset.id;
+  e.dataTransfer.effectAllowed = "move";
+  tab.classList.add("dragging");
+});
+els.app.addEventListener("dragend", (e) => {
+  const tab = e.target.closest(".tab[data-id]");
+  if (tab) tab.classList.remove("dragging");
+  _dragTabId = null;
+  document.querySelectorAll(".tab.drag-over").forEach(t => t.classList.remove("drag-over"));
+});
+els.app.addEventListener("dragover", (e) => {
+  const tab = e.target.closest(".tab[data-id]");
+  if (!tab || !_dragTabId || tab.dataset.id === _dragTabId) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "move";
+  document.querySelectorAll(".tab.drag-over").forEach(t => t.classList.remove("drag-over"));
+  tab.classList.add("drag-over");
+});
+els.app.addEventListener("drop", (e) => {
+  const tab = e.target.closest(".tab[data-id]");
+  if (!tab || !_dragTabId || tab.dataset.id === _dragTabId) return;
+  e.preventDefault();
+  const fromIdx = state.openTabs.indexOf(_dragTabId);
+  const toIdx = state.openTabs.indexOf(tab.dataset.id);
+  if (fromIdx === -1 || toIdx === -1) return;
+  state.openTabs.splice(fromIdx, 1);
+  state.openTabs.splice(toIdx, 0, _dragTabId);
+  renderTabs();
+  document.querySelectorAll(".tab.drag-over").forEach(t => t.classList.remove("drag-over"));
 });
 
 document.getElementById("btn-settings").onclick = () => toggleSettings();
@@ -2950,6 +3103,54 @@ els.content.addEventListener("keydown", (e) => {
   flushEdit(ta);
 });
 
+// Tab inserts 2 spaces on non-list, non-table lines; Shift+Tab outdents.
+els.content.addEventListener("keydown", (e) => {
+  if (e.target.id !== "editor-area") return;
+  if (e.key !== "Tab") return;
+  const ta = e.target;
+  const val = ta.value;
+  const pos = ta.selectionStart;
+  const lineStart = val.lastIndexOf("\n", pos - 1) + 1;
+  const lineEndIdx = val.indexOf("\n", pos);
+  const lineEnd = lineEndIdx === -1 ? val.length : lineEndIdx;
+  const line = val.slice(lineStart, lineEnd);
+  if (/^\s*\|/.test(line)) return; // table handler owns this
+  if (/^\s*([-*+]|\d+\.) /.test(line)) return; // list handler owns this
+  e.preventDefault();
+  if (!e.shiftKey) {
+    document.execCommand("insertText", false, "  ");
+    flushEdit(ta);
+  } else {
+    const stripped = line.replace(/^ {1,2}/, "");
+    const removed = line.length - stripped.length;
+    if (!removed) return;
+    ta.value = val.slice(0, lineStart) + stripped + val.slice(lineEnd);
+    ta.setSelectionRange(Math.max(lineStart, pos - removed), Math.max(lineStart, pos - removed));
+    flushEdit(ta);
+  }
+});
+
+// Auto-indent on Enter: preserve leading whitespace of the current line.
+els.content.addEventListener("keydown", (e) => {
+  if (e.target.id !== "editor-area") return;
+  if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.metaKey) return;
+  const ta = e.target;
+  if (ta.selectionStart !== ta.selectionEnd) return;
+  const val = ta.value;
+  const pos = ta.selectionStart;
+  const lineStart = val.lastIndexOf("\n", pos - 1) + 1;
+  const lineToPos = val.slice(lineStart, pos);
+  // Skip if no leading indent, or if it's a list line (list handler covers those)
+  const indentM = lineToPos.match(/^(\s+)/);
+  if (!indentM) return;
+  const indent = indentM[1];
+  const lineContent = lineToPos.trimStart();
+  if (/^([-*+]|\d+\.) /.test(lineContent)) return; // list handler owns this
+  e.preventDefault();
+  document.execCommand("insertText", false, "\n" + indent);
+  flushEdit(ta);
+});
+
 els.content.addEventListener("input", (e) => {
   if (e.target.id !== "editor-area") return;
   if (!state.settings.smartPunctuation) return;
@@ -3096,6 +3297,28 @@ els.content.addEventListener("click", (e) => {
         .catch(() => showWlToast(`Could not open "${target}"`));
     }
   }
+
+  // Interactive task-list checkboxes: toggle in the source document
+  const cb = e.target.closest('input[data-task-idx]');
+  if (cb && cb.type === "checkbox") {
+    e.preventDefault();
+    const idx = parseInt(cb.dataset.taskIdx, 10);
+    const a = activeFile();
+    if (!a) return;
+    let count = 0;
+    const toggled = a.content.replace(/^(\s*[-*+] )\[([ xX])\]/gm, (m, prefix, state) => {
+      if (count++ === idx) return prefix + (state.trim() === "" ? "[x]" : "[ ]");
+      return m;
+    });
+    if (toggled === a.content) return;
+    a.content = toggled;
+    a.dirty = true;
+    pushHistory(a, { force: true });
+    const ta = document.getElementById("editor-area");
+    if (ta) ta.value = toggled;
+    scheduleHighlight();
+    onAfterEdit();
+  }
 });
 
 // Find bar
@@ -3150,6 +3373,7 @@ const SHORTCUTS = [
   { combo: "Mod+Tab",       cmdId: "tab-next",       label: "Next tab",               run: () => cycleTab(+1) },
   { combo: "Mod+Shift+Tab", cmdId: "tab-prev",       label: "Previous tab",           run: () => cycleTab(-1) },
   { combo: "Mod+I",         cmdId: "fmt-italic",     label: "Italic",                 run: () => wrapSelection("*", "*") },
+  { combo: "Mod+Shift+D",   cmdId: "daily-note",     label: "Open daily note",        run: () => openDailyNote() },
 ];
 
 function shortcutFor(cmdId) {
@@ -3687,6 +3911,8 @@ const _STATIC_CMDS = [
     const ta = document.getElementById("editor-area"); if (!ta) return;
     ta.dispatchEvent(Object.assign(new KeyboardEvent("keydown", { key: "d", ctrlKey: true, bubbles: true }), {}));
   } },
+  { id: "sort-lines",  label: "Edit: Sort selected lines",  kw: "sort lines alphabetical selection", run: () => sortSelectedLines() },
+  { id: "daily-note",  label: "File: Open today's daily note", kw: "daily note today date journal", run: () => openDailyNote() },
   { id: "fmt-table",   label: "Format: Align table columns", kw: "table align format pretty", run: () => formatTable() },
   { id: "ins-link",    label: "Insert: Link",              kw: "link [", run: () => insertAtCursor("[${selection|text}](url)") },
   { id: "ins-image",   label: "Insert: Image",             kw: "image ![", run: () => insertAtCursor("![alt](url)") },

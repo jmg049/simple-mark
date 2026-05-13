@@ -21,6 +21,13 @@ All notable changes to this project will be documented in this file.
 - Document statistics popup: click the word count in the status bar or use "View: Document statistics" to see words, characters, sentences, paragraphs, unique words, reading time, and Flesch Reading Ease score
 - Editor line shortcuts: Tab/Shift+Tab indents/outdents list items; Ctrl+D duplicates the current line; Alt+Up/Down moves a line up or down; "Edit: Copy document as rich text" copies rendered HTML to the clipboard
 - Reader pane shows an estimated reading time above the document content
+- Markdown extensions: `==highlight==` renders as `<mark>`, `^text^` as superscript, `~text~` as subscript; image sizing with `![alt](url "=300x")`
+- Task list checkboxes in reader/preview are now interactive — clicking toggles the source
+- Split pane divider is draggable to resize; ratio persists across sessions (Ctrl+2)
+- Daily note command (Ctrl+Shift+D) opens or creates today's `YYYY-MM-DD.md` in the open folder
+- Sort selected lines alphabetically via command palette ("Edit: Sort selected lines")
+- Tab key inserts 2 spaces on non-list/table lines; Shift+Tab outdents; Enter preserves leading indentation
+- Tabs can be dragged to reorder
 
 ### Fixed
 
