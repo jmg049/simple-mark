@@ -462,7 +462,7 @@ root.innerHTML = `
         <button class="fmt-btn" data-fmt="ul"        title="Bullet list">${icon("list-ul", 13)}</button>
         <button class="fmt-btn" data-fmt="ol"        title="Numbered list">${icon("list-ol", 13)}</button>
         <button class="fmt-btn" data-fmt="quote"     title="Blockquote">${icon("quote", 13)}</button>
-        <button class="fmt-btn fmt-mono" data-fmt="codeblock" title="Code block">```</button>
+        <button class="fmt-btn fmt-mono" data-fmt="codeblock" title="Code block">&#96;&#96;&#96;</button>
         <span class="fmt-sep"></span>
         <button class="fmt-btn" data-fmt="link"  title="Link">${icon("link", 13)}</button>
         <button class="fmt-btn" data-fmt="table" title="Insert table">${icon("table", 13)}</button>
