@@ -225,12 +225,19 @@
 }
 .editor-inner.with-gutter { padding-left: 76px; }
 
+.hl { display: none; }
+
 .editor-textarea {
   width: 100%;
-  min-height: calc(100vh - 240px);
+  padding: 0;
   resize: none;
   border: none;
   outline: none;
+  // overflow:scroll (with scrollbar hidden below) ensures scrollHeight always
+  // reports true content height in WebKit — overflow:hidden can return 0 on
+  // height:1px, causing the textarea to be sized to only the viewport floor.
+  overflow: scroll;
+  scrollbar-width: none;
   background: transparent;
   color: var(--t-fg-1);
   font-family: var(--md-body-font, var(--font-sans));
@@ -240,20 +247,47 @@
   white-space: pre-wrap;
   word-wrap: break-word;
 }
+.editor-textarea::-webkit-scrollbar { display: none; }
 .editor-textarea::selection { background: var(--t-selection); }
 
+// .hl-wrap is the positioning context for the gutter overlay.
+.hl-wrap { position: relative; }
+
+// The gutter overlay sits on top of the textarea at the same position.
+// Each child div contains the actual line text (color:transparent), making
+// it wrap identically to the textarea. CSS counters add the visible number.
 .editor-gutter {
   position: absolute;
-  left: 18px;
-  top: 0;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--t-fg-3);
+  top: 0; left: 0; right: 0;
+  font-family: var(--md-body-font, var(--font-sans));
+  font-size: var(--md-body-size, 16px);
   line-height: var(--md-line-height, 1.65);
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  color: transparent;
   user-select: none;
   pointer-events: none;
-  text-align: right;
+  counter-reset: lnum 0;
+}
+.editor-gutter > div {
+  counter-increment: lnum;
+  position: relative;
+}
+.editor-gutter > div::before {
+  content: counter(lnum);
+  position: absolute;
+  // Position in the padding-left area of .editor-inner.with-gutter (76px).
+  // Span of number: 18px–54px from .editor-inner left, so offset = 76-18 = 58px.
+  left: -58px;
+  top: 0;
   width: 36px;
+  text-align: right;
+  color: var(--t-fg-3);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  // Keep the number's line box the same height as the content's first row.
+  line-height: calc(var(--md-body-size, 16px) * var(--md-line-height, 1.65));
 }
 
 .pane-header {

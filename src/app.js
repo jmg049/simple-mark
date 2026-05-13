@@ -1405,8 +1405,8 @@ function renderContent() {
       <div class="single">
         <div class="editor" data-density="${t.density}">
           <div class="editor-inner${t.showGutter ? " with-gutter" : ""}">
-            ${t.showGutter ? renderGutter(a.content) : ""}
             <div class="hl-wrap">
+              ${t.showGutter ? renderGutter(a.content) : ""}
               <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
               <textarea class="editor-textarea" id="editor-area" spellcheck="false"></textarea>
             </div>
@@ -1426,8 +1426,8 @@ function renderContent() {
           <div class="pane-header"><span class="dot"></span> Source</div>
           <div class="editor" data-density="${t.density}">
             <div class="editor-inner${t.showGutter ? " with-gutter" : ""}">
-              ${t.showGutter ? renderGutter(a.content) : ""}
               <div class="hl-wrap">
+                ${t.showGutter ? renderGutter(a.content) : ""}
                 <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
                 <textarea class="editor-textarea" id="editor-area" spellcheck="false"></textarea>
               </div>
@@ -1450,9 +1450,13 @@ function renderContent() {
 }
 
 function renderGutter(content) {
-  const n = content.split("\n").length;
-  const lines = Array.from({ length: n }, (_, i) => `<div>${i + 1}</div>`).join("");
-  return `<div class="editor-gutter" aria-hidden="true">${lines}</div>`;
+  // Each div holds the actual line text (invisible via CSS) so the gutter wraps
+  // identically to the textarea. CSS counters supply the visible line number.
+  const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const divs = content.split("\n")
+    .map(l => `<div>${esc(l) || "&#8203;"}</div>`)
+    .join("");
+  return `<div class="editor-gutter" aria-hidden="true">${divs}</div>`;
 }
 
 function resetSessionState() {
@@ -3598,7 +3602,32 @@ function updateHighlight() {
   const pre = document.getElementById("editor-hl");
   const ta  = document.getElementById("editor-area");
   if (!pre || !ta) return;
-  pre.innerHTML = highlightMd(ta.value) + "\n"; // trailing \n keeps heights in sync
+  pre.innerHTML = highlightMd(ta.value) + "\n";
+  // Collapse to 1px so scrollHeight reports true content height.
+  ta.style.height = "1px";
+  ta.style.height = Math.max(ta.scrollHeight, window.innerHeight - 240) + "px";
+  // Sync gutter overlay: each div holds the actual line text (color:transparent)
+  // so it wraps identically to the textarea. CSS counters show the numbers.
+  const gutter = document.querySelector(".editor-gutter");
+  if (gutter) {
+    const lines = ta.value.split("\n");
+    const n = lines.length;
+    const cur = gutter.children.length;
+    if (cur < n) {
+      const frag = document.createDocumentFragment();
+      for (let i = cur; i < n; i++) {
+        frag.appendChild(document.createElement("div"));
+      }
+      gutter.appendChild(frag);
+    } else if (cur > n) {
+      while (gutter.children.length > n) gutter.lastElementChild.remove();
+    }
+    const divs = gutter.children;
+    for (let i = 0; i < n; i++) {
+      const txt = lines[i] || "​";
+      if (divs[i].textContent !== txt) divs[i].textContent = txt;
+    }
+  }
 }
 
 function hlEsc(s) {
