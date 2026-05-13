@@ -99,6 +99,7 @@ const TWEAK_DEFAULTS = {
   autopair: true,            // auto-close bracket and delimiter pairs as you type
   smartPunctuation: false,   // convert straight quotes to curly, -- to em-dash, and ... to ellipsis
   spellcheck: false,         // browser spell-check underlines in the editor
+  wordGoal: 0,               // target word count shown as progress in the status bar; 0 = disabled
   vimMode: false,            // vim-style modal editing in the editor textarea
   scrollSync: true,          // split mode: source scroll → preview scroll
   recents: [],               // [{ path, name, lastOpened }] persisted across sessions
@@ -128,6 +129,7 @@ const TOOLTIPS = {
   autopair:          "Auto-close bracket and delimiter pairs as you type",
   smartPunctuation:  "Convert straight quotes to curly, -- to em-dash, and ... to ellipsis",
   spellcheck:        "Show browser spell-check underlines in the editor textarea.",
+  wordGoal:          "Target word count. When set, the status bar shows a progress bar. 0 = off.",
   scrollSync:        "In split mode, scroll the preview when you scroll the source.",
 };
 
@@ -1764,6 +1766,19 @@ function renderStatus() {
   const words = text ? text.split(/\s+/).length : 0;
   const chars = a.content.length;
   const minutes = Math.max(1, Math.ceil(words / 220));
+  const goal = t.wordGoal | 0;
+  let wordSpan;
+  if (goal > 0) {
+    const pct = Math.min(100, Math.round((words / goal) * 100));
+    const done = words >= goal;
+    const near = !done && pct >= 80;
+    const cls = done ? "goal-done" : near ? "goal-near" : "";
+    wordSpan = `<span class="group word-goal-group ${cls}" title="Word goal: ${goal.toLocaleString()}">` +
+      `<span class="goal-bar"><span class="goal-fill" style="width:${pct}%"></span></span>` +
+      `${words.toLocaleString()} / ${goal.toLocaleString()} words · ${pct}%</span>`;
+  } else {
+    wordSpan = `<span class="group">${words.toLocaleString()} words · ${chars.toLocaleString()} chars</span>`;
+  }
   const sessionSpan = (_sessionStart !== null)
     ? `<span class="group">↑ ${fmtSession(Date.now() - _sessionStart)}</span>`
     : "";
@@ -1777,7 +1792,7 @@ function renderStatus() {
     <span class="sep"></span>
     <span class="group">UTF-8</span>
     <span class="right">
-      <span class="group">${words.toLocaleString()} words · ${chars.toLocaleString()} chars</span>
+      ${wordSpan}
       ${sessionSpan}
       ${lintSpan}
       <span class="group">${icon("clock", 11)} ${minutes} min read</span>
@@ -1933,6 +1948,10 @@ function renderSettings() {
       ${toggleRow("Scroll sync (split)", "scrollSync", t.scrollSync, TOOLTIPS.scrollSync)}
       ${row(`Auto-save delay <span class="val">${t.autoSaveDelay}ms</span>`, "Wait this long after the last keystroke before saving.", `
         <input class="tweak-slider" type="range" min="500" max="5000" step="100" value="${t.autoSaveDelay}" data-tk="autoSaveDelay"/>
+      `)}
+      ${row("Word goal", TOOLTIPS.wordGoal, `
+        <input class="tweak-input word-goal-input" type="number" min="0" max="1000000" step="100"
+          value="${t.wordGoal || 0}" placeholder="0 = off" data-tk="wordGoal"/>
       `)}
     </div>
 
@@ -2278,6 +2297,9 @@ els.settingsBody.addEventListener("input", (e) => {
     state.settings.customAccent = v;
     saveSettings();
     applySettings();
+  } else if (el.type === "number") {
+    const val = Math.max(0, parseInt(el.value, 10) || 0);
+    setTweak(k, val);
   }
 });
 
@@ -3254,6 +3276,15 @@ const _STATIC_CMDS = [
   { id: "gsearch", label: "File: Search in folder (Ctrl+Shift+G)", kw: "search folder global grep find text", run: () => toggleGSearch() },
   { id: "tog-vim", label: "Toggle: Vim mode", kw: "vim modal normal insert visual keybindings", run: () => setTweak("vimMode", !state.settings.vimMode) },
   { id: "tog-spellcheck", label: "Toggle: Spell check", kw: "spell check spelling underline", run: () => setTweak("spellcheck", !state.settings.spellcheck) },
+  { id: "set-word-goal", label: "Set word goal…", kw: "word goal target count progress",
+    run: () => {
+      const cur = state.settings.wordGoal || 0;
+      const raw = prompt("Word goal (0 to disable):", cur);
+      if (raw === null) return;
+      setTweak("wordGoal", Math.max(0, parseInt(raw, 10) || 0));
+    }
+  },
+  { id: "clear-word-goal", label: "Clear word goal", kw: "word goal remove disable", run: () => setTweak("wordGoal", 0) },
 
   // Typography quick steps
   { id: "size-up",    label: "Type: Increase body size", kw: "font size larger bigger", run: () => setTweak("bodySize", Math.min(22, state.settings.bodySize + 1)) },

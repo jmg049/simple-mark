@@ -989,6 +989,33 @@ body {
   gap: 14px;
 }
 
+/* Word-goal progress bar */
+.goal-bar {
+  display: inline-block;
+  width: 44px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.25);
+  overflow: hidden;
+  vertical-align: middle;
+}
+
+.goal-fill {
+  display: block;
+  height: 100%;
+  background: rgba(255, 255, 255, 0.7);
+  border-radius: 2px;
+  transition: width 300ms ease;
+}
+
+.word-goal-group.goal-near .goal-fill {
+  background: #fbbf24;
+}
+
+.word-goal-group.goal-done .goal-fill {
+  background: #34d399;
+}
+
 /* Outline */
 .outline {
   width: 240px;
@@ -1376,6 +1403,10 @@ body {
 .tweak-slider {
   width: 100%;
   accent-color: var(--t-accent);
+}
+
+.word-goal-input {
+  width: 120px;
 }
 
 .tweak-radio {

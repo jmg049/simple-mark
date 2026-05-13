@@ -397,6 +397,11 @@ body {
 .statusbar .group { display: inline-flex; align-items: center; gap: 6px; }
 .statusbar svg { width: 12px; height: 12px; opacity: 0.85; }
 .statusbar .right { margin-left: auto; display: inline-flex; gap: 14px; }
+/* Word-goal progress bar */
+.goal-bar { display: inline-block; width: 44px; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.25); overflow: hidden; vertical-align: middle; }
+.goal-fill { display: block; height: 100%; background: rgba(255,255,255,0.7); border-radius: 2px; transition: width 300ms ease; }
+.word-goal-group.goal-near .goal-fill { background: #fbbf24; }
+.word-goal-group.goal-done .goal-fill { background: #34d399; }
 
 /* Outline */
 .outline {
@@ -630,6 +635,7 @@ body {
 .tweak-input:focus { border-color: var(--t-accent); box-shadow: 0 0 0 3px var(--t-accent-soft); }
 
 .tweak-slider { width: 100%; accent-color: var(--t-accent); }
+.word-goal-input { width: 120px; }
 
 .tweak-radio {
   display: flex; gap: 4px;

@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 - Bullet and numbered lists auto-continue on Enter; Enter on an empty item exits the list; ordered list numbers increment automatically
 - Spell check toggle in Settings → Behaviour and command palette; defaults to off, takes effect instantly without reopening the file
 - Export: Save as HTML (command palette) renders the active document with the current theme and fonts into a self-contained `.html` file; spell-check underlines now work on Linux after enabling the WebKitGTK spell-checking context
+- Writing word goal: set a target word count in Settings → Behaviour or via the command palette; the status bar shows a progress bar that turns amber at 80 % and green on completion
 
 ### Fixed
 
