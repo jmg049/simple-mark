@@ -498,7 +498,7 @@ root.innerHTML = `
       <div class="palette-input-wrap">
         ${icon("command", 14)}
         <input id="palette-input" placeholder="Type a command…" autocomplete="off" spellcheck="false"/>
-        <span class="palette-hint">Ctrl+P</span>
+        <span class="palette-hint">Ctrl+Shift+P</span>
       </div>
       <div class="palette-list" id="palette-list"></div>
       <div class="palette-foot">
@@ -2695,7 +2695,7 @@ const SHORTCUTS = [
   { combo: "Mod+N",         cmdId: "new",            label: "New file",               run: () => createBlank() },
   { combo: "Mod+W",         cmdId: "close",          label: "Close tab",              run: () => state.activeId && closeTab(state.activeId) },
   { combo: "Mod+,",         cmdId: "settings",         label: "Settings panel",           run: () => toggleSettings() },
-  { combo: "Mod+P",         cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
+  { combo: "Mod+P",         cmdId: "print",          label: "Print / Export PDF",     run: () => printDocument() },
   { combo: "Mod+Shift+P",   cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
   { combo: "Mod+Shift+E",   cmdId: "switcher",       label: "Quick file switcher",    run: () => toggleSwitcher() },
   { combo: "Mod+Shift+L",   cmdId: "lint",           label: "Lint panel",             run: () => toggleLintPanel() },
@@ -2771,11 +2771,10 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
-  // When the command palette is open, only its own shortcut (Mod+P /
-  // Mod+Shift+P) closes it. Everything else is suppressed so the user
-  // can search for things like "Toggle: Sidebar" by typing "B".
+  // When the command palette is open, only Mod+Shift+P closes it.
+  // Everything else is suppressed so the user can search freely.
   if (__palOpen) {
-    if ((e.key === "p" || e.key === "P") && mod) {
+    if ((e.key === "p" || e.key === "P") && mod && e.shiftKey) {
       togglePalette(false);
       e.preventDefault();
     }
@@ -3227,7 +3226,7 @@ const _STATIC_CMDS = [
   { id: "fmt-quote",   label: "Format: Blockquote",        kw: "blockquote quote >", run: () => toggleLinePrefix("> ") },
   { id: "fmt-codeblock", label: "Format: Code block",      kw: "code fenced block ```", run: () => wrapCodeBlock() },
   { id: "ins-hr",      label: "Insert: Horizontal rule",   kw: "horizontal rule divider ---", run: () => insertAtCursor("\n\n---\n\n") },
-  { id: "print",       label: "Export: Print / Export PDF",kw: "print export pdf save", run: () => printDocument() },
+  { id: "print",       label: "Export: Print / Export PDF (Ctrl+P)", kw: "print export pdf save", run: () => printDocument() },
   { id: "fmt-table",   label: "Format: Align table columns", kw: "table align format pretty", run: () => formatTable() },
   { id: "ins-link",    label: "Insert: Link",              kw: "link [", run: () => insertAtCursor("[${selection|text}](url)") },
   { id: "ins-image",   label: "Insert: Image",             kw: "image ![", run: () => insertAtCursor("![alt](url)") },

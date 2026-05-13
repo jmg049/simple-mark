@@ -1175,9 +1175,27 @@ body {
    Print / PDF export
    ============================================================ */
 @media print {
-  .titlebar, .toolbar, .formatbar, .statusbar, .sidebar, .outline, .findbar { display: none !important; }
-  .body { display: block !important; }
-  .main { overflow: visible !important; }
-  .reader { overflow: visible !important; padding: 0 !important; background: white !important; }
+  :root, [data-theme], [data-accent] {
+    --t-app-bg: white !important; --t-canvas: white !important;
+    --t-panel: white !important; --t-panel-solid: white !important;
+    --t-sidebar-bg: white !important; --t-toolbar-bg: white !important;
+    --t-fg-1: #111 !important; --t-fg-2: #333 !important; --t-fg-3: #666 !important;
+    --t-pre-bg: #f5f5f5 !important; --t-pre-fg: #111 !important;
+    --t-code-bg: #f0f0f0 !important; --t-code-fg: #333 !important;
+    --t-kbd-bg: #eee !important;
+    --t-blockquote-bg: #f9f9f9 !important; --t-blockquote-fg: #333 !important;
+    --t-hairline: #ddd !important;
+    --t-link: #1a56db !important;
+    color-scheme: light !important;
+  }
+  .titlebar, .toolbar, .formatbar, .statusbar,
+  .sidebar, .outline, .findbar,
+  .settings-overlay, .palette-overlay,
+  .switcher-overlay, .gsearch-overlay { display: none !important; }
+  html, body { background: white !important; }
+  .app, .body, .main { display: block !important; background: white !important; height: auto !important; overflow: visible !important; }
+  .reader { overflow: visible !important; height: auto !important; padding: 0 !important; background: white !important; }
   .reader-inner { max-width: 100% !important; padding: 0 !important; }
+  pre, figure, table, blockquote { break-inside: avoid; }
+  h1, h2, h3, h4, h5, h6 { break-after: avoid; }
 }
