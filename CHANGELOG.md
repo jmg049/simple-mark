@@ -24,6 +24,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Folder search is faster on large vaults: the per-file hit cap no longer rescans accumulated results on every match (was O(n²)); the case-insensitive lowercasing is also hoisted out of the per-line loop
 - Removed toolbar backdrop blur and CSS smooth-scroll to fix scroll and transition jank on Linux/WebKitGTK; programmatic smooth scrolling (e.g. outline jump-to-heading) is unaffected
 - Find bar no longer lags on large documents — highlight updates are debounced so the DOM tree walk fires at most once per 50 ms while typing; command palette no longer rebuilds its full command list on every keystroke
 

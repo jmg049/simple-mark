@@ -370,12 +370,17 @@ fn search_dir(root: &Path, query: &str, case_sensitive: bool, out: &mut Vec<Sear
                 Err(_) => continue,
             };
             let path_str = path.to_string_lossy().to_string();
+            let query_lower = if case_sensitive {
+                String::new()
+            } else {
+                query.to_ascii_lowercase()
+            };
+            let mut file_hits: usize = 0;
             for (i, line) in content.lines().enumerate() {
                 let matched = if case_sensitive {
                     line.contains(query)
                 } else {
-                    line.to_ascii_lowercase()
-                        .contains(&query.to_ascii_lowercase())
+                    line.to_ascii_lowercase().contains(&query_lower)
                 };
                 if matched {
                     out.push(SearchHit {
@@ -384,8 +389,8 @@ fn search_dir(root: &Path, query: &str, case_sensitive: bool, out: &mut Vec<Sear
                         line: i + 1,
                         text: line.trim().to_string(),
                     });
-                    // Cap results per file to avoid flooding the UI.
-                    if out.iter().filter(|h| h.path == path_str).count() >= 50 {
+                    file_hits += 1;
+                    if file_hits >= 50 {
                         break;
                     }
                 }

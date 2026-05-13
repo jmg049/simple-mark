@@ -181,6 +181,10 @@ function activeFile() {
 }
 
 // ---------- Markdown rendering ----------
+const CALLOUT_RE = /\[!(NOTE|TIP|WARNING|CAUTION|IMPORTANT)\]/i;
+const CALLOUT_HUES = { NOTE: 210, TIP: 145, WARNING: 40, CAUTION: 25, IMPORTANT: 345 };
+const CALLOUT_ICONS = { NOTE: "ℹ️", TIP: "💡", WARNING: "⚠️", CAUTION: "🔥", IMPORTANT: "❗" };
+
 marked.use({
   gfm: true,
   breaks: false,
@@ -216,14 +220,11 @@ marked.use({
       return `<pre>${label}<code class="${cls}">${body}</code></pre>\n`;
     },
     blockquote({ text }) {
-      const m = text.match(/^<p>\[!(NOTE|TIP|WARNING|CAUTION|IMPORTANT)\]/i);
+      const m = text.match(new RegExp("^<p>" + CALLOUT_RE.source, "i"));
       if (!m) return `<blockquote>${text}</blockquote>\n`;
       const type = m[1].toUpperCase();
-      const hues = { NOTE: 210, TIP: 145, WARNING: 40, CAUTION: 25, IMPORTANT: 345 };
-      const icons = { NOTE: "ℹ️", TIP: "💡", WARNING: "⚠️", CAUTION: "🔥", IMPORTANT: "❗" };
-      const hue = hues[type];
       const body = text.replace(/^<p>\[!(?:NOTE|TIP|WARNING|CAUTION|IMPORTANT)\](<br\s*\/?>)?/i, "<p>").replace(/^<p><\/p>/, "");
-      return `<div class="callout callout-${type.toLowerCase()}" style="--callout-hue:${hue}"><div class="callout-header">${icons[type]} ${type}</div><div class="callout-body">${body}</div></div>\n`;
+      return `<div class="callout callout-${type.toLowerCase()}" style="--callout-hue:${CALLOUT_HUES[type]}"><div class="callout-header">${CALLOUT_ICONS[type]} ${type}</div><div class="callout-body">${body}</div></div>\n`;
     },
   },
   extensions: [
@@ -1454,6 +1455,13 @@ function renderGutter(content) {
   return `<div class="editor-gutter" aria-hidden="true">${lines}</div>`;
 }
 
+function resetSessionState() {
+  _sessionStart = null;
+  _sessionLastEdit = null;
+  _lintIssues = [];
+  clearTimeout(_lintTimer);
+}
+
 function tickSession() {
   const now = Date.now();
   if (_sessionStart === null || (now - _sessionLastEdit) > SESSION_IDLE_MS) {
@@ -1560,15 +1568,20 @@ function renderLintPanel() {
   panel.innerHTML = `
     <div class="lint-head">
       <span>Lint — ${_lintIssues.length ? _lintIssues.length + " issue" + (_lintIssues.length !== 1 ? "s" : "") : "no issues"}</span>
-      <button class="icon-btn" id="btn-lint-close">${icon("x", 13)}</button>
+      <button class="icon-btn" data-lint-close>${icon("x", 13)}</button>
     </div>
     ${rows ? `<div class="lint-body">${rows}</div>` : ""}
   `;
-  document.getElementById("btn-lint-close").addEventListener("click", () => toggleLintPanel(false));
-  panel.querySelectorAll("[data-lint-line]").forEach(row => {
-    row.addEventListener("click", () => { jumpToLine(+row.dataset.lintLine); toggleLintPanel(false); });
-  });
 }
+
+// Single delegated listener — survives innerHTML replacements.
+(function wireLintPanel() {
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("[data-lint-close]")) { toggleLintPanel(false); return; }
+    const row = e.target.closest("#lint-panel [data-lint-line]");
+    if (row) { jumpToLine(+row.dataset.lintLine); toggleLintPanel(false); }
+  });
+})();
 
 function jumpToLine(lineNo) {
   if (state.mode === "view") setMode("split");
@@ -2616,10 +2629,7 @@ function setActive(id) {
   state.activeId = id;
   if (!state.openTabs.includes(id)) state.openTabs.push(id);
   state.activeHeading = null;
-  _sessionStart = null;
-  _sessionLastEdit = null;
-  _lintIssues = [];
-  clearTimeout(_lintTimer);
+  resetSessionState();
   renderAll();
   watchActive();
   attachScrollSync();
@@ -2658,8 +2668,7 @@ function createBlank() {
   state.openTabs.push(f.id);
   state.activeId = f.id;
   state.mode = "edit";
-  _sessionStart = null;
-  _sessionLastEdit = null;
+  resetSessionState();
   renderAll();
   const ta = document.getElementById("editor-area");
   if (ta) ta.focus();
