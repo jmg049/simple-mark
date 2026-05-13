@@ -61,6 +61,18 @@ let _lintIssues = [];
 let _lintTimer = null;
 let __lintPanelOpen = false;
 
+// Vim mode state
+let _vim = {
+  on: false,       // vim mode enabled
+  mode: "insert",  // "normal" | "insert" | "visual"
+  count: "",       // digit prefix accumulator
+  pending: "",     // partial multi-key sequence (d, c, y, g, r)
+  reg: { text: "", line: false }, // unnamed register
+  lastCmd: null,   // for . repeat
+  vStart: null,    // visual anchor pos
+  vLine: false,    // visual line mode
+};
+
 const TWEAK_DEFAULTS = {
   theme: "eggshell",
   accent: "emerald",
@@ -86,6 +98,7 @@ const TWEAK_DEFAULTS = {
   focusMode: false,          // dim content outside the current line/paragraph
   autopair: true,            // auto-close bracket and delimiter pairs as you type
   smartPunctuation: false,   // convert straight quotes to curly, -- to em-dash, and ... to ellipsis
+  vimMode: false,            // vim-style modal editing in the editor textarea
   scrollSync: true,          // split mode: source scroll → preview scroll
   recents: [],               // [{ path, name, lastOpened }] persisted across sessions
   commands: [],              // user-defined custom commands
@@ -483,6 +496,19 @@ root.innerHTML = `
       <div class="switcher-list" id="switcher-list"></div>
     </div>
   </div>
+  <div class="gsearch-overlay" id="gsearch-overlay">
+    <div class="gsearch" role="dialog" aria-label="Folder search">
+      <div class="gsearch-input-wrap">
+        ${icon("search", 14)}
+        <input id="gsearch-input" placeholder="Search in folder…" autocomplete="off" spellcheck="false"/>
+        <label class="gsearch-case" title="Case sensitive">
+          <input type="checkbox" id="gsearch-case"/> Aa
+        </label>
+        <button class="icon-btn" id="btn-gsearch-close" title="Close">${icon("x", 13)}</button>
+      </div>
+      <div class="gsearch-results" id="gsearch-results"></div>
+    </div>
+  </div>
   <aside class="settings-panel" id="settings-panel">
     <div class="settings-head">
       <h3>Settings</h3>
@@ -523,6 +549,9 @@ const els = {
   switcher:         $("switcher-overlay"),
   switcherInput:    $("switcher-input"),
   switcherList:     $("switcher-list"),
+  gsearch:          $("gsearch-overlay"),
+  gsearchInput:     $("gsearch-input"),
+  gsearchResults:   $("gsearch-results"),
 };
 
 // ---------- Window controls ----------
@@ -603,6 +632,8 @@ function applySettings() {
     !t.showOutline || !activeFile() || state.mode === "split"
   );
   els.app.classList.toggle("focus-mode", !!(t.focusMode && state.mode !== "view"));
+
+  if (t.vimMode !== _vim.on) vimActivate(t.vimMode);
 }
 
 function hexToRgb(hex) {
@@ -1558,6 +1589,7 @@ function jumpToLine(lineNo) {
 function renderStatus() {
   const a = activeFile();
   const t = state.settings;
+  ensureVimBar();
   if (!a) {
     els.statusbar.innerHTML = `
       <span class="group">${icon("file-text", 12)} No file</span>
@@ -1734,6 +1766,7 @@ function renderSettings() {
       ${toggleRow("Focus mode", "focusMode", t.focusMode, TOOLTIPS.focusMode)}
       ${toggleRow("Auto-pair delimiters", "autopair", t.autopair, TOOLTIPS.autopair)}
       ${toggleRow("Smart punctuation", "smartPunctuation", t.smartPunctuation, TOOLTIPS.smartPunctuation)}
+      ${toggleRow("Vim mode", "vimMode", t.vimMode, "Modal editing: Normal, Insert, and Visual modes with standard vim keybindings.")}
       ${toggleRow("Scroll sync (split)", "scrollSync", t.scrollSync, TOOLTIPS.scrollSync)}
       ${row(`Auto-save delay <span class="val">${t.autoSaveDelay}ms</span>`, "Wait this long after the last keystroke before saving.", `
         <input class="tweak-slider" type="range" min="500" max="5000" step="100" value="${t.autoSaveDelay}" data-tk="autoSaveDelay"/>
@@ -2388,8 +2421,8 @@ els.content.addEventListener("click", (e) => {
     if (existing) {
       setActive(existing.id);
     } else if (invoke) {
-      invoke("read_file", { path: match.path })
-        .then(content => adoptOpenedFile({ path: match.path, name: match.name, content }))
+      invoke("open_file_at", { path: match.path })
+        .then(file => adoptOpenedFile(file))
         .catch(() => showWlToast(`Could not open "${target}"`));
     }
   }
@@ -2439,6 +2472,7 @@ const SHORTCUTS = [
   { combo: "Mod+Shift+P",   cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
   { combo: "Mod+Shift+E",   cmdId: "switcher",       label: "Quick file switcher",    run: () => toggleSwitcher() },
   { combo: "Mod+Shift+L",   cmdId: "lint",           label: "Lint panel",             run: () => toggleLintPanel() },
+  { combo: "Mod+Shift+G",   cmdId: "gsearch",        label: "Folder search",          run: () => toggleGSearch() },
   { combo: "Mod+=",         cmdId: "size-up",        label: "Increase body size",     run: () => setTweak("bodySize", Math.min(22, state.settings.bodySize + 1)) },
   { combo: "Mod++",         cmdId: "size-up",        label: "Increase body size",     run: () => setTweak("bodySize", Math.min(22, state.settings.bodySize + 1)) },
   { combo: "Mod+-",         cmdId: "size-down",      label: "Decrease body size",     run: () => setTweak("bodySize", Math.max(13, state.settings.bodySize - 1)) },
@@ -2483,6 +2517,7 @@ window.addEventListener("keydown", (e) => {
   // Escape closes overlays first.
   if (e.key === "Escape") {
     if (__swOpen)                { toggleSwitcher(false); return; }
+    if (__gsOpen)                { toggleGSearch(false); return; }
     if (__palOpen)               { togglePalette(false); return; }
     if (state.settingsOpen)        { toggleSettings(false); return; }
     if (state.findOpen)          { toggleFind(false); return; }
@@ -2495,6 +2530,14 @@ window.addEventListener("keydown", (e) => {
   if (__swOpen) {
     if ((e.key === "e" || e.key === "E") && mod && e.shiftKey) {
       toggleSwitcher(false);
+      e.preventDefault();
+    }
+    return;
+  }
+
+  if (__gsOpen) {
+    if ((e.key === "g" || e.key === "G") && mod && e.shiftKey) {
+      toggleGSearch(false);
       e.preventDefault();
     }
     return;
@@ -2925,7 +2968,9 @@ const _STATIC_CMDS = [
   { id: "settings",   label: "Open Settings panel (Ctrl+,)", kw: "settings preferences settings", run: () => toggleSettings(true) },
   { id: "palette",  label: "Show command palette (Ctrl+P)", kw: "command palette", run: () => togglePalette(true) },
   { id: "switcher", label: "File: Quick switcher", kw: "jump open file switch", run: () => toggleSwitcher() },
-  { id: "lint", label: "View: Lint issues (Ctrl+Shift+L)", kw: "lint issues errors warnings markdown", run: () => toggleLintPanel() },
+  { id: "lint",    label: "View: Lint issues (Ctrl+Shift+L)", kw: "lint issues errors warnings markdown", run: () => toggleLintPanel() },
+  { id: "gsearch", label: "File: Search in folder (Ctrl+Shift+G)", kw: "search folder global grep find text", run: () => toggleGSearch() },
+  { id: "tog-vim", label: "Toggle: Vim mode", kw: "vim modal normal insert visual keybindings", run: () => setTweak("vimMode", !state.settings.vimMode) },
 
   // Typography quick steps
   { id: "size-up",    label: "Type: Increase body size", kw: "font size larger bigger", run: () => setTweak("bodySize", Math.min(22, state.settings.bodySize + 1)) },
@@ -3299,6 +3344,107 @@ els.switcher.addEventListener("click", (e) => {
   if (e.target === els.switcher) toggleSwitcher(false);
 });
 
+// =====================================================================
+// GLOBAL FOLDER SEARCH
+// =====================================================================
+
+let __gsOpen = false;
+let __gsTimer = null;
+
+function toggleGSearch(force) {
+  __gsOpen = typeof force === "boolean" ? force : !__gsOpen;
+  els.gsearch.classList.toggle("open", __gsOpen);
+  if (__gsOpen) {
+    els.gsearchInput.value = "";
+    els.gsearchResults.innerHTML = "";
+    els.gsearchInput.focus();
+  }
+}
+
+async function runGSearch(query) {
+  if (!invoke || !state.folder) {
+    els.gsearchResults.innerHTML = `<div class="gs-empty">Open a folder first (${MOD_LABEL}+Shift+O).</div>`;
+    return;
+  }
+  if (!query.trim()) { els.gsearchResults.innerHTML = ""; return; }
+  const caseSensitive = document.getElementById("gsearch-case").checked;
+  els.gsearchResults.innerHTML = `<div class="gs-empty">Searching…</div>`;
+  try {
+    const hits = await invoke("search_folder", { path: state.folder.path, query: query.trim(), caseSensitive });
+    renderGSearchResults(hits, query.trim(), caseSensitive);
+  } catch (err) {
+    els.gsearchResults.innerHTML = `<div class="gs-empty">Search failed: ${escapeHtml(String(err))}</div>`;
+  }
+}
+
+function renderGSearchResults(hits, query, caseSensitive) {
+  if (!hits.length) {
+    els.gsearchResults.innerHTML = `<div class="gs-empty">No results for "${escapeHtml(query)}".</div>`;
+    return;
+  }
+  // Group by file path
+  const groups = new Map();
+  for (const h of hits) {
+    if (!groups.has(h.path)) groups.set(h.path, { name: h.name, path: h.path, hits: [] });
+    groups.get(h.path).hits.push(h);
+  }
+  const re = caseSensitive ? new RegExp(escapeRegex(query), "g") : new RegExp(escapeRegex(query), "gi");
+  let html = "";
+  for (const [, g] of groups) {
+    const rows = g.hits.map(h => {
+      const highlighted = escapeHtml(h.text).replace(
+        re, m => `<mark class="gs-mark">${m}</mark>`
+      );
+      return `<div class="gs-row" data-gs-path="${escapeHtml(h.path)}" data-gs-line="${h.line}">
+        <span class="gs-loc">L${h.line}</span>
+        <span class="gs-text">${highlighted}</span>
+      </div>`;
+    }).join("");
+    html += `<div class="gs-file"><div class="gs-file-name">${escapeHtml(g.name)}<span class="gs-file-path">${escapeHtml(g.path)}</span></div>${rows}</div>`;
+  }
+  html += `<div class="gs-footer">${hits.length} match${hits.length !== 1 ? "es" : ""} in ${groups.size} file${groups.size !== 1 ? "s" : ""}</div>`;
+  els.gsearchResults.innerHTML = html;
+}
+
+function escapeRegex(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+els.gsearch.addEventListener("click", (e) => {
+  if (e.target === els.gsearch) toggleGSearch(false);
+});
+
+document.getElementById("btn-gsearch-close").addEventListener("click", () => toggleGSearch(false));
+
+els.gsearchInput.addEventListener("input", () => {
+  clearTimeout(__gsTimer);
+  __gsTimer = setTimeout(() => runGSearch(els.gsearchInput.value), 300);
+});
+
+document.getElementById("gsearch-case").addEventListener("change", () => {
+  if (els.gsearchInput.value.trim()) runGSearch(els.gsearchInput.value);
+});
+
+els.gsearchInput.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") toggleGSearch(false);
+});
+
+els.gsearchResults.addEventListener("click", (e) => {
+  const row = e.target.closest("[data-gs-path]");
+  if (!row) return;
+  const { gsPath, gsLine } = row.dataset;
+  const existing = state.files.find(f => f.path === gsPath);
+  const goToLine = () => { toggleGSearch(false); jumpToLine(+gsLine); };
+  if (existing) {
+    setActive(existing.id);
+    goToLine();
+  } else if (invoke) {
+    invoke("open_file_at", { path: gsPath })
+      .then(file => { adoptOpenedFile(file); goToLine(); })
+      .catch(err => console.error("gsearch open failed", err));
+  }
+});
+
 els.switcherInput.addEventListener("input", () => {
   __swIndex = 0;
   renderSwitcher(els.switcherInput.value);
@@ -3583,6 +3729,453 @@ function hlInline(text) {
     i++;
   }
   return out;
+}
+
+// =====================================================================
+// VIM MODE
+// =====================================================================
+//
+// Lightweight modal editing layer for the editor textarea. Implements a
+// useful subset of Normal / Insert / Visual mode. Enable via Settings.
+// =====================================================================
+
+// Low-level cursor helpers
+function vimPos(ta) { return ta.selectionStart; }
+function vimSel(ta) { return { start: ta.selectionStart, end: ta.selectionEnd }; }
+function vimSet(ta, pos) { ta.setSelectionRange(pos, pos); }
+function vimSetRange(ta, s, e) { ta.setSelectionRange(s, e); }
+
+function vimLineStart(text, pos) {
+  const nl = text.lastIndexOf("\n", pos - 1);
+  return nl === -1 ? 0 : nl + 1;
+}
+function vimLineEnd(text, pos) {
+  const nl = text.indexOf("\n", pos);
+  return nl === -1 ? text.length : nl;
+}
+function vimLineOf(text, pos) {
+  return (text.slice(0, pos).match(/\n/g) || []).length;
+}
+function vimLineStartAt(text, lineNum) {
+  let i = 0, n = 0;
+  while (n < lineNum && i < text.length) {
+    if (text[i] === "\n") n++;
+    i++;
+  }
+  return i;
+}
+function vimLineCount(text) { return text.split("\n").length; }
+
+function vimMoveLines(text, pos, delta) {
+  const col = pos - vimLineStart(text, pos);
+  const line = vimLineOf(text, pos);
+  const target = Math.max(0, Math.min(vimLineCount(text) - 1, line + delta));
+  const start = vimLineStartAt(text, target);
+  const end = vimLineEnd(text, start);
+  return Math.min(start + col, end);
+}
+
+function vimWordFwd(text, pos) {
+  let i = pos;
+  const isW = c => /\w/.test(c);
+  while (i < text.length && isW(text[i])) i++;
+  while (i < text.length && !isW(text[i]) && text[i] !== "\n") i++;
+  return i;
+}
+function vimWordBack(text, pos) {
+  let i = pos - 1;
+  const isW = c => /\w/.test(c);
+  while (i > 0 && !isW(text[i - 1])) i--;
+  while (i > 0 && isW(text[i - 1])) i--;
+  return Math.max(0, i);
+}
+function vimWordEnd(text, pos) {
+  let i = pos + 1;
+  const isW = c => /\w/.test(c);
+  while (i < text.length && !isW(text[i])) i++;
+  while (i < text.length - 1 && isW(text[i + 1])) i++;
+  return Math.min(i, text.length - 1);
+}
+
+function vimInsert(ta, text, pos, deleteLen) {
+  const v = ta.value;
+  const del = deleteLen || 0;
+  ta.value = v.slice(0, pos) + text + v.slice(pos + del);
+  vimSet(ta, pos + text.length);
+  vimFlush(ta);
+}
+
+function vimFlush(ta) {
+  const a = activeFile();
+  if (!a) return;
+  a.content = ta.value;
+  a.dirty = true;
+  scheduleHighlight();
+  onAfterEdit();
+}
+
+function vimEnterMode(mode, ta) {
+  _vim.mode = mode;
+  _vim.count = "";
+  _vim.pending = "";
+  if (ta) {
+    if (mode === "normal") {
+      // Clamp cursor off newline
+      const v = ta.value;
+      const pos = vimPos(ta);
+      if (pos > 0 && v[pos] === "\n") vimSet(ta, pos - 1);
+      else if (pos === v.length && pos > 0 && v[pos - 1] !== "\n") {
+        // fine
+      }
+      ta.classList.add("vim-normal");
+    } else {
+      ta.classList.remove("vim-normal");
+    }
+    if (mode === "visual") {
+      _vim.vStart = vimPos(ta);
+      _vim.vLine = false;
+    }
+  }
+  renderVimStatus();
+}
+
+function vimUpdateVisual(ta) {
+  if (_vim.mode !== "visual") return;
+  const pos = vimPos(ta);
+  const [s, e] = _vim.vLine
+    ? [vimLineStart(ta.value, Math.min(pos, _vim.vStart)),
+       vimLineEnd(ta.value, Math.max(pos, _vim.vStart)) + 1]
+    : [Math.min(pos, _vim.vStart), Math.max(pos, _vim.vStart) + 1];
+  vimSetRange(ta, s, Math.min(e, ta.value.length));
+}
+
+function renderVimStatus() {
+  const bar = document.getElementById("vim-mode-bar");
+  if (!bar) return;
+  const labels = { normal: "NORMAL", insert: "INSERT", visual: _vim.vLine ? "V-LINE" : "VISUAL" };
+  bar.textContent = "-- " + (labels[_vim.mode] || _vim.mode.toUpperCase()) + " --";
+  bar.style.display = _vim.on ? "" : "none";
+}
+
+function vimYankRange(text, s, e, linewise) {
+  _vim.reg = { text: text.slice(s, e), line: linewise };
+}
+
+function vimDeleteRange(ta, s, e, linewise, intoReg) {
+  const v = ta.value;
+  if (intoReg !== false) vimYankRange(v, s, e, linewise);
+  ta.value = v.slice(0, s) + v.slice(e);
+  vimSet(ta, Math.min(s, ta.value.length));
+  vimFlush(ta);
+}
+
+function vimGetCount() {
+  const n = parseInt(_vim.count, 10);
+  return isNaN(n) || n < 1 ? 1 : n;
+}
+
+function vimNormalKey(e, ta) {
+  const key = e.key;
+  const mod = e.ctrlKey || e.metaKey;
+  const text = ta.value;
+  const pos = vimPos(ta);
+  const n = vimGetCount();
+
+  // Accumulate digit prefix (1–9 to start, 0–9 after)
+  if (/^[1-9]$/.test(key) && !_vim.pending || (key === "0" && _vim.count)) {
+    _vim.count += key;
+    return true;
+  }
+
+  // Two-key sequences: g, d, c, y, r
+  if (_vim.pending) {
+    const p = _vim.pending;
+    _vim.pending = "";
+    _vim.count = "";
+    if (p === "g" && key === "g") { vimSet(ta, 0); return true; }
+    if (p === "r") {
+      // replace char
+      if (key.length === 1) {
+        ta.value = text.slice(0, pos) + key + text.slice(pos + 1);
+        vimSet(ta, pos);
+        vimFlush(ta);
+      }
+      return true;
+    }
+    const [s2, e2] = vimMotionRange(p, key, text, pos, n);
+    if (s2 !== null) {
+      if (p === "d") { vimDeleteRange(ta, s2, e2, key === "d"); return true; }
+      if (p === "y") { vimYankRange(text, s2, e2, key === "y"); vimSet(ta, s2); return true; }
+      if (p === "c") {
+        vimDeleteRange(ta, s2, e2, false);
+        vimEnterMode("insert", ta);
+        return true;
+      }
+    }
+    return true;
+  }
+
+  // Motion-only keys
+  let newPos = null;
+  if (key === "h" || key === "ArrowLeft") {
+    newPos = pos;
+    for (let i = 0; i < n; i++) {
+      if (newPos > vimLineStart(text, newPos)) newPos--;
+    }
+  } else if (key === "l" || key === "ArrowRight") {
+    newPos = pos;
+    for (let i = 0; i < n; i++) {
+      const le = vimLineEnd(text, newPos);
+      if (newPos < (le === text.length ? le : le - 1)) newPos++;
+    }
+  } else if (key === "j" || key === "ArrowDown") {
+    newPos = pos;
+    for (let i = 0; i < n; i++) newPos = vimMoveLines(text, newPos, 1);
+  } else if (key === "k" || key === "ArrowUp") {
+    newPos = pos;
+    for (let i = 0; i < n; i++) newPos = vimMoveLines(text, newPos, -1);
+  } else if (key === "w") {
+    newPos = pos;
+    for (let i = 0; i < n; i++) newPos = vimWordFwd(text, newPos);
+  } else if (key === "b") {
+    newPos = pos;
+    for (let i = 0; i < n; i++) newPos = vimWordBack(text, newPos);
+  } else if (key === "e") {
+    newPos = pos;
+    for (let i = 0; i < n; i++) newPos = vimWordEnd(text, newPos);
+  } else if (key === "0") {
+    newPos = vimLineStart(text, pos);
+  } else if (key === "$") {
+    newPos = vimLineEnd(text, pos);
+    if (text[newPos] === "\n" && newPos > vimLineStart(text, pos)) newPos--;
+  } else if (key === "^") {
+    const ls = vimLineStart(text, pos);
+    let i = ls;
+    while (i < text.length && text[i] === " " || text[i] === "\t") i++;
+    newPos = i;
+  } else if (key === "G") {
+    const lc = vimLineCount(text);
+    newPos = vimLineStartAt(text, Math.max(0, lc - 1));
+  }
+
+  if (newPos !== null) {
+    vimSet(ta, newPos);
+    if (_vim.mode === "visual") vimUpdateVisual(ta);
+    _vim.count = "";
+    return true;
+  }
+
+  // Commands
+  _vim.count = "";
+
+  if (key === "i") { vimEnterMode("insert", ta); return true; }
+  if (key === "I") { vimSet(ta, vimLineStart(text, pos)); vimEnterMode("insert", ta); return true; }
+  if (key === "a") { vimSet(ta, Math.min(pos + 1, vimLineEnd(text, pos))); vimEnterMode("insert", ta); return true; }
+  if (key === "A") { vimSet(ta, vimLineEnd(text, pos)); vimEnterMode("insert", ta); return true; }
+  if (key === "o") {
+    const le = vimLineEnd(text, pos);
+    vimInsert(ta, "\n", le, 0);
+    vimEnterMode("insert", ta);
+    return true;
+  }
+  if (key === "O") {
+    const ls = vimLineStart(text, pos);
+    vimInsert(ta, "\n", ls, 0);
+    vimSet(ta, ls);
+    vimEnterMode("insert", ta);
+    return true;
+  }
+  if (key === "x") {
+    const le = vimLineEnd(text, pos);
+    if (pos < le || (le === text.length && pos < text.length)) {
+      vimDeleteRange(ta, pos, Math.min(pos + n, vimLineEnd(text, pos)), false);
+    }
+    return true;
+  }
+  if (key === "X") {
+    if (pos > vimLineStart(text, pos)) vimDeleteRange(ta, Math.max(pos - n, vimLineStart(text, pos)), pos, false);
+    return true;
+  }
+  if (key === "D") {
+    vimDeleteRange(ta, pos, vimLineEnd(text, pos), false);
+    return true;
+  }
+  if (key === "C") {
+    vimDeleteRange(ta, pos, vimLineEnd(text, pos), false);
+    vimEnterMode("insert", ta);
+    return true;
+  }
+  if (key === "s") {
+    vimDeleteRange(ta, pos, Math.min(pos + n, vimLineEnd(text, pos)), false);
+    vimEnterMode("insert", ta);
+    return true;
+  }
+  if (key === "S") {
+    const ls = vimLineStart(text, pos), le = vimLineEnd(text, pos);
+    vimDeleteRange(ta, ls, le, false, false);
+    vimInsert(ta, "", ls, 0);
+    vimEnterMode("insert", ta);
+    return true;
+  }
+  if (key === "p") {
+    const r = _vim.reg;
+    if (!r.text) return true;
+    if (r.line) {
+      const le = vimLineEnd(text, pos);
+      const ins = "\n" + r.text.replace(/\n$/, "");
+      vimInsert(ta, ins, le, 0);
+    } else {
+      vimInsert(ta, r.text, Math.min(pos + 1, vimLineEnd(text, pos)), 0);
+    }
+    return true;
+  }
+  if (key === "P") {
+    const r = _vim.reg;
+    if (!r.text) return true;
+    if (r.line) {
+      const ls = vimLineStart(text, pos);
+      vimInsert(ta, r.text.replace(/\n$/, "") + "\n", ls, 0);
+      vimSet(ta, ls);
+    } else {
+      vimInsert(ta, r.text, pos, 0);
+    }
+    return true;
+  }
+  if (key === "u" && !mod) { undo(); return true; }
+  if ((key === "r" || key === "R") && mod) { redo(); return true; }
+  if (key === "d" || key === "c" || key === "y" || key === "g" || key === "r") {
+    _vim.pending = key;
+    return true;
+  }
+  if (key === "v") { vimEnterMode("visual", ta); return true; }
+  if (key === "V") {
+    vimEnterMode("visual", ta);
+    _vim.vLine = true;
+    vimUpdateVisual(ta);
+    return true;
+  }
+  if (key === "/") { toggleFind(true); return true; }
+  if (key === "Escape") { vimEnterMode("normal", ta); return true; }
+  if (key === "Z" && e.shiftKey) { saveActive(); return true; }
+  return false;
+}
+
+function vimMotionRange(op, key, text, pos, n) {
+  if (op === key) {
+    // dd, yy, cc — whole lines
+    const ls = vimLineStart(text, pos);
+    let le = vimLineEnd(text, pos);
+    for (let i = 1; i < n; i++) le = vimLineEnd(text, le + 1);
+    return [ls, Math.min(le + 1, text.length)];
+  }
+  let s = pos, e = pos;
+  for (let i = 0; i < n; i++) {
+    if (key === "w") e = vimWordFwd(text, e);
+    else if (key === "b") { s = vimWordBack(text, s); }
+    else if (key === "e") e = vimWordEnd(text, e) + 1;
+    else if (key === "$") e = vimLineEnd(text, pos);
+    else if (key === "0") s = vimLineStart(text, pos);
+    else if (key === "j") e = vimLineEnd(text, vimMoveLines(text, pos, n)) + 1;
+    else return [null, null];
+  }
+  return [Math.min(s, pos), Math.max(e, pos)];
+}
+
+function vimVisualCommand(key, ta) {
+  const v = ta.value;
+  const sel = vimSel(ta);
+  let s = sel.start, e = sel.end;
+  if (_vim.vLine) {
+    s = vimLineStart(v, s);
+    e = vimLineEnd(v, e - 1) + 1;
+  }
+  if (key === "d" || key === "x") {
+    vimYankRange(v, s, e, _vim.vLine);
+    vimDeleteRange(ta, s, e, _vim.vLine);
+  } else if (key === "y") {
+    vimYankRange(v, s, e, _vim.vLine);
+    vimSet(ta, s);
+  } else if (key === "c") {
+    vimYankRange(v, s, e, false);
+    vimDeleteRange(ta, s, e, false);
+    vimEnterMode("insert", ta);
+    return;
+  }
+  vimEnterMode("normal", ta);
+}
+
+function vimKeydown(e) {
+  if (!_vim.on) return;
+  const ta = document.getElementById("editor-area");
+  if (!ta || document.activeElement !== ta) return;
+
+  if (_vim.mode === "insert") {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      vimEnterMode("normal", ta);
+    }
+    return; // let all other keys through in insert
+  }
+
+  if (_vim.mode === "visual") {
+    if (e.key === "Escape") { e.preventDefault(); vimEnterMode("normal", ta); return; }
+    if ("dxycDYC".includes(e.key) && !e.ctrlKey) {
+      e.preventDefault();
+      vimVisualCommand(e.key.toLowerCase(), ta);
+      return;
+    }
+    // Allow motions in visual mode
+    if (vimNormalKey(e, ta)) {
+      e.preventDefault();
+      vimUpdateVisual(ta);
+      return;
+    }
+    e.preventDefault();
+    return;
+  }
+
+  // Normal mode — block everything we handle
+  if (e.key === "Tab") return; // let tab through
+  if ((e.ctrlKey || e.metaKey) && e.key !== "r") return; // let app shortcuts through
+  if (vimNormalKey(e, ta)) {
+    e.preventDefault();
+  }
+}
+
+function vimActivate(enabled) {
+  _vim.on = enabled;
+  if (!enabled) {
+    _vim.mode = "insert";
+    _vim.count = "";
+    _vim.pending = "";
+  }
+  const ta = document.getElementById("editor-area");
+  if (ta) {
+    if (enabled) {
+      vimEnterMode("normal", ta);
+    } else {
+      ta.classList.remove("vim-normal");
+    }
+  }
+  renderVimStatus();
+}
+
+// Attach vim keydown to the textarea via delegation on els.content
+els.content.addEventListener("keydown", (e) => {
+  if (_vim.on && _vim.mode !== "insert") vimKeydown(e);
+  else if (_vim.on && _vim.mode === "insert" && e.key === "Escape") vimKeydown(e);
+}, true); // capture phase so it runs before autopair handler
+
+// Inject vim status bar element when content is rendered
+function ensureVimBar() {
+  if (!document.getElementById("vim-mode-bar")) {
+    const bar = document.createElement("span");
+    bar.id = "vim-mode-bar";
+    bar.className = "group vim-mode-bar";
+    bar.style.display = "none";
+    els.statusbar.prepend(bar);
+  }
+  renderVimStatus();
 }
 
 // ---------- Boot ----------
