@@ -459,8 +459,14 @@ root.innerHTML = `
         <button class="fmt-btn fmt-mono" data-fmt="h2" title="Heading 2">H2</button>
         <button class="fmt-btn fmt-mono" data-fmt="h3" title="Heading 3">H3</button>
         <span class="fmt-sep"></span>
+        <button class="fmt-btn" data-fmt="ul"        title="Bullet list">${icon("list-ul", 13)}</button>
+        <button class="fmt-btn" data-fmt="ol"        title="Numbered list">${icon("list-ol", 13)}</button>
+        <button class="fmt-btn" data-fmt="quote"     title="Blockquote">${icon("quote", 13)}</button>
+        <button class="fmt-btn fmt-mono" data-fmt="codeblock" title="Code block">```</button>
+        <span class="fmt-sep"></span>
         <button class="fmt-btn" data-fmt="link"  title="Link">${icon("link", 13)}</button>
         <button class="fmt-btn" data-fmt="table" title="Insert table">${icon("table", 13)}</button>
+        <button class="fmt-btn fmt-mono" data-fmt="hr" title="Horizontal rule">—</button>
       </div>
       <div class="findbar" id="findbar" style="display:none">
         <div class="findbar-row">
@@ -1088,6 +1094,70 @@ function applyFocusMode() {
 }
 
 // ---------- Settings export / import ----------
+function formatTable() {
+  const ta = ensureEditorFocus();
+  if (!ta) return;
+  const val = ta.value;
+  const pos = ta.selectionStart;
+
+  // Find the contiguous table block containing the cursor.
+  let blockStart = val.lastIndexOf("\n", pos - 1) + 1;
+  while (blockStart > 0) {
+    const prev = val.lastIndexOf("\n", blockStart - 2) + 1;
+    if (/^\s*\|/.test(val.slice(prev, blockStart - 1))) blockStart = prev;
+    else break;
+  }
+  let blockEnd = val.indexOf("\n", pos);
+  if (blockEnd === -1) blockEnd = val.length;
+  while (blockEnd < val.length) {
+    const next = val.indexOf("\n", blockEnd + 1);
+    const nextLine = val.slice(blockEnd + 1, next === -1 ? undefined : next);
+    if (/^\s*\|/.test(nextLine)) blockEnd = next === -1 ? val.length : next;
+    else break;
+  }
+
+  const lines = val.slice(blockStart, blockEnd).split("\n");
+
+  // Parse each row into cells (strip outer pipes and trim).
+  const rows = lines.map(l => l.replace(/^\s*\|/, "").replace(/\|\s*$/, "").split("|").map(c => c.trim()));
+  const cols = Math.max(...rows.map(r => r.length));
+
+  // Column widths: max content width per column, minimum 3 for separator dashes.
+  const widths = Array.from({ length: cols }, (_, ci) =>
+    Math.max(3, ...rows.map(r => (r[ci] || "").length))
+  );
+
+  const formatted = rows.map((row, ri) => {
+    const isSep = lines[ri].replace(/[|\s\-:]/g, "") === "";
+    return "| " + Array.from({ length: cols }, (_, ci) => {
+      const cell = row[ci] || "";
+      if (isSep) {
+        return ("-".repeat(widths[ci]));
+      }
+      return cell.padEnd(widths[ci]);
+    }).join(" | ") + " |";
+  }).join("\n");
+
+  ta.value = val.slice(0, blockStart) + formatted + val.slice(blockEnd);
+  ta.setSelectionRange(pos, pos);
+  flushEdit(ta);
+}
+
+function printDocument() {
+  const prev = state.mode;
+  if (prev !== "view") {
+    state.mode = "view";
+    renderContent();
+  }
+  document.body.classList.add("printing");
+  window.print();
+  document.body.classList.remove("printing");
+  if (prev !== "view") {
+    state.mode = prev;
+    renderContent();
+  }
+}
+
 async function exportSettings() {
   if (!invoke) return;
   try {
@@ -1634,6 +1704,7 @@ function renderStatus() {
   }
   const text = a.content.replace(/[`*#>_~\-]/g, "").trim();
   const words = text ? text.split(/\s+/).length : 0;
+  const chars = a.content.length;
   const minutes = Math.max(1, Math.ceil(words / 220));
   const sessionSpan = (_sessionStart !== null)
     ? `<span class="group">↑ ${fmtSession(Date.now() - _sessionStart)}</span>`
@@ -1648,7 +1719,7 @@ function renderStatus() {
     <span class="sep"></span>
     <span class="group">UTF-8</span>
     <span class="right">
-      <span class="group">${words.toLocaleString()} words</span>
+      <span class="group">${words.toLocaleString()} words · ${chars.toLocaleString()} chars</span>
       ${sessionSpan}
       ${lintSpan}
       <span class="group">${icon("clock", 11)} ${minutes} min read</span>
@@ -2498,10 +2569,21 @@ function syncFormatBarState() {
   const lineStart = val.lastIndexOf("\n", pos - 1) + 1;
   const lineEnd = val.indexOf("\n", pos);
   const line = val.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
-  const m = line.match(/^(#{1,6})\s/);
-  const level = m ? m[1].length : 0;
-  for (const btn of els.formatbar.querySelectorAll("[data-fmt^='h']")) {
-    btn.classList.toggle("active", btn.dataset.fmt === "h" + level);
+  const headingM = line.match(/^(#{1,6})\s/);
+  const headingLevel = headingM ? headingM[1].length : 0;
+  const isUl    = /^[-*+] /.test(line);
+  const isOl    = /^\d+\. /.test(line);
+  const isQuote = /^> /.test(line);
+  for (const btn of els.formatbar.querySelectorAll("[data-fmt]")) {
+    const f = btn.dataset.fmt;
+    btn.classList.toggle("active",
+      (f === "h1" && headingLevel === 1) ||
+      (f === "h2" && headingLevel === 2) ||
+      (f === "h3" && headingLevel === 3) ||
+      (f === "ul" && isUl) ||
+      (f === "ol" && isOl) ||
+      (f === "quote" && isQuote)
+    );
   }
 }
 
@@ -3101,6 +3183,13 @@ const _STATIC_CMDS = [
   { id: "fmt-italic",  label: "Format: Italic selection",  kw: "italic em *", run: () => wrapSelection("*", "*") },
   { id: "fmt-code",    label: "Format: Inline code",       kw: "code inline `", run: () => wrapSelection("`", "`") },
   { id: "fmt-strike",  label: "Format: Strikethrough",     kw: "strike strikethrough ~", run: () => wrapSelection("~~", "~~") },
+  { id: "fmt-ul",      label: "Format: Bullet list item",  kw: "bullet list ul -", run: () => toggleLinePrefix("- ") },
+  { id: "fmt-ol",      label: "Format: Numbered list item",kw: "ordered numbered list ol 1.", run: () => toggleLinePrefix("1. ") },
+  { id: "fmt-quote",   label: "Format: Blockquote",        kw: "blockquote quote >", run: () => toggleLinePrefix("> ") },
+  { id: "fmt-codeblock", label: "Format: Code block",      kw: "code fenced block ```", run: () => wrapCodeBlock() },
+  { id: "ins-hr",      label: "Insert: Horizontal rule",   kw: "horizontal rule divider ---", run: () => insertAtCursor("\n\n---\n\n") },
+  { id: "print",       label: "Export: Print / Export PDF",kw: "print export pdf save", run: () => printDocument() },
+  { id: "fmt-table",   label: "Format: Align table columns", kw: "table align format pretty", run: () => formatTable() },
   { id: "ins-link",    label: "Insert: Link",              kw: "link [", run: () => insertAtCursor("[${selection|text}](url)") },
   { id: "ins-image",   label: "Insert: Image",             kw: "image ![", run: () => insertAtCursor("![alt](url)") },
   { id: "ins-table",   label: "Insert: Table",             kw: "table grid", run: () => insertAtCursor("\n| Header | Header |\n| --- | --- |\n| Cell | Cell |\n") },
@@ -3214,6 +3303,34 @@ function wrapSelection(prefix, suffix) {
   flushEdit(ta);
 }
 
+function toggleLinePrefix(prefix) {
+  const ta = ensureEditorFocus();
+  if (!ta) return;
+  const start = ta.selectionStart;
+  const val = ta.value;
+  const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+  const lineEnd = val.indexOf("\n", start);
+  const end = lineEnd === -1 ? val.length : lineEnd;
+  const line = val.slice(lineStart, end);
+  const newLine = line.startsWith(prefix) ? line.slice(prefix.length) : prefix + line;
+  const diff = newLine.length - line.length;
+  ta.value = val.slice(0, lineStart) + newLine + val.slice(end);
+  ta.setSelectionRange(Math.max(lineStart, start + diff), Math.max(lineStart, start + diff));
+  flushEdit(ta);
+}
+
+function wrapCodeBlock() {
+  const ta = ensureEditorFocus();
+  if (!ta) return;
+  const start = ta.selectionStart, end = ta.selectionEnd;
+  const sel = ta.value.slice(start, end);
+  const out = "```\n" + (sel || "") + "\n```";
+  ta.value = ta.value.slice(0, start) + out + ta.value.slice(end);
+  const inner = start + 4;
+  ta.setSelectionRange(inner, inner + (sel ? sel.length : 0));
+  flushEdit(ta);
+}
+
 function toggleHeading(level) {
   const ta = ensureEditorFocus();
   if (!ta) return;
@@ -3263,6 +3380,11 @@ els.formatbar.addEventListener("click", (e) => {
     case "h1":     toggleHeading(1); break;
     case "h2":     toggleHeading(2); break;
     case "h3":     toggleHeading(3); break;
+    case "ul":        toggleLinePrefix("- "); break;
+    case "ol":        toggleLinePrefix("1. "); break;
+    case "quote":     toggleLinePrefix("> "); break;
+    case "codeblock": wrapCodeBlock(); break;
+    case "hr":        insertAtCursor("\n\n---\n\n"); break;
     case "link":   wrapLink(); break;
     case "table":  insertAtCursor("\n| Header | Header |\n| --- | --- |\n| Cell | Cell |\n"); break;
   }

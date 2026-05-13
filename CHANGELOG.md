@@ -9,6 +9,10 @@ All notable changes to this project will be documented in this file.
 - Formatting bar in edit and split modes: buttons for bold, italic, strikethrough, inline code, H1–H3, link, and table insertion; Ctrl+I shortcut added for italic
 - Table keyboard navigation: Tab moves between cells, Shift+Tab moves back, and Tab from the last cell or Enter on a data row appends a new row
 - Format bar H1–H3 buttons highlight automatically when the cursor is on a heading line
+- Format bar gains bullet list, numbered list, blockquote, code block, and horizontal rule buttons; list/quote buttons highlight based on cursor position
+- Status bar now shows character count alongside word count
+- Print / Export PDF command (command palette) switches to view mode and opens the system print dialog; chrome is hidden and the reader expands to full width in print output
+- Table: "Format: Align table columns" command (command palette) normalises column widths and separator rows
 
 ### Fixed
 

@@ -2824,3 +2824,14 @@ body {
 [data-theme=ink] .md .hljs-template-variable {
   color: #c4b5fd;
 }
+
+/* ============================================================
+   Print / PDF export
+   ============================================================ */
+@media print {
+  .titlebar, .toolbar, .formatbar, .statusbar, .sidebar, .outline, .findbar { display: none !important; }
+  .body { display: block !important; }
+  .main { overflow: visible !important; }
+  .reader { overflow: visible !important; padding: 0 !important; background: white !important; }
+  .reader-inner { max-width: 100% !important; padding: 0 !important; }
+}
