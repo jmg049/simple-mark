@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - Formatting bar in edit and split modes: buttons for bold, italic, strikethrough, inline code, H1–H3, link, and table insertion; Ctrl+I shortcut added for italic
+- Format bar H1–H3 buttons highlight automatically when the cursor is on a heading line
 
 ### Fixed
 

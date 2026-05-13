@@ -2434,14 +2434,31 @@ els.content.addEventListener("paste", async (e) => {
   }
 });
 
+function syncFormatBarState() {
+  const ta = document.getElementById("editor-area");
+  if (!ta) return;
+  const val = ta.value;
+  const pos = ta.selectionStart;
+  const lineStart = val.lastIndexOf("\n", pos - 1) + 1;
+  const lineEnd = val.indexOf("\n", pos);
+  const line = val.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
+  const m = line.match(/^(#{1,6})\s/);
+  const level = m ? m[1].length : 0;
+  for (const btn of els.formatbar.querySelectorAll("[data-fmt^='h']")) {
+    btn.classList.toggle("active", btn.dataset.fmt === "h" + level);
+  }
+}
+
 // Typewriter scroll on caret movement.
 els.content.addEventListener("keyup", (e) => {
   if (e.target.id === "editor-area" && state.settings.typewriter) applyTypewriter();
   if (e.target.id === "editor-area") applyFocusMode();
+  if (e.target.id === "editor-area") syncFormatBarState();
 });
 els.content.addEventListener("click", (e) => {
   if (e.target.id === "editor-area" && state.settings.typewriter) applyTypewriter();
   if (e.target.id === "editor-area") applyFocusMode();
+  if (e.target.id === "editor-area") syncFormatBarState();
 
   // Wikilink navigation in preview
   const wl = e.target.closest(".wikilink");
@@ -3193,6 +3210,7 @@ els.formatbar.addEventListener("click", (e) => {
     case "link":   wrapLink(); break;
     case "table":  insertAtCursor("\n| Header | Header |\n| --- | --- |\n| Cell | Cell |\n"); break;
   }
+  syncFormatBarState();
 });
 
 function flushEdit(ta) {
