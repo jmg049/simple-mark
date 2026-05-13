@@ -19,6 +19,8 @@ All notable changes to this project will be documented in this file.
 - Writing word goal: set a target word count in Settings → Behaviour or via the command palette; the status bar shows a progress bar that turns amber at 80 % and green on completion
 - Table toolbar: when the cursor is inside a table the format bar gains contextual +R/−R (add/remove row), +C/−C (add/remove column), and ←/↔/→ column-alignment buttons that reflect and update the current column's separator
 - Document statistics popup: click the word count in the status bar or use "View: Document statistics" to see words, characters, sentences, paragraphs, unique words, reading time, and Flesch Reading Ease score
+- Editor line shortcuts: Tab/Shift+Tab indents/outdents list items; Ctrl+D duplicates the current line; Alt+Up/Down moves a line up or down; "Edit: Copy document as rich text" copies rendered HTML to the clipboard
+- Reader pane shows an estimated reading time above the document content
 
 ### Fixed
 

@@ -18,6 +18,19 @@
   width: 100%;
 }
 
+.reading-time-bar {
+  margin: 0 auto 1.4em;
+  max-width: var(--md-max-width, 760px);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--t-fg-3);
+  text-transform: uppercase;
+  padding: 0 0 0.6em;
+  border-bottom: 1px solid var(--t-hairline);
+}
+@media print { .reading-time-bar { display: none; } }
+
 .md p,
 .md li,
 .md blockquote,

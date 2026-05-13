@@ -1672,11 +1672,17 @@ function renderContent() {
 
   const t = state.settings;
   const rendered = renderMarkdown(a.content);
+  const _rwc = a.content.trim() ? a.content.trim().split(/\s+/).filter(Boolean).length : 0;
+  const _rmins = Math.max(1, Math.ceil(_rwc / 200));
+  const _rtBar = _rwc > 0
+    ? `<div class="reading-time-bar">${_rmins} min read · ${_rwc.toLocaleString()} words</div>`
+    : "";
 
   if (state.mode === "view") {
     els.content.innerHTML = `
       <div class="single">
         <div class="reader" data-density="${t.density}">
+          ${_rtBar}
           <div class="reader-inner md">${rendered.html}</div>
         </div>
       </div>
@@ -2030,6 +2036,30 @@ function showDocStats() {
   `;
   popup.hidden = false;
   document.getElementById("btn-stats-close").onclick = () => { popup.hidden = true; };
+}
+
+// Copy the rendered document (or selection) to the clipboard as rich text (text/html).
+async function copyAsRichText() {
+  const a = activeFile();
+  if (!a) return;
+  const rendered = renderMarkdown(a.content);
+  const htmlDoc = `<!DOCTYPE html><html><body>${rendered.html}</body></html>`;
+  try {
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        "text/html":  new Blob([htmlDoc],    { type: "text/html" }),
+        "text/plain": new Blob([a.content],  { type: "text/plain" }),
+      })
+    ]);
+    showWlToast("Copied as rich text");
+  } catch {
+    try {
+      await navigator.clipboard.writeText(a.content);
+      showWlToast("Copied as plain text");
+    } catch (e2) {
+      alert("Copy failed: " + e2);
+    }
+  }
 }
 
 function renderSettings() {
@@ -2802,6 +2832,85 @@ function _tableAddRow(ta, val, lineEnd, currentLine) {
   flushEdit(ta);
 }
 
+// List item indent / outdent: Tab / Shift+Tab on a list line (outside tables).
+els.content.addEventListener("keydown", (e) => {
+  if (e.target.id !== "editor-area") return;
+  if (e.key !== "Tab") return;
+  const ta = e.target;
+  const val = ta.value;
+  const pos = ta.selectionStart;
+  const lineStart = val.lastIndexOf("\n", pos - 1) + 1;
+  const lineEndIdx = val.indexOf("\n", pos);
+  const lineEnd = lineEndIdx === -1 ? val.length : lineEndIdx;
+  const line = val.slice(lineStart, lineEnd);
+  if (/^\s*\|/.test(line)) return; // table handler owns this
+  if (!/^\s*([-*+]|\d+\.) /.test(line)) return;
+  e.preventDefault();
+  if (!e.shiftKey) {
+    ta.value = val.slice(0, lineStart) + "  " + line + val.slice(lineEnd);
+    ta.setSelectionRange(pos + 2, pos + 2);
+  } else {
+    const stripped = line.replace(/^ {1,2}/, "");
+    const removed = line.length - stripped.length;
+    if (!removed) return;
+    ta.value = val.slice(0, lineStart) + stripped + val.slice(lineEnd);
+    ta.setSelectionRange(Math.max(lineStart, pos - removed), Math.max(lineStart, pos - removed));
+  }
+  flushEdit(ta);
+});
+
+// Ctrl+D: duplicate the current line below.
+els.content.addEventListener("keydown", (e) => {
+  if (e.target.id !== "editor-area") return;
+  if (!(e.ctrlKey || e.metaKey) || e.key.toUpperCase() !== "D" || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  const ta = e.target;
+  const val = ta.value;
+  const pos = ta.selectionStart;
+  const lineStart = val.lastIndexOf("\n", pos - 1) + 1;
+  const lineEndIdx = val.indexOf("\n", pos);
+  const lineEnd = lineEndIdx === -1 ? val.length : lineEndIdx;
+  const line = val.slice(lineStart, lineEnd);
+  const insert = "\n" + line;
+  ta.value = val.slice(0, lineEnd) + insert + val.slice(lineEnd);
+  ta.setSelectionRange(pos + insert.length, pos + insert.length);
+  flushEdit(ta);
+});
+
+// Alt+Up / Alt+Down: move current line up or down one position.
+els.content.addEventListener("keydown", (e) => {
+  if (e.target.id !== "editor-area") return;
+  if (!e.altKey || e.ctrlKey || e.metaKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+  e.preventDefault();
+  const ta = e.target;
+  const val = ta.value;
+  const pos = ta.selectionStart;
+  const lineStart = val.lastIndexOf("\n", pos - 1) + 1;
+  const lineEndIdx = val.indexOf("\n", pos);
+  const lineEnd = lineEndIdx === -1 ? val.length : lineEndIdx;
+  const curOff = pos - lineStart;
+  if (e.key === "ArrowUp") {
+    if (lineStart === 0) return;
+    const prevEnd = lineStart - 1;
+    const prevStart = val.lastIndexOf("\n", prevEnd - 1) + 1;
+    const curLine = val.slice(lineStart, lineEnd);
+    const prevLine = val.slice(prevStart, prevEnd);
+    ta.value = val.slice(0, prevStart) + curLine + "\n" + prevLine + val.slice(lineEnd);
+    ta.setSelectionRange(prevStart + curOff, prevStart + curOff);
+  } else {
+    if (lineEnd >= val.length) return;
+    const nextStart = lineEnd + 1;
+    const nextEndIdx = val.indexOf("\n", nextStart);
+    const nextEnd = nextEndIdx === -1 ? val.length : nextEndIdx;
+    const curLine = val.slice(lineStart, lineEnd);
+    const nextLine = val.slice(nextStart, nextEnd);
+    ta.value = val.slice(0, lineStart) + nextLine + "\n" + curLine + val.slice(nextEnd);
+    const newLineStart = lineStart + nextLine.length + 1;
+    ta.setSelectionRange(newLineStart + curOff, newLineStart + curOff);
+  }
+  flushEdit(ta);
+});
+
 // List auto-continuation: Enter on a list line continues the list;
 // Enter on an empty list item exits the list.
 els.content.addEventListener("keydown", (e) => {
@@ -3573,6 +3682,11 @@ const _STATIC_CMDS = [
   { id: "print",       label: "Export: Print / Export PDF (Ctrl+P)", kw: "print export pdf save", run: () => printDocument() },
   { id: "export-html", label: "Export: Save as HTML", kw: "export html save share", run: () => exportHtml() },
   { id: "doc-stats",   label: "View: Document statistics", kw: "stats words sentences paragraphs readability flesch", run: () => showDocStats() },
+  { id: "copy-rich",   label: "Edit: Copy document as rich text", kw: "copy clipboard html rich paste word email", run: () => copyAsRichText() },
+  { id: "dup-line",    label: "Edit: Duplicate line (Ctrl+D)", kw: "duplicate copy line clone", run: () => {
+    const ta = document.getElementById("editor-area"); if (!ta) return;
+    ta.dispatchEvent(Object.assign(new KeyboardEvent("keydown", { key: "d", ctrlKey: true, bubbles: true }), {}));
+  } },
   { id: "fmt-table",   label: "Format: Align table columns", kw: "table align format pretty", run: () => formatTable() },
   { id: "ins-link",    label: "Insert: Link",              kw: "link [", run: () => insertAtCursor("[${selection|text}](url)") },
   { id: "ins-image",   label: "Insert: Image",             kw: "image ![", run: () => insertAtCursor("![alt](url)") },
