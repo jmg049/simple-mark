@@ -31,6 +31,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Format bar no longer appears on the welcome screen when no file is open
 - App failed to load (blank window) due to raw backticks in the code block button label breaking the HTML template literal
 - Print output rendered with dark theme backgrounds; all CSS theme tokens are now overridden to neutral light values in @media print
 - Ctrl+P now triggers Print / Export PDF; Ctrl+Shift+P opens the command palette

@@ -1698,8 +1698,8 @@ function extractSectionWords(src) {
 
 function renderContent() {
   scheduleMermaid(); // queued for after the new HTML lands
-  els.formatbar.hidden = state.mode === "view";
   const a = activeFile();
+  els.formatbar.hidden = !a || state.mode === "view";
   if (!a) {
     els.content.innerHTML = `
       <div class="empty">
