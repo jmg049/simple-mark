@@ -449,6 +449,19 @@ root.innerHTML = `
   <div class="body">
     <aside class="sidebar" id="sidebar"></aside>
     <div class="main" id="main">
+      <div id="formatbar" class="formatbar" hidden>
+        <button class="fmt-btn" data-fmt="bold"   title="Bold"><b>B</b></button>
+        <button class="fmt-btn" data-fmt="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+        <button class="fmt-btn" data-fmt="strike" title="Strikethrough"><s>S</s></button>
+        <button class="fmt-btn fmt-mono" data-fmt="code" title="Inline code">&#96;</button>
+        <span class="fmt-sep"></span>
+        <button class="fmt-btn fmt-mono" data-fmt="h1" title="Heading 1">H1</button>
+        <button class="fmt-btn fmt-mono" data-fmt="h2" title="Heading 2">H2</button>
+        <button class="fmt-btn fmt-mono" data-fmt="h3" title="Heading 3">H3</button>
+        <span class="fmt-sep"></span>
+        <button class="fmt-btn" data-fmt="link"  title="Link">${icon("link", 13)}</button>
+        <button class="fmt-btn" data-fmt="table" title="Insert table">${icon("table", 13)}</button>
+      </div>
       <div class="findbar" id="findbar" style="display:none">
         <div class="findbar-row">
           ${icon("search", 13)}
@@ -540,6 +553,7 @@ const els = {
   content:    $("content"),
   outline:    $("outline"),
   statusbar:  $("statusbar"),
+  formatbar:     $("formatbar"),
   findbar:       $("findbar"),
   findInput:     $("find-input"),
   findCount:     $("find-count"),
@@ -626,6 +640,7 @@ function applySettings() {
 
   els.titlebar.classList.toggle("chrome-hidden", !t.showChrome);
   els.toolbar.classList.toggle("chrome-hidden", !t.showChrome);
+  els.formatbar.classList.toggle("chrome-hidden", !t.showChrome);
   els.statusbar.classList.toggle("chrome-hidden", !t.showChrome);
   els.sidebar.classList.toggle("collapsed", !t.showSidebar);
   els.outline.classList.toggle(
@@ -1372,6 +1387,7 @@ function extractSectionWords(src) {
 
 function renderContent() {
   scheduleMermaid(); // queued for after the new HTML lands
+  els.formatbar.hidden = state.mode === "view";
   const a = activeFile();
   if (!a) {
     els.content.innerHTML = `
@@ -2496,6 +2512,7 @@ const SHORTCUTS = [
   { combo: "Mod+0",         cmdId: "size-reset",     label: "Reset body size (16px)", run: () => setTweak("bodySize", 16) },
   { combo: "Mod+Tab",       cmdId: "tab-next",       label: "Next tab",               run: () => cycleTab(+1) },
   { combo: "Mod+Shift+Tab", cmdId: "tab-prev",       label: "Previous tab",           run: () => cycleTab(-1) },
+  { combo: "Mod+I",         cmdId: "fmt-italic",     label: "Italic",                 run: () => wrapSelection("*", "*") },
 ];
 
 function shortcutFor(cmdId) {
@@ -3123,6 +3140,60 @@ function wrapSelection(prefix, suffix) {
   ta.setSelectionRange(start + prefix.length, start + prefix.length + sel.length);
   flushEdit(ta);
 }
+
+function toggleHeading(level) {
+  const ta = ensureEditorFocus();
+  if (!ta) return;
+  const start = ta.selectionStart;
+  const val = ta.value;
+  const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+  const lineEnd = val.indexOf("\n", start);
+  const end = lineEnd === -1 ? val.length : lineEnd;
+  const line = val.slice(lineStart, end);
+  const prefix = "#".repeat(level) + " ";
+  const stripped = line.replace(/^#{1,6}\s*/, "");
+  const newLine = line.startsWith(prefix) ? stripped : prefix + stripped;
+  const diff = newLine.length - line.length;
+  ta.value = val.slice(0, lineStart) + newLine + val.slice(end);
+  ta.setSelectionRange(Math.max(lineStart, start + diff), Math.max(lineStart, start + diff));
+  flushEdit(ta);
+}
+
+function wrapLink() {
+  const ta = ensureEditorFocus();
+  if (!ta) return;
+  const start = ta.selectionStart, end = ta.selectionEnd;
+  const sel = ta.value.slice(start, end);
+  let out, selStart, selEnd;
+  if (sel) {
+    out = `[${sel}](url)`;
+    selStart = start + sel.length + 3;
+    selEnd = selStart + 3;
+  } else {
+    out = "[text](url)";
+    selStart = start + 1;
+    selEnd = start + 5;
+  }
+  ta.value = ta.value.slice(0, start) + out + ta.value.slice(end);
+  ta.setSelectionRange(selStart, selEnd);
+  flushEdit(ta);
+}
+
+els.formatbar.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-fmt]");
+  if (!btn) return;
+  switch (btn.dataset.fmt) {
+    case "bold":   wrapSelection("**", "**"); break;
+    case "italic": wrapSelection("*", "*"); break;
+    case "strike": wrapSelection("~~", "~~"); break;
+    case "code":   wrapSelection("`", "`"); break;
+    case "h1":     toggleHeading(1); break;
+    case "h2":     toggleHeading(2); break;
+    case "h3":     toggleHeading(3); break;
+    case "link":   wrapLink(); break;
+    case "table":  insertAtCursor("\n| Header | Header |\n| --- | --- |\n| Cell | Cell |\n"); break;
+  }
+});
 
 function flushEdit(ta) {
   const a = activeFile();

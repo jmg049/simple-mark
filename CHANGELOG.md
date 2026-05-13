@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Formatting bar in edit and split modes: buttons for bold, italic, strikethrough, inline code, H1–H3, link, and table insertion; Ctrl+I shortcut added for italic
+
 ### Fixed
 
 - Editor: line-number gutter now stays aligned on wrapped lines — each gutter row mirrors the textarea's actual line text (rendered transparent) so CSS wrapping is identical; numbers are supplied by CSS counters

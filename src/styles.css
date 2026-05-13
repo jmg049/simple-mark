@@ -2484,6 +2484,80 @@ body {
 }
 
 /* ============================================================
+   Format bar
+   ============================================================ */
+.formatbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px;
+  height: 32px;
+  background: var(--t-toolbar-bg);
+  border-bottom: 1px solid var(--t-hairline);
+  flex-shrink: 0;
+}
+
+.formatbar[hidden],
+.formatbar.chrome-hidden {
+  display: none;
+}
+
+.fmt-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--t-fg-2);
+  cursor: pointer;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  transition: background 100ms, color 100ms;
+}
+
+.fmt-btn:hover,
+.fmt-btn.active {
+  background: var(--t-accent-soft);
+  color: var(--t-accent-strong);
+}
+
+.fmt-btn b {
+  font-weight: 700;
+  font-style: normal;
+}
+
+.fmt-btn i {
+  font-style: italic;
+}
+
+.fmt-btn s {
+  text-decoration: line-through;
+}
+
+.fmt-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.fmt-mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.fmt-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--t-hairline-strong);
+  margin: 0 4px;
+  flex-shrink: 0;
+}
+
+/* ============================================================
    Editor
    ============================================================ */
 .editor {
