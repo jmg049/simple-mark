@@ -2487,6 +2487,45 @@ function _tableAddRow(ta, val, lineEnd, currentLine) {
   flushEdit(ta);
 }
 
+// List auto-continuation: Enter on a list line continues the list;
+// Enter on an empty list item exits the list.
+els.content.addEventListener("keydown", (e) => {
+  if (e.target.id !== "editor-area") return;
+  if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.metaKey) return;
+  const ta = e.target;
+  if (ta.selectionStart !== ta.selectionEnd) return;
+  const val = ta.value;
+  const pos = ta.selectionStart;
+  const lineStart = val.lastIndexOf("\n", pos - 1) + 1;
+  const lineEndIdx = val.indexOf("\n", pos);
+  const lineEnd = lineEndIdx === -1 ? val.length : lineEndIdx;
+  const line = val.slice(lineStart, lineEnd);
+
+  const ulM = line.match(/^([-*+] )/);
+  const olM = !ulM && line.match(/^(\d+)\. /);
+  if (!ulM && !olM) return;
+
+  e.preventDefault();
+  const prefix = ulM ? ulM[1] : olM[1] + ". ";
+  const content = line.slice(prefix.length);
+
+  if (!content.trim()) {
+    // Empty item — strip the prefix and exit the list
+    ta.value = val.slice(0, lineStart) + val.slice(lineEnd);
+    ta.setSelectionRange(lineStart, lineStart);
+  } else {
+    const nextPrefix = olM
+      ? (parseInt(olM[1]) + 1) + ". "
+      : prefix;
+    const after = val.slice(pos, lineEnd);
+    const insert = "\n" + nextPrefix + after;
+    ta.value = val.slice(0, pos) + insert + val.slice(lineEnd);
+    const newPos = pos + 1 + nextPrefix.length;
+    ta.setSelectionRange(newPos, newPos);
+  }
+  flushEdit(ta);
+});
+
 els.content.addEventListener("input", (e) => {
   if (e.target.id !== "editor-area") return;
   if (!state.settings.smartPunctuation) return;
