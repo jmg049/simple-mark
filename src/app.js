@@ -471,6 +471,18 @@ root.innerHTML = `
         <button class="fmt-btn" data-fmt="link"  title="Link">${icon("link", 13)}</button>
         <button class="fmt-btn" data-fmt="table" title="Insert table">${icon("table", 13)}</button>
         <button class="fmt-btn fmt-mono" data-fmt="hr" title="Horizontal rule">—</button>
+        <span class="fmt-sep fmt-table-sep" hidden></span>
+        <span class="fmt-table-ctx" hidden>
+          <button class="fmt-btn fmt-mono" data-fmt="tbl-ins-row" title="Insert row below">+R</button>
+          <button class="fmt-btn fmt-mono" data-fmt="tbl-del-row" title="Delete row">-R</button>
+          <span class="fmt-sep"></span>
+          <button class="fmt-btn fmt-mono" data-fmt="tbl-ins-col" title="Insert column right">+C</button>
+          <button class="fmt-btn fmt-mono" data-fmt="tbl-del-col" title="Delete column">-C</button>
+          <span class="fmt-sep"></span>
+          <button class="fmt-btn fmt-mono" data-fmt="tbl-align-l" title="Align column left">&#8592;</button>
+          <button class="fmt-btn fmt-mono" data-fmt="tbl-align-c" title="Align column centre">&#8596;</button>
+          <button class="fmt-btn fmt-mono" data-fmt="tbl-align-r" title="Align column right">&#8594;</button>
+        </span>
       </div>
       <div class="findbar" id="findbar" style="display:none">
         <div class="findbar-row">
@@ -1101,6 +1113,127 @@ function applyFocusMode() {
 }
 
 // ---------- Settings export / import ----------
+// Returns table context info when cursor is inside a markdown table, else null.
+function _getTableContext(ta) {
+  const val = ta.value;
+  const pos = ta.selectionStart;
+  const lineStart = val.lastIndexOf("\n", pos - 1) + 1;
+  const lineEndIdx = val.indexOf("\n", pos);
+  const lineEndPos = lineEndIdx === -1 ? val.length : lineEndIdx;
+  const line = val.slice(lineStart, lineEndPos);
+  if (!/^\s*\|/.test(line)) return null;
+
+  let blockStart = lineStart;
+  while (blockStart > 0) {
+    const prev = val.lastIndexOf("\n", blockStart - 2) + 1;
+    if (/^\s*\|/.test(val.slice(prev, blockStart - 1))) blockStart = prev;
+    else break;
+  }
+  let blockEnd = lineEndPos;
+  while (blockEnd < val.length) {
+    const next = val.indexOf("\n", blockEnd + 1);
+    const nextLine = val.slice(blockEnd + 1, next === -1 ? undefined : next);
+    if (/^\s*\|/.test(nextLine)) blockEnd = next === -1 ? val.length : next;
+    else break;
+  }
+
+  const lines = val.slice(blockStart, blockEnd).split("\n");
+  const rows = lines.map(l => l.replace(/^\s*\|/, "").replace(/\|\s*$/, "").split("|").map(c => c.trim()));
+  const cols = Math.max(...rows.map(r => r.length));
+  const sepRowIdx = lines.findIndex(l => l.replace(/[|\s\-:]/g, "") === "");
+
+  // Cursor row index within the block
+  let offset = blockStart;
+  let curRowIdx = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const end = offset + lines[i].length;
+    if (pos <= end) { curRowIdx = i; break; }
+    offset = end + 1;
+    curRowIdx = i;
+  }
+  const cursorLineStart = blockStart + lines.slice(0, curRowIdx).reduce((a, l) => a + l.length + 1, 0);
+  const posInLine = pos - cursorLineStart;
+  const pipes = (lines[curRowIdx].slice(0, posInLine).match(/\|/g) || []).length;
+  const curColIdx = Math.max(0, pipes - 1);
+
+  return { val, pos, blockStart, blockEnd, lines, rows, cols, curRowIdx, curColIdx, sepRowIdx };
+}
+
+function _rebuildTable(ctx, newRows) {
+  const ta = document.getElementById("editor-area");
+  if (!ta) return;
+  const formatted = newRows.map(row => "| " + row.join(" | ") + " |").join("\n");
+  ta.value = ctx.val.slice(0, ctx.blockStart) + formatted + ctx.val.slice(ctx.blockEnd);
+  const newPos = Math.min(ctx.pos, ctx.blockStart + formatted.length);
+  ta.setSelectionRange(newPos, newPos);
+  flushEdit(ta);
+}
+
+function tableInsertRow() {
+  const ta = ensureEditorFocus();
+  if (!ta) return;
+  const ctx = _getTableContext(ta);
+  if (!ctx) return;
+  const newRow = Array(ctx.cols).fill("");
+  const rows = [...ctx.rows];
+  rows.splice(ctx.curRowIdx + 1, 0, newRow);
+  _rebuildTable(ctx, rows);
+}
+
+function tableDeleteRow() {
+  const ta = ensureEditorFocus();
+  if (!ta) return;
+  const ctx = _getTableContext(ta);
+  if (!ctx || ctx.rows.length <= 2) return; // keep header + separator at minimum
+  if (ctx.curRowIdx === 0 || ctx.curRowIdx === ctx.sepRowIdx) return; // protect header/sep
+  const rows = ctx.rows.filter((_, i) => i !== ctx.curRowIdx);
+  _rebuildTable(ctx, rows);
+}
+
+function tableInsertCol() {
+  const ta = ensureEditorFocus();
+  if (!ta) return;
+  const ctx = _getTableContext(ta);
+  if (!ctx) return;
+  const insertAt = ctx.curColIdx + 1;
+  const rows = ctx.rows.map((row, ri) => {
+    const padded = row.length < ctx.cols ? [...row, ...Array(ctx.cols - row.length).fill("")] : [...row];
+    const cell = ri === ctx.sepRowIdx ? "---" : "";
+    padded.splice(insertAt, 0, cell);
+    return padded;
+  });
+  _rebuildTable(ctx, rows);
+}
+
+function tableDeleteCol() {
+  const ta = ensureEditorFocus();
+  if (!ta) return;
+  const ctx = _getTableContext(ta);
+  if (!ctx || ctx.cols <= 1) return;
+  const rows = ctx.rows.map(row => {
+    const padded = row.length < ctx.cols ? [...row, ...Array(ctx.cols - row.length).fill("")] : [...row];
+    padded.splice(ctx.curColIdx, 1);
+    return padded;
+  });
+  _rebuildTable(ctx, rows);
+}
+
+function tableAlignCol(align) {
+  const ta = ensureEditorFocus();
+  if (!ta) return;
+  const ctx = _getTableContext(ta);
+  if (!ctx || ctx.sepRowIdx < 0) return;
+  const rows = ctx.rows.map((row, ri) => {
+    if (ri !== ctx.sepRowIdx) return [...row];
+    const padded = row.length < ctx.cols ? [...row, ...Array(ctx.cols - row.length).fill("---")] : [...row];
+    const cur = padded[ctx.curColIdx] || "---";
+    const dashes = "-".repeat(Math.max(3, cur.replace(/:/g, "").length));
+    padded[ctx.curColIdx] = align === "left" ? `:${dashes}` : align === "right" ? `${dashes}:` : `:${dashes}:`;
+    return padded;
+  });
+  _rebuildTable(ctx, rows);
+}
+
 function formatTable() {
   const ta = ensureEditorFocus();
   if (!ta) return;
@@ -2694,6 +2827,22 @@ function syncFormatBarState() {
   const isUl    = /^[-*+] /.test(line);
   const isOl    = /^\d+\. /.test(line);
   const isQuote = /^> /.test(line);
+
+  const tblCtx = _getTableContext(ta);
+  const tblSep = els.formatbar.querySelector(".fmt-table-sep");
+  const tblCtxEl = els.formatbar.querySelector(".fmt-table-ctx");
+  if (tblSep) tblSep.hidden = !tblCtx;
+  if (tblCtxEl) tblCtxEl.hidden = !tblCtx;
+
+  // Detect alignment of cursor column in separator row
+  let curAlign = "";
+  if (tblCtx && tblCtx.sepRowIdx >= 0) {
+    const sepCell = (tblCtx.rows[tblCtx.sepRowIdx] || [])[tblCtx.curColIdx] || "";
+    if (/^:-+:$/.test(sepCell.trim())) curAlign = "center";
+    else if (/^:-+$/.test(sepCell.trim())) curAlign = "left";
+    else if (/^-+:$/.test(sepCell.trim())) curAlign = "right";
+  }
+
   for (const btn of els.formatbar.querySelectorAll("[data-fmt]")) {
     const f = btn.dataset.fmt;
     btn.classList.toggle("active",
@@ -2702,7 +2851,10 @@ function syncFormatBarState() {
       (f === "h3" && headingLevel === 3) ||
       (f === "ul" && isUl) ||
       (f === "ol" && isOl) ||
-      (f === "quote" && isQuote)
+      (f === "quote" && isQuote) ||
+      (f === "tbl-align-l" && curAlign === "left") ||
+      (f === "tbl-align-c" && curAlign === "center") ||
+      (f === "tbl-align-r" && curAlign === "right")
     );
   }
 }
@@ -3517,6 +3669,13 @@ els.formatbar.addEventListener("click", (e) => {
     case "hr":        insertAtCursor("\n\n---\n\n"); break;
     case "link":   wrapLink(); break;
     case "table":  insertAtCursor("\n| Header | Header |\n| --- | --- |\n| Cell | Cell |\n"); break;
+    case "tbl-ins-row": tableInsertRow(); break;
+    case "tbl-del-row": tableDeleteRow(); break;
+    case "tbl-ins-col": tableInsertCol(); break;
+    case "tbl-del-col": tableDeleteCol(); break;
+    case "tbl-align-l": tableAlignCol("left"); break;
+    case "tbl-align-c": tableAlignCol("center"); break;
+    case "tbl-align-r": tableAlignCol("right"); break;
   }
   syncFormatBarState();
 });

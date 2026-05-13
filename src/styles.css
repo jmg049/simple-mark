@@ -2641,6 +2641,15 @@ body {
   flex-shrink: 0;
 }
 
+.fmt-table-ctx {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.fmt-table-ctx[hidden] {
+  display: none;
+}
+
 /* ============================================================
    Editor
    ============================================================ */

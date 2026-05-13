@@ -247,6 +247,12 @@
   margin: 0 4px;
   flex-shrink: 0;
 }
+.fmt-table-ctx {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  &[hidden] { display: none; }
+}
 
 /* ============================================================
    Editor
