@@ -120,6 +120,25 @@ async fn pick_save_json(
 }
 
 #[tauri::command]
+async fn pick_save_html(
+    app: AppHandle,
+    default_name: Option<String>,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
+    let mut dlg = app.dialog().file().add_filter("HTML", &["html", "htm"]);
+    if let Some(name) = default_name {
+        dlg = dlg.set_file_name(&name);
+    }
+    dlg.save_file(move |file| {
+        let _ = tx.send(file.and_then(|fp| fp.into_path().ok()));
+    });
+    Ok(rx
+        .recv()
+        .map_err(|e| e.to_string())?
+        .map(|p| p.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
 async fn pick_open_json(app: AppHandle) -> Result<Option<String>, String> {
     let (tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
     app.dialog()
@@ -444,6 +463,7 @@ pub fn run() {
             pick_save_path,
             read_text_file,
             pick_save_json,
+            pick_save_html,
             pick_open_json,
             save_asset_next_to,
             watch_file,
@@ -461,6 +481,16 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let icon = tauri::include_image!("icons/icon.png");
                 let _ = window.set_icon(icon);
+
+                // Enable WebKitGTK's spell-checking infrastructure so that the
+                // HTML `spellcheck` attribute is respected in textareas.
+                #[cfg(target_os = "linux")]
+                let _ = window.with_webview(|webview| {
+                    use webkit2gtk::{WebContextExt, WebViewExt};
+                    if let Some(ctx) = webview.inner().web_context() {
+                        ctx.set_spell_checking_enabled(true);
+                    }
+                });
             }
             Ok(())
         })

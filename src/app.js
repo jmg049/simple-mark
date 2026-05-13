@@ -1163,6 +1163,59 @@ function printDocument() {
   }
 }
 
+async function exportHtml() {
+  if (!invoke) return;
+  const a = activeFile();
+  if (!a) return;
+  try {
+    const baseName = (a.name || "document").replace(/\.md$/i, "");
+    const path = await invoke("pick_save_html", { defaultName: baseName + ".html" });
+    if (!path) return;
+
+    const { html: bodyHtml } = renderMarkdown(a.content);
+
+    // Fetch the compiled stylesheet so the export is truly self-contained.
+    let css = "";
+    try {
+      const resp = await fetch("./styles.css");
+      if (resp.ok) css = await resp.text();
+    } catch (_) { /* non-fatal: export without styles */ }
+
+    const t = state.settings;
+    const themeAttr = `data-theme="${t.theme}" data-accent="${t.accent}"`;
+    const fontStyle = `
+      --md-body-font: ${document.documentElement.style.getPropertyValue("--md-body-font") || "system-ui, sans-serif"};
+      --md-heading-font: ${document.documentElement.style.getPropertyValue("--md-heading-font") || "system-ui, sans-serif"};
+      --md-max-width: ${t.contentWidth}px;
+      --md-line-height: ${t.lineHeight};
+      --md-body-size: ${t.bodySize}px;
+    `.trim();
+
+    const doc = `<!DOCTYPE html>
+<html lang="en" ${themeAttr}>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>${escapeHtmlBasic(baseName)}</title>
+<style>
+${css}
+:root { ${fontStyle} }
+body { margin: 0; }
+.export-wrap { padding: 2rem; max-width: var(--md-max-width, 760px); margin: 0 auto; }
+</style>
+</head>
+<body>
+<div class="export-wrap md">${bodyHtml}</div>
+</body>
+</html>`;
+
+    await invoke("save_file", { path, content: doc });
+    showToast("Exported to " + path.split(/[\\/]/).pop());
+  } catch (err) {
+    alert("HTML export failed: " + err);
+  }
+}
+
 async function exportSettings() {
   if (!invoke) return;
   try {
@@ -3234,6 +3287,7 @@ const _STATIC_CMDS = [
   { id: "fmt-codeblock", label: "Format: Code block",      kw: "code fenced block ```", run: () => wrapCodeBlock() },
   { id: "ins-hr",      label: "Insert: Horizontal rule",   kw: "horizontal rule divider ---", run: () => insertAtCursor("\n\n---\n\n") },
   { id: "print",       label: "Export: Print / Export PDF (Ctrl+P)", kw: "print export pdf save", run: () => printDocument() },
+  { id: "export-html", label: "Export: Save as HTML", kw: "export html save share", run: () => exportHtml() },
   { id: "fmt-table",   label: "Format: Align table columns", kw: "table align format pretty", run: () => formatTable() },
   { id: "ins-link",    label: "Insert: Link",              kw: "link [", run: () => insertAtCursor("[${selection|text}](url)") },
   { id: "ins-image",   label: "Insert: Image",             kw: "image ![", run: () => insertAtCursor("![alt](url)") },
