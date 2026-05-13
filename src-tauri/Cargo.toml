@@ -1,6 +1,6 @@
 [package]
 name = "simple-mark"
-version = "0.1.0"
+version = "0.3.0"
 description = "simple-mark --- a reader-first markdown editor"
 authors = ["Jack Geraghty (jmg049) <jgeraghty049@gmail.com>"]
 edition = "2021"
