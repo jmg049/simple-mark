@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Global folder search (`Ctrl+Shift+G`): searches all markdown files in the open folder; results are grouped by file with highlighted matches and a case-sensitive toggle; clicking any row opens the file and jumps to that line
+- Vim mode (opt-in via Settings or command palette): modal Normal / Insert / Visual editing in the editor textarea, covering movement (`hjkl`, `w`/`b`, `0`/`$`, `gg`/`G`), operators (`d`/`c`/`y` with motions, `dd`/`yy`/`cc`), insertion (`i`/`I`/`a`/`A`/`o`/`O`), unnamed register, visual selection, and count prefixes; active mode shown in the status bar
 - Wikilinks: `[[Note Name]]` and `[[Note Name|Label]]` syntax renders as clickable links in preview; clicking opens the target file from the active folder, with a toast if the file is not found; the outline panel shows a Backlinks section listing open files that reference the current document
 - Lint panel (`Ctrl+Shift+L`): on-demand markdown linter surfaces unclosed code fences, headings missing a space after `#`, more than two consecutive blank lines, and duplicate heading text; clicking any row jumps to that line in the editor
 - Writing session timer in the status bar: tracks active editing time per session; resets after 5 minutes of inactivity or when switching files

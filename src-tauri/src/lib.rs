@@ -327,6 +327,93 @@ async fn list_dir(path: String) -> Result<DirNode, String> {
     })
 }
 
+#[derive(Serialize)]
+pub struct SearchHit {
+    path: String,
+    name: String,
+    line: usize,
+    text: String,
+}
+
+fn search_dir(root: &Path, query: &str, case_sensitive: bool, out: &mut Vec<SearchHit>) {
+    let entries = match std::fs::read_dir(root) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let mut items: Vec<_> = entries.flatten().collect();
+    items.sort_by_key(|e| e.file_name());
+    for e in items {
+        let path = e.path();
+        let name = match path.file_name().and_then(|s| s.to_str()) {
+            Some(n) => n.to_string(),
+            None => continue,
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            if SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            search_dir(&path, query, case_sensitive, out);
+        } else {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase());
+            let Some(ext) = ext else { continue };
+            if !MD_EXTS.contains(&ext.as_str()) {
+                continue;
+            }
+            let content = match std::fs::read_to_string(&path) {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            let path_str = path.to_string_lossy().to_string();
+            for (i, line) in content.lines().enumerate() {
+                let matched = if case_sensitive {
+                    line.contains(query)
+                } else {
+                    line.to_ascii_lowercase()
+                        .contains(&query.to_ascii_lowercase())
+                };
+                if matched {
+                    out.push(SearchHit {
+                        path: path_str.clone(),
+                        name: name.clone(),
+                        line: i + 1,
+                        text: line.trim().to_string(),
+                    });
+                    // Cap results per file to avoid flooding the UI.
+                    if out.iter().filter(|h| h.path == path_str).count() >= 50 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+async fn search_folder(
+    path: String,
+    query: String,
+    case_sensitive: bool,
+) -> Result<Vec<SearchHit>, String> {
+    if query.trim().is_empty() {
+        return Ok(vec![]);
+    }
+    let root = PathBuf::from(&path);
+    if !root.is_dir() {
+        return Err(format!("Not a directory: {}", root.display()));
+    }
+    let mut hits = Vec::new();
+    search_dir(&root, &query, case_sensitive, &mut hits);
+    // Global cap: return at most 500 hits total.
+    hits.truncate(500);
+    Ok(hits)
+}
+
 #[tauri::command]
 async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     let (tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
@@ -358,6 +445,7 @@ pub fn run() {
             unwatch_file,
             list_dir,
             pick_folder,
+            search_folder,
         ])
         .setup(|app| {
             // Linux/X11 reads the window icon from _NET_WM_ICON. Bundle icons
