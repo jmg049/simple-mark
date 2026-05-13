@@ -98,6 +98,7 @@ const TWEAK_DEFAULTS = {
   focusMode: false,          // dim content outside the current line/paragraph
   autopair: true,            // auto-close bracket and delimiter pairs as you type
   smartPunctuation: false,   // convert straight quotes to curly, -- to em-dash, and ... to ellipsis
+  spellcheck: false,         // browser spell-check underlines in the editor
   vimMode: false,            // vim-style modal editing in the editor textarea
   scrollSync: true,          // split mode: source scroll → preview scroll
   recents: [],               // [{ path, name, lastOpened }] persisted across sessions
@@ -126,6 +127,7 @@ const TOOLTIPS = {
   focusMode:         "Dim everything outside the current paragraph to reduce distraction.",
   autopair:          "Auto-close bracket and delimiter pairs as you type",
   smartPunctuation:  "Convert straight quotes to curly, -- to em-dash, and ... to ellipsis",
+  spellcheck:        "Show browser spell-check underlines in the editor textarea.",
   scrollSync:        "In split mode, scroll the preview when you scroll the source.",
 };
 
@@ -656,6 +658,9 @@ function applySettings() {
   els.app.classList.toggle("focus-mode", !!(t.focusMode && state.mode !== "view"));
 
   if (t.vimMode !== _vim.on) vimActivate(t.vimMode);
+
+  const ta = document.getElementById("editor-area");
+  if (ta) ta.spellcheck = t.spellcheck;
 }
 
 function hexToRgb(hex) {
@@ -1494,7 +1499,7 @@ function renderContent() {
             <div class="hl-wrap">
               ${t.showGutter ? renderGutter(a.content) : ""}
               <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
-              <textarea class="editor-textarea" id="editor-area" spellcheck="false"></textarea>
+              <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}"></textarea>
             </div>
           </div>
         </div>
@@ -1515,7 +1520,7 @@ function renderContent() {
               <div class="hl-wrap">
                 ${t.showGutter ? renderGutter(a.content) : ""}
                 <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
-                <textarea class="editor-textarea" id="editor-area" spellcheck="false"></textarea>
+                <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}"></textarea>
               </div>
             </div>
           </div>
@@ -1870,6 +1875,7 @@ function renderSettings() {
       ${toggleRow("Focus mode", "focusMode", t.focusMode, TOOLTIPS.focusMode)}
       ${toggleRow("Auto-pair delimiters", "autopair", t.autopair, TOOLTIPS.autopair)}
       ${toggleRow("Smart punctuation", "smartPunctuation", t.smartPunctuation, TOOLTIPS.smartPunctuation)}
+      ${toggleRow("Spell check", "spellcheck", t.spellcheck, TOOLTIPS.spellcheck)}
       ${toggleRow("Vim mode", "vimMode", t.vimMode, "Modal editing: Normal, Insert, and Visual modes with standard vim keybindings.")}
       ${toggleRow("Scroll sync (split)", "scrollSync", t.scrollSync, TOOLTIPS.scrollSync)}
       ${row(`Auto-save delay <span class="val">${t.autoSaveDelay}ms</span>`, "Wait this long after the last keystroke before saving.", `
@@ -3194,6 +3200,7 @@ const _STATIC_CMDS = [
   { id: "lint",    label: "View: Lint issues (Ctrl+Shift+L)", kw: "lint issues errors warnings markdown", run: () => toggleLintPanel() },
   { id: "gsearch", label: "File: Search in folder (Ctrl+Shift+G)", kw: "search folder global grep find text", run: () => toggleGSearch() },
   { id: "tog-vim", label: "Toggle: Vim mode", kw: "vim modal normal insert visual keybindings", run: () => setTweak("vimMode", !state.settings.vimMode) },
+  { id: "tog-spellcheck", label: "Toggle: Spell check", kw: "spell check spelling underline", run: () => setTweak("spellcheck", !state.settings.spellcheck) },
 
   // Typography quick steps
   { id: "size-up",    label: "Type: Increase body size", kw: "font size larger bigger", run: () => setTweak("bodySize", Math.min(22, state.settings.bodySize + 1)) },

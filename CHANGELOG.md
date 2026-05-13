@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 - Print / Export PDF command (command palette) switches to view mode and opens the system print dialog; chrome is hidden and the reader expands to full width in print output
 - Table: "Format: Align table columns" command (command palette) normalises column widths and separator rows
 - Bullet and numbered lists auto-continue on Enter; Enter on an empty item exits the list; ordered list numbers increment automatically
+- Spell check toggle in Settings → Behaviour and command palette; defaults to off, takes effect instantly without reopening the file
 
 ### Fixed
 
