@@ -18,6 +18,7 @@ All notable changes to this project will be documented in this file.
 - Export: Save as HTML (command palette) renders the active document with the current theme and fonts into a self-contained `.html` file; spell-check underlines now work on Linux after enabling the WebKitGTK spell-checking context
 - Writing word goal: set a target word count in Settings → Behaviour or via the command palette; the status bar shows a progress bar that turns amber at 80 % and green on completion
 - Table toolbar: when the cursor is inside a table the format bar gains contextual +R/−R (add/remove row), +C/−C (add/remove column), and ←/↔/→ column-alignment buttons that reflect and update the current column's separator
+- Document statistics popup: click the word count in the status bar or use "View: Document statistics" to see words, characters, sentences, paragraphs, unique words, reading time, and Flesch Reading Ease score
 
 ### Fixed
 

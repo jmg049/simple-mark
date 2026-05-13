@@ -507,6 +507,7 @@ root.innerHTML = `
   </div>
 
   <div class="statusbar" id="statusbar"></div>
+  <div class="stats-popup" id="stats-popup" hidden></div>
 
   <div class="settings-overlay" id="settings-overlay"></div>
   <div class="palette-overlay" id="palette-overlay">
@@ -575,6 +576,7 @@ const els = {
   content:    $("content"),
   outline:    $("outline"),
   statusbar:  $("statusbar"),
+  statsPopup:    $("stats-popup"),
   formatbar:     $("formatbar"),
   findbar:       $("findbar"),
   findInput:     $("find-input"),
@@ -1345,7 +1347,7 @@ body { margin: 0; }
 </html>`;
 
     await invoke("save_file", { path, content: doc });
-    showToast("Exported to " + path.split(/[\\/]/).pop());
+    showWlToast("Exported to " + path.split(/[\\/]/).pop());
   } catch (err) {
     alert("HTML export failed: " + err);
   }
@@ -1863,6 +1865,12 @@ function renderLintPanel() {
     if (e.target.closest("[data-lint-close]")) { toggleLintPanel(false); return; }
     const row = e.target.closest("#lint-panel [data-lint-line]");
     if (row) { jumpToLine(+row.dataset.lintLine); toggleLintPanel(false); }
+
+    // Dismiss stats popup when clicking outside it or the trigger
+    if (els.statsPopup && !els.statsPopup.hidden &&
+        !e.target.closest("#stats-popup") && !e.target.closest("#status-words")) {
+      els.statsPopup.hidden = true;
+    }
   });
 })();
 
@@ -1906,11 +1914,11 @@ function renderStatus() {
     const done = words >= goal;
     const near = !done && pct >= 80;
     const cls = done ? "goal-done" : near ? "goal-near" : "";
-    wordSpan = `<span class="group word-goal-group ${cls}" title="Word goal: ${goal.toLocaleString()}">` +
+    wordSpan = `<span class="group word-goal-group ${cls}" id="status-words" title="Word goal: ${goal.toLocaleString()} — click for document statistics" style="cursor:pointer">` +
       `<span class="goal-bar"><span class="goal-fill" style="width:${pct}%"></span></span>` +
       `${words.toLocaleString()} / ${goal.toLocaleString()} words · ${pct}%</span>`;
   } else {
-    wordSpan = `<span class="group">${words.toLocaleString()} words · ${chars.toLocaleString()} chars</span>`;
+    wordSpan = `<span class="group" id="status-words" title="Click for document statistics" style="cursor:pointer">${words.toLocaleString()} words · ${chars.toLocaleString()} chars</span>`;
   }
   const sessionSpan = (_sessionStart !== null)
     ? `<span class="group">↑ ${fmtSession(Date.now() - _sessionStart)}</span>`
@@ -1932,6 +1940,96 @@ function renderStatus() {
       <span class="group">${THEMES.find(x => x.id === t.theme)?.label || ""}</span>
     </span>
   `;
+}
+
+// =====================================================================
+// Document statistics popup
+// =====================================================================
+
+function _countSyllables(word) {
+  word = word.toLowerCase().replace(/[^a-z]/g, "");
+  if (!word) return 0;
+  const vowelGroups = word.match(/[aeiou]+/g);
+  let n = vowelGroups ? vowelGroups.length : 1;
+  if (word.endsWith("e") && n > 1) n--;
+  return Math.max(1, n);
+}
+
+function computeDocStats(src) {
+  const plain = src.replace(/^---[\s\S]*?---\n?/, "")   // strip frontmatter
+                   .replace(/```[\s\S]*?```/g, " ")     // strip code blocks
+                   .replace(/`[^`]*`/g, " ")            // strip inline code
+                   .replace(/!\[.*?\]\(.*?\)/g, " ")    // strip images
+                   .replace(/\[([^\]]*)\]\(.*?\)/g, "$1") // unwrap links
+                   .replace(/^#{1,6}\s+/gm, "")         // strip heading marks
+                   .replace(/[*_~>|#\-]/g, " ");
+
+  const wordList = plain.trim() ? plain.trim().split(/\s+/).filter(Boolean) : [];
+  const words = wordList.length;
+  const chars = src.length;
+  const charsNoSpace = src.replace(/\s/g, "").length;
+
+  const sentenceMatches = plain.match(/[^.!?]*[.!?]+/g) || [];
+  const sentences = Math.max(1, sentenceMatches.filter(s => s.trim().length > 3).length);
+
+  const paraMatches = src.replace(/```[\s\S]*?```/g, "").split(/\n{2,}/).filter(p => p.trim() && !/^---/.test(p.trim()));
+  const paragraphs = paraMatches.length;
+
+  const totalSyllables = wordList.reduce((acc, w) => acc + _countSyllables(w), 0);
+  const avgWordsPerSentence = words / sentences;
+  const avgSyllablesPerWord = words > 0 ? totalSyllables / words : 0;
+  const fre = Math.max(0, Math.min(100, Math.round(
+    206.835 - 1.015 * avgWordsPerSentence - 84.6 * avgSyllablesPerWord
+  )));
+
+  let freLabel;
+  if (fre >= 90) freLabel = "Very easy";
+  else if (fre >= 80) freLabel = "Easy";
+  else if (fre >= 70) freLabel = "Fairly easy";
+  else if (fre >= 60) freLabel = "Standard";
+  else if (fre >= 50) freLabel = "Fairly difficult";
+  else if (fre >= 30) freLabel = "Difficult";
+  else freLabel = "Very confusing";
+
+  const uniqueWords = new Set(wordList.map(w => w.toLowerCase().replace(/[^a-z0-9]/g, ""))).size;
+  const avgWordLen = words > 0
+    ? (wordList.reduce((a, w) => a + w.replace(/[^a-zA-Z]/g, "").length, 0) / words).toFixed(1)
+    : 0;
+  const minutes = Math.max(1, Math.ceil(words / 220));
+
+  return { words, chars, charsNoSpace, sentences, paragraphs, uniqueWords, avgWordLen, fre, freLabel, minutes };
+}
+
+function showDocStats() {
+  const a = activeFile();
+  const popup = els.statsPopup;
+  if (!popup) return;
+  if (!popup.hidden) { popup.hidden = true; return; }
+  if (!a) { popup.hidden = true; return; }
+
+  const s = computeDocStats(a.content);
+  popup.innerHTML = `
+    <div class="stats-head">
+      <span>Document statistics</span>
+      <button class="icon-btn" id="btn-stats-close">${icon("x", 12)}</button>
+    </div>
+    <div class="stats-body">
+      <div class="stats-row"><span class="stats-label">Words</span><span class="stats-val">${s.words.toLocaleString()}</span></div>
+      <div class="stats-row"><span class="stats-label">Characters</span><span class="stats-val">${s.chars.toLocaleString()}</span></div>
+      <div class="stats-row"><span class="stats-label">Chars (no spaces)</span><span class="stats-val">${s.charsNoSpace.toLocaleString()}</span></div>
+      <div class="stats-row"><span class="stats-label">Sentences</span><span class="stats-val">${s.sentences.toLocaleString()}</span></div>
+      <div class="stats-row"><span class="stats-label">Paragraphs</span><span class="stats-val">${s.paragraphs.toLocaleString()}</span></div>
+      <div class="stats-row"><span class="stats-label">Unique words</span><span class="stats-val">${s.uniqueWords.toLocaleString()}</span></div>
+      <div class="stats-row"><span class="stats-label">Avg word length</span><span class="stats-val">${s.avgWordLen} chars</span></div>
+      <div class="stats-row"><span class="stats-label">Reading time</span><span class="stats-val">~${s.minutes} min</span></div>
+      <div class="stats-row stats-readability">
+        <span class="stats-label">Flesch reading ease</span>
+        <span class="stats-val">${s.fre} — ${s.freLabel}</span>
+      </div>
+    </div>
+  `;
+  popup.hidden = false;
+  document.getElementById("btn-stats-close").onclick = () => { popup.hidden = true; };
 }
 
 function renderSettings() {
@@ -2324,6 +2422,9 @@ els.app.addEventListener("click", (e) => {
 
   // lint indicator in statusbar
   if (e.target.closest("#lint-indicator")) { toggleLintPanel(); return; }
+
+  // word count → document stats popup
+  if (e.target.closest("#status-words")) { showDocStats(); return; }
 });
 
 els.app.addEventListener("contextmenu", (e) => {
@@ -3471,6 +3572,7 @@ const _STATIC_CMDS = [
   { id: "ins-hr",      label: "Insert: Horizontal rule",   kw: "horizontal rule divider ---", run: () => insertAtCursor("\n\n---\n\n") },
   { id: "print",       label: "Export: Print / Export PDF (Ctrl+P)", kw: "print export pdf save", run: () => printDocument() },
   { id: "export-html", label: "Export: Save as HTML", kw: "export html save share", run: () => exportHtml() },
+  { id: "doc-stats",   label: "View: Document statistics", kw: "stats words sentences paragraphs readability flesch", run: () => showDocStats() },
   { id: "fmt-table",   label: "Format: Align table columns", kw: "table align format pretty", run: () => formatTable() },
   { id: "ins-link",    label: "Insert: Link",              kw: "link [", run: () => insertAtCursor("[${selection|text}](url)") },
   { id: "ins-image",   label: "Insert: Image",             kw: "image ![", run: () => insertAtCursor("![alt](url)") },

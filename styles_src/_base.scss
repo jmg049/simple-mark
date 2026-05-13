@@ -1178,6 +1178,32 @@ body {
 .settings-body::-webkit-scrollbar-track { background: transparent; }
 
 /* ============================================================
+   Document statistics popup
+   ============================================================ */
+.stats-popup {
+  position: fixed; bottom: 30px; right: 14px; width: 280px;
+  background: var(--t-panel-solid); border: 1px solid var(--t-hairline-strong);
+  border-radius: 10px; box-shadow: var(--t-shadow-lg);
+  z-index: 1200; font-size: 12.5px; color: var(--t-fg-1); overflow: hidden;
+  &[hidden] { display: none; }
+}
+.stats-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 12px 8px; font-weight: 600; font-size: 12px; color: var(--t-fg-2);
+  border-bottom: 1px solid var(--t-hairline);
+  text-transform: uppercase; letter-spacing: 0.05em;
+}
+.stats-body { padding: 6px 0 8px; }
+.stats-row {
+  display: flex; justify-content: space-between; align-items: baseline;
+  padding: 4px 12px; gap: 8px;
+  &:hover { background: var(--t-hairline); }
+}
+.stats-label { color: var(--t-fg-2); font-size: 12px; }
+.stats-val { color: var(--t-fg-1); font-weight: 500; font-size: 12px; text-align: right; }
+.stats-readability { border-top: 1px solid var(--t-hairline); margin-top: 4px; padding-top: 8px; }
+
+/* ============================================================
    Print / PDF export
    ============================================================ */
 @media print {
