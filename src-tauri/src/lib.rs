@@ -419,6 +419,140 @@ async fn search_folder(
     Ok(hits)
 }
 
+/// Create an empty file at `path`. Errors if it already exists.
+#[tauri::command]
+async fn create_file(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if p.exists() {
+        return Err(format!("Already exists: {}", p.display()));
+    }
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&p, "").map_err(|e| e.to_string())
+}
+
+/// Create a new directory at `path`. Errors if it already exists.
+#[tauri::command]
+async fn create_folder(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if p.exists() {
+        return Err(format!("Already exists: {}", p.display()));
+    }
+    std::fs::create_dir_all(&p).map_err(|e| e.to_string())
+}
+
+/// Rename / move `old_path` to `new_path`. Errors if `new_path` exists.
+#[tauri::command]
+async fn rename_path(old_path: String, new_path: String) -> Result<(), String> {
+    let from = PathBuf::from(&old_path);
+    let to = PathBuf::from(&new_path);
+    if to.exists() {
+        return Err(format!("Already exists: {}", to.display()));
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&from, &to).map_err(|e| e.to_string())
+}
+
+/// Duplicate `path` to a sibling with `-copy` (or `-copy-N`) suffix.
+/// Returns the new path so the frontend can refresh selection / open it.
+#[tauri::command]
+async fn duplicate_path(path: String) -> Result<String, String> {
+    let src = PathBuf::from(&path);
+    if !src.exists() {
+        return Err(format!("Not found: {}", src.display()));
+    }
+    let parent = src
+        .parent()
+        .ok_or_else(|| "path has no parent directory".to_string())?;
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("copy");
+    let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("");
+
+    let mut target = if ext.is_empty() {
+        parent.join(format!("{stem}-copy"))
+    } else {
+        parent.join(format!("{stem}-copy.{ext}"))
+    };
+    let mut n = 2;
+    while target.exists() {
+        target = if ext.is_empty() {
+            parent.join(format!("{stem}-copy-{n}"))
+        } else {
+            parent.join(format!("{stem}-copy-{n}.{ext}"))
+        };
+        n += 1;
+    }
+
+    if src.is_dir() {
+        copy_dir_recursive(&src, &target).map_err(|e| e.to_string())?;
+    } else {
+        std::fs::copy(&src, &target).map_err(|e| e.to_string())?;
+    }
+    Ok(target.to_string_lossy().to_string())
+}
+
+fn copy_dir_recursive(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let typ = entry.file_type()?;
+        let src = entry.path();
+        let dest = to.join(entry.file_name());
+        if typ.is_dir() {
+            copy_dir_recursive(&src, &dest)?;
+        } else if typ.is_file() {
+            std::fs::copy(&src, &dest)?;
+        }
+    }
+    Ok(())
+}
+
+/// Move `path` to the OS trash (recoverable). Falls back to nothing on error.
+#[tauri::command]
+async fn delete_path(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    trash::delete(&p).map_err(|e| e.to_string())
+}
+
+/// Open the OS file manager focused on `path` (or its containing folder when
+/// `path` points at a file). Best-effort: depends on the platform shell.
+#[tauri::command]
+async fn reveal_in_os(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    let target: PathBuf = if p.is_file() {
+        p.parent().map(|x| x.to_path_buf()).unwrap_or(p.clone())
+    } else {
+        p
+    };
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     let (tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
@@ -451,6 +585,12 @@ pub fn run() {
             list_dir,
             pick_folder,
             search_folder,
+            create_file,
+            create_folder,
+            rename_path,
+            duplicate_path,
+            delete_path,
+            reveal_in_os,
         ])
         .setup(|app| {
             // Linux/X11 reads the window icon from _NET_WM_ICON. Bundle icons

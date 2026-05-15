@@ -47,3 +47,29 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Paste HTML → markdown** — when the clipboard's HTML payload has actual structure (headings, links, lists, emphasis, code, tables, blockquotes, images), it's converted to Markdown before insert. Falls back silently to plain-text paste when conversion adds no value.
 - [x] **Conversions covered**: `<h1>`–`<h6>`, `<p>`, `<br>`, `<hr>`, `<strong>`/`<b>`, `<em>`/`<i>`, `<del>`/`<s>`, inline `<code>`, `<pre><code class="language-…">`, `<a href>`, `<img>`, nested `<ul>`/`<ol>`/`<li>`, `<blockquote>`, `<table>` with header row.
 
+## Batch 4 — Tab polish + file tree affordances
+
+### Tabs
+
+- [x] **Middle-click closes a tab** — auxclick on a tab fires `closeTab` (skips pinned tabs).
+- [x] **Close tabs to the right** — added to the tab context menu with a count.
+- [x] **Close other tabs** — existing item, now shows the count of unpinned siblings.
+- [x] **Reopen closed tab** — `Ctrl+Shift+T` (and palette entries) pops the most-recent path off the closed-tab stack and re-opens it.
+- [x] **Dirty markers in the folder tree** — files modified in tabs now show a `•` next to their name in the sidebar tree (was only visible in the "Open" section).
+- [x] **Polished context-menu chrome** — separator support, hover affordance, viewport clamping when the menu would overflow.
+
+### File tree
+
+- [x] **New file…** — context-menu action; creates an empty file under the targeted folder (or sibling of the clicked file) and opens it.
+- [x] **New folder…** — creates a directory under the targeted folder, expands it in the tree.
+- [x] **Rename…** — renames a file or folder; open tabs pointing at the old path are updated in place.
+- [x] **Duplicate** — copies a file (or recursively a folder) to `<name>-copy.<ext>` with auto-numbered suffix on collisions.
+- [x] **Move to trash** — uses the `trash` crate so deletions are recoverable from the OS recycle bin; closes any open tab that lives under the deleted path.
+- [x] **Reveal in file manager** — opens the containing folder in the OS shell (xdg-open / open / explorer).
+- [x] **Copy absolute path** / **Copy relative path** — clipboard write of the full path or the path relative to the open folder.
+- [x] **Collapse all folders** / **Refresh folder** — quick-access shortcuts to the sidebar's tree-state controls.
+
+### Rust commands added
+
+- `create_file(path)`, `create_folder(path)`, `rename_path(old_path, new_path)`, `duplicate_path(path) -> String`, `delete_path(path)` (to-trash), `reveal_in_os(path)`.
+

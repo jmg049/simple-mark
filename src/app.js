@@ -1007,11 +1007,14 @@ function renderFolderTree(node, depth) {
       ${open ? node.children.map(c => renderFolderTree(c, depth + 1)).join("") : ""}
     `;
   }
-  const active = state.files.find(f => f.path === node.path && f.id === state.activeId);
+  const opened = state.files.find(f => f.path === node.path);
+  const active = opened && opened.id === state.activeId;
+  const dirty = opened && opened.dirty;
   return `
     <div class="sb-row file${active ? " active" : ""}" data-open-path="${escapeHtml(node.path)}" title="${escapeHtml(node.path)}" style="padding-left:${8 + depth * 14 + 18}px">
       <span class="sb-icon">${icon("file-text", 13)}</span>
       <span class="sb-name">${escapeHtml(node.name)}</span>
+      ${dirty ? `<span class="sb-meta sb-dirty" title="Unsaved">•</span>` : ""}
     </div>
   `;
 }
@@ -1279,42 +1282,181 @@ function unpinTab(id) {
   renderTabs();
 }
 
-function showTabMenu(id, pinned, x, y) {
+function buildCtxMenu(x, y, items) {
   document.querySelector(".tab-ctx-menu")?.remove();
   const menu = document.createElement("div");
   menu.className = "tab-ctx-menu";
   menu.style.left = x + "px";
   menu.style.top = y + "px";
 
-  const pinItem = document.createElement("div");
-  pinItem.className = "tab-ctx-item";
-  pinItem.textContent = pinned ? "Unpin tab" : "Pin tab";
-  pinItem.onclick = () => { pinned ? unpinTab(id) : pinTab(id); menu.remove(); };
-
-  const closeItem = document.createElement("div");
-  closeItem.className = "tab-ctx-item" + (pinned ? " disabled" : "");
-  closeItem.textContent = "Close tab";
-  if (!pinned) closeItem.onclick = () => { closeTab(id); menu.remove(); };
-
-  const closeOthers = document.createElement("div");
-  closeOthers.className = "tab-ctx-item";
-  closeOthers.textContent = "Close other tabs";
-  closeOthers.onclick = () => {
-    const others = state.openTabs.filter(t => t !== id);
-    for (const t of others) {
-      const tf = state.files.find(x => x.id === t);
-      if (!tf || !tf.pinned) closeTab(t);
+  for (const it of items) {
+    if (it.separator) {
+      const sep = document.createElement("div");
+      sep.className = "tab-ctx-sep";
+      menu.append(sep);
+      continue;
     }
-    menu.remove();
-  };
-
-  menu.append(pinItem, closeItem, closeOthers);
+    const el = document.createElement("div");
+    el.className = "tab-ctx-item" + (it.disabled ? " disabled" : "");
+    el.textContent = it.label;
+    if (!it.disabled) {
+      el.onclick = () => { menu.remove(); it.run(); };
+    }
+    menu.append(el);
+  }
   document.body.append(menu);
+
+  // Position adjust if it would overflow the viewport.
+  const rect = menu.getBoundingClientRect();
+  if (rect.right > window.innerWidth) menu.style.left = (window.innerWidth - rect.width - 8) + "px";
+  if (rect.bottom > window.innerHeight) menu.style.top = (window.innerHeight - rect.height - 8) + "px";
 
   const onDocClick = () => { menu.remove(); document.removeEventListener("click", onDocClick); document.removeEventListener("keydown", onDocKey); };
   const onDocKey = (e) => { if (e.key === "Escape") { menu.remove(); document.removeEventListener("click", onDocClick); document.removeEventListener("keydown", onDocKey); } };
-  document.addEventListener("click", onDocClick, { once: true });
+  setTimeout(() => document.addEventListener("click", onDocClick, { once: true }), 0);
   document.addEventListener("keydown", onDocKey, { once: true });
+  return menu;
+}
+
+function showTabMenu(id, pinned, x, y) {
+  const idx = state.openTabs.indexOf(id);
+  const rightCount = idx === -1 ? 0 : state.openTabs.slice(idx + 1).filter(t => {
+    const f = state.files.find(x => x.id === t); return f && !f.pinned;
+  }).length;
+  const otherCount = state.openTabs.filter(t => {
+    const f = state.files.find(x => x.id === t); return t !== id && f && !f.pinned;
+  }).length;
+
+  buildCtxMenu(x, y, [
+    { label: pinned ? "Unpin tab" : "Pin tab", run: () => pinned ? unpinTab(id) : pinTab(id) },
+    { separator: true },
+    { label: "Close tab", disabled: pinned, run: () => closeTab(id) },
+    { label: `Close other tabs (${otherCount})`, disabled: otherCount === 0, run: () => closeOtherTabs(id) },
+    { label: `Close tabs to the right (${rightCount})`, disabled: rightCount === 0, run: () => closeTabsToRight(id) },
+    { separator: true },
+    { label: "Reopen closed tab", disabled: state.closedTabStack.length === 0, run: () => reopenClosedTab() },
+  ]);
+}
+
+function closeOtherTabs(id) {
+  const others = state.openTabs.filter(t => t !== id);
+  for (const t of others) {
+    const tf = state.files.find(x => x.id === t);
+    if (!tf || !tf.pinned) closeTab(t);
+  }
+}
+function closeTabsToRight(id) {
+  const idx = state.openTabs.indexOf(id);
+  if (idx === -1) return;
+  for (const t of state.openTabs.slice(idx + 1)) {
+    const tf = state.files.find(x => x.id === t);
+    if (!tf || !tf.pinned) closeTab(t);
+  }
+}
+function reopenClosedTab() {
+  while (state.closedTabStack.length) {
+    const entry = state.closedTabStack.pop();
+    if (!entry || !entry.path) continue;
+    // If already open, just switch.
+    const existing = state.files.find(f => f.path === entry.path);
+    if (existing) { setActive(existing.id); return; }
+    openRecent(entry.path);
+    return;
+  }
+}
+
+function showFileTreeMenu(path, isFolder, x, y) {
+  if (!invoke) return;
+  const folder = state.folder;
+  const parentDir = isFolder ? path : path.replace(/[\/\\][^\/\\]+$/, "");
+  const relativeToFolder = (p) => {
+    if (!folder) return p;
+    const rootPath = folder.path.replace(/[\/\\]+$/, "");
+    if (p.startsWith(rootPath)) return p.slice(rootPath.length).replace(/^[\/\\]+/, "");
+    return p;
+  };
+  const promptInline = async (msg, def = "") => {
+    const r = window.prompt(msg, def);
+    return r == null ? null : r.trim();
+  };
+
+  buildCtxMenu(x, y, [
+    { label: "New file…", run: async () => {
+        const name = await promptInline("New file name", "untitled.md");
+        if (!name) return;
+        const newPath = `${parentDir}/${name}`.replace(/\/\/+/, "/");
+        try {
+          await invoke("create_file", { path: newPath });
+          await refreshFolder();
+          openRecent(newPath);
+        } catch (err) { alert(err); }
+      } },
+    { label: "New folder…", run: async () => {
+        const name = await promptInline("New folder name", "folder");
+        if (!name) return;
+        const newPath = `${parentDir}/${name}`.replace(/\/\/+/, "/");
+        try {
+          await invoke("create_folder", { path: newPath });
+          if (state.folder) state.folder.expanded.add(newPath);
+          await refreshFolder();
+        } catch (err) { alert(err); }
+      } },
+    { separator: true },
+    { label: "Rename…", run: async () => {
+        const oldName = path.replace(/^.*[\/\\]/, "");
+        const newName = await promptInline("New name", oldName);
+        if (!newName || newName === oldName) return;
+        const newPath = `${parentDir}/${newName}`.replace(/\/\/+/, "/");
+        try {
+          await invoke("rename_path", { oldPath: path, newPath });
+          // Update any open tabs that pointed at the old path.
+          const f = state.files.find(x => x.path === path);
+          if (f) { f.path = newPath; f.name = newName; }
+          await refreshFolder();
+          renderAll();
+        } catch (err) { alert(err); }
+      } },
+    { label: "Duplicate", run: async () => {
+        try {
+          const newPath = await invoke("duplicate_path", { path });
+          await refreshFolder();
+          if (!isFolder) openRecent(newPath);
+        } catch (err) { alert(err); }
+      } },
+    { label: "Move to trash", run: async () => {
+        const name = path.replace(/^.*[\/\\]/, "");
+        if (!window.confirm(`Move "${name}" to trash?`)) return;
+        try {
+          await invoke("delete_path", { path });
+          // Close any open tab for this exact path or paths inside the deleted folder.
+          const toClose = state.openTabs
+            .map(id => state.files.find(f => f.id === id))
+            .filter(f => f && f.path && (f.path === path || f.path.startsWith(path + "/") || f.path.startsWith(path + "\\")));
+          for (const f of toClose) {
+            state.openTabs = state.openTabs.filter(t => t !== f.id);
+            state.files = state.files.filter(x => x.id !== f.id);
+          }
+          if (!state.openTabs.includes(state.activeId)) state.activeId = state.openTabs[state.openTabs.length - 1] || null;
+          await refreshFolder();
+          renderAll();
+        } catch (err) { alert(err); }
+      } },
+    { separator: true },
+    { label: "Reveal in file manager", run: async () => {
+        try { await invoke("reveal_in_os", { path }); } catch (err) { alert(err); }
+      } },
+    { label: "Copy absolute path", run: () => navigator.clipboard.writeText(path).catch(()=>{}) },
+    { label: "Copy relative path",
+      disabled: !folder,
+      run: () => navigator.clipboard.writeText(relativeToFolder(path)).catch(()=>{}) },
+    { separator: true },
+    { label: "Collapse all folders", disabled: !folder, run: () => {
+        if (!state.folder) return;
+        state.folder.expanded = new Set([state.folder.path]);
+        renderSidebar();
+      } },
+    { label: "Refresh folder", disabled: !folder, run: () => refreshFolder() },
+  ]);
 }
 
 // ---------- Renderers ----------
@@ -2184,12 +2326,36 @@ els.app.addEventListener("click", (e) => {
 
 els.app.addEventListener("contextmenu", (e) => {
   const tab = e.target.closest(".tab[data-id]");
+  if (tab) {
+    e.preventDefault();
+    const id = tab.dataset.id;
+    const f = state.files.find(x => x.id === id);
+    if (!f) return;
+    showTabMenu(id, f.pinned, e.clientX, e.clientY);
+    return;
+  }
+  // File-tree right-click: file row, folder row, or empty tree → context menu.
+  const tree = e.target.closest("[data-open-path], [data-toggle-folder], .sb-tree, .sb-folder-name");
+  if (tree && els.sidebar.contains(tree)) {
+    const fileRow = e.target.closest("[data-open-path]");
+    const folderRow = e.target.closest("[data-toggle-folder]");
+    if (fileRow || folderRow) {
+      e.preventDefault();
+      const path = (fileRow && fileRow.dataset.openPath) || (folderRow && folderRow.dataset.toggleFolder);
+      showFileTreeMenu(path, !!folderRow, e.clientX, e.clientY);
+    }
+  }
+});
+
+// Middle-click on a tab closes it (skips pinned tabs).
+els.app.addEventListener("auxclick", (e) => {
+  if (e.button !== 1) return;
+  const tab = e.target.closest(".tab[data-id]");
   if (!tab) return;
+  const f = state.files.find(x => x.id === tab.dataset.id);
+  if (!f || f.pinned) return;
   e.preventDefault();
-  const id = tab.dataset.id;
-  const f = state.files.find(x => x.id === id);
-  if (!f) return;
-  showTabMenu(id, f.pinned, e.clientX, e.clientY);
+  closeTab(tab.dataset.id);
 });
 
 document.getElementById("btn-settings").onclick = () => toggleSettings();
@@ -2989,6 +3155,7 @@ const SHORTCUTS = [
   { combo: "Mod+Shift+S",   cmdId: "save-as",        label: "Save As",                run: () => saveAs() },
   { combo: "Mod+N",         cmdId: "new",            label: "New file",               run: () => createBlank() },
   { combo: "Mod+W",         cmdId: "close",          label: "Close tab",              run: () => state.activeId && closeTab(state.activeId) },
+  { combo: "Mod+Shift+T",   cmdId: "reopen-closed",  label: "Reopen closed tab",      run: () => reopenClosedTab() },
   { combo: "Mod+,",         cmdId: "settings",         label: "Settings panel",           run: () => toggleSettings() },
   { combo: "Mod+P",         cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
   { combo: "Mod+Shift+P",   cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
@@ -3497,6 +3664,9 @@ const _STATIC_CMDS = [
   { id: "save-as",  label: "File: Save As…",      kw: "save as new path", run: () => saveAs() },
   { id: "new",      label: "File: New",           kw: "new untitled blank", run: () => createBlank() },
   { id: "close",    label: "File: Close tab",     kw: "close", run: () => state.activeId && closeTab(state.activeId) },
+  { id: "close-others", label: "File: Close other tabs",       kw: "close others", run: () => state.activeId && closeOtherTabs(state.activeId) },
+  { id: "close-right",  label: "File: Close tabs to the right", kw: "close right", run: () => state.activeId && closeTabsToRight(state.activeId) },
+  { id: "reopen-closed", label: "File: Reopen closed tab",     kw: "reopen closed undo", run: () => reopenClosedTab() },
   { id: "tab-next", label: "File: Next tab",      kw: "next tab", run: () => cycleTab(+1) },
   { id: "tab-prev", label: "File: Previous tab",  kw: "previous tab", run: () => cycleTab(-1) },
   { id: "open-folder", label: "File: Open folder…", kw: "folder directory open",
