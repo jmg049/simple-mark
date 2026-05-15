@@ -280,6 +280,84 @@ A useful one to start with: a "wrap in details" command with prefix `<details><s
 
 <div style="font-size: 0.88em; color: var(--t-fg-3); margin: -2px 0 14px; font-style: italic;">Custom commands are part of <em>this</em> editor's config; they're authoring tools, not file content. The markdown they produce is, of course, perfectly portable.</div>
 
+## What's new in this build
+
+<div style="background: var(--t-accent-soft); border-left: 4px solid var(--t-accent); padding: 14px 18px; border-radius: 0 10px 10px 0; margin: 0 0 22px; color: var(--t-fg-1);">
+  <strong style="color: var(--t-accent-strong);">Most of these don't need a setting — they just appear where you'd naturally look.</strong> The status bar, the right-click menus, the command palette, and the find panel all gained new surfaces. The list below is a tour, not a manual; if anything intrigues you, fire <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> and type the verb (<em>rename</em>, <em>citation</em>, <em>task</em>, …).
+</div>
+
+### Look in the status bar
+
+The bottom strip is now load-bearing. Hover or click anything that looks like a chip — every grouped pill is interactive.
+
+- **`Ln / Col`** updates as the caret moves; **`N sel`** appears when you have a selection so you can see selected-word counts at a glance.
+- **Heading breadcrumb** (e.g. *Section › Subsection*) shows where the caret lives in the document outline.
+- **`Saving…` / `Saved 4s ago` / `Save failed`** — the save-state pill. Click *Save failed* to reopen an actionable error dialog (Retry / Save As… / Reveal folder / Copy error).
+- **`LF` / `CRLF`** — click to flip line endings. Adjacent **`UTF-8` / `UTF-8 (BOM)`** click to toggle the byte-order mark. Both are preserved through every save round-trip.
+- **`☑ 3/7`** appears for documents with task lists. Click it to move every completed task into a `## Done` section at the end of the doc.
+- **`@ N`** shows citation references (with `· M?` in yellow if any keys aren't in any indexed `.bib`).
+- **Word count** is clickable — opens a stats modal with characters / paragraphs / sentences / headings / code blocks / reading time, plus a *writing-stats mode* that excludes frontmatter, code, and reference definitions.
+- **Theme name** at the far right opens the palette already filtered to themes.
+- **Lint chips** — coloured pills for errors / warnings / info; click to open the lint panel.
+
+### Sharper editor typing
+
+- **Lists & blockquotes auto-continue** on Enter and exit cleanly on an empty marker. Numbered lists increment. `- [ ]` tasks carry forward as new unchecked items.
+- **Auto-pair** now covers `{}`, `"`, `'`, `~~`, `()`, `[]`, `` ` `` with smart suppression (no false-pair on contractions like `don't`, no underscore pair inside `snake_case`). Backspace deletes the pair.
+- **Triple-backtick at line start** auto-expands to a fenced block with the caret on the body line.
+- **Wrap toggles** — Bold / Italic / Code / Strike unwrap when run over already-wrapped text and trim surrounding whitespace.
+- **`Ctrl+Enter` toggles the task** on the current line (or promotes a plain bullet to a task).
+- **Smart paste**: URL over selected text becomes `[selected](url)`; Excel / Sheets cells become a markdown table; rich HTML (Word, browser) is converted to markdown; pasted images save next to the document.
+- **Frontmatter autocomplete** — typing a key inside the `---` block suggests common keys (`title`, `tags`, `date`, `slug`, `author`, `draft`, …).
+- **`@key` autocomplete** — when a folder is open, every `.bib` file inside is indexed; typing `@` in the editor suggests citation keys with `Author — Title · Year`.
+
+### File tree, right-click
+
+The sidebar tree now has a full context menu: **New file…**, **New folder…**, **Rename…** (offers to update markdown links and wikilinks that point at the renamed file), **Duplicate**, **Move to trash** (recoverable via the OS), **Reveal in file manager**, **Copy absolute / relative path**, **Copy markdown link**, **Copy wikilink**, **Collapse all folders**, **Refresh**.
+
+Recent files in the sidebar dim when they no longer exist; palette commands <strong>Recent: Clear list</strong> and <strong>Recent: Remove missing files</strong> tidy the list.
+
+### Tabs
+
+Middle-click to close; right-click for **Pin / Close / Close others / Close to the right / Reopen closed tab** with running counts. A long tab strip scrolls horizontally with the vertical mouse wheel; the active tab is auto-scrolled into view. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> brings back the last closed tab.
+
+### Preview superpowers
+
+- **Heading-anchor scroll sync** in split mode aligns by the nearest heading, not a flat ratio.
+- **Code blocks** show a copy button on hover (in addition to the existing language label).
+- **Heading anchors** appear on hover as a `#` to the left of every heading; clicking copies a link.
+- **Task checkboxes** in preview flip the matching `[ ]` / `[x]` line in the source.
+- **External links** (http(s), mailto) open in your OS browser; relative file paths in markdown open as new tabs.
+- **Mermaid** rendering is per-diagram and resilient — one bad diagram doesn't blank the others, and the failing block shows the parser error with the source behind a `<details>` toggle.
+
+### Outline + navigation
+
+The outline has a **filter input**, **collapsible parent headings** (state remembered per file), and tracks the **active heading** as you scroll. <kbd>Alt</kbd>+<kbd>Left</kbd> / <kbd>Alt</kbd>+<kbd>Right</kbd> walk a jump history populated by outline clicks, wikilinks, and anchor links. **File: Reveal current in sidebar** expands every parent folder and scrolls the tree to the active file.
+
+### Find panel
+
+`Aa` and `ab|` toggles next to the regex button enable **case-sensitive** and **whole-word** matching; all three persist across sessions. Reopening the find panel prefills from the current selection. <kbd>Esc</kbd> closes the panel and returns focus to the editor.
+
+### External-change handling
+
+When something else changes a file on disk, simple-mark surfaces a four-way dialog: **Reload from disk** / **Keep editor version** / **Compare changes** (inline line-level diff) / **Save editor version as copy…**. <kbd>Esc</kbd> defaults to *Keep editor* — work is never silently overwritten.
+
+### Resizable everything
+
+The sidebar's right edge, the outline's left edge, and the split-pane divider are all drag-resizable; widths persist. The window's titlebar accepts **double-click to maximise** and **right-click for Minimize / Maximize / Close**.
+
+### Linter
+
+The lint panel now classifies issues by **severity** (error / warning / info, colour-coded) and covers more rules: duplicate headings, heading-level skips, missing image alt text, undefined reference links, trailing-spaces hard breaks, table header/separator column mismatches, frontmatter issues, unknown citation keys. Affected lines get a coloured dot in the gutter when line numbers are visible.
+
+### Citations
+
+Drop any `.bib` file into the open folder. The palette command **Citations: Refresh from .bib** re-indexes on demand (also fires automatically on folder refresh).
+
+### Session continuity
+
+Open tabs, the active tab, per-file cursor + selection + scroll, sidebar / outline widths, split-pane ratio, window size and position, and the find query all restore on relaunch. Drafts (unsaved untitled files) survive too, with a beforeunload flush so nothing is lost on a hard quit.
+
 ## Take it elsewhere
 
 The file on disk is just plain text. Open it in Vim, push it to a wiki, render it with pandoc, or drop it in a GitHub README. All of that works without anything from simple-mark. The renderer's rich extras (inline HTML blocks, theme tokens, custom snippets) are this app's superpowers, but they aren't part of the markdown spec.

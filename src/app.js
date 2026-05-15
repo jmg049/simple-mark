@@ -112,6 +112,23 @@ const TWEAK_DEFAULTS = {
   snippets: [],              // [{ trigger, body }] — typing the trigger word then Space expands
   folderRoot: "",            // last-opened folder; reloads on next launch
   pinnedPaths: [],           // paths of pinned tabs, restored across sessions
+  restoreSession: true,      // re-open last session's tabs on launch
+  sidebarWidth: 260,         // px, draggable via resizer at sidebar's right edge
+  outlineWidth: 240,         // px, draggable via resizer at outline's left edge
+  splitRatio: 0.5,           // 0..1 left-pane fraction in split mode
+  windowGeometry: null,      // { w, h, x, y } persisted across launches
+  findCase: false,           // case-sensitive find (persists across sessions)
+  findWhole: false,          // whole-word find
+  __findRegex: false,        // mirror of state.findRegex for persistence
+  findReplaceText: "",       // last replace string
+  paletteRecentQuery: "",    // last command-palette query
+  paletteRecent: [],         // recent command ids in MRU order
+  writingStatsMode: false,   // exclude code / frontmatter / refs from stats
+  editorSize: 0,             // 0 = follow bodySize; otherwise px override
+  previewSize: 0,            // 0 = follow bodySize; otherwise px override
+  codeSize: 0,               // 0 = follow CSS default; otherwise px
+  editorLineHeight: 0,       // 0 = follow lineHeight; otherwise number
+  codeLigatures: false,      // contextual ligatures in code/editor
 };
 
 const TOOLTIPS = {
@@ -150,9 +167,14 @@ const state = {
   findOpen: false,
   findText: "",
   findRegex: false,
+  findCase: false,
+  findWhole: false,
   settingsOpen: false,
   settings: loadSettings(),
   activeHeading: null,
+  navHistory: [],   // { path, mode, scroll } back-stack for jumps (batch 6 wiring)
+  navFuture: [],
+  closedTabStack: [],   // recently-closed file paths for "Reopen closed tab" (batch 4)
 };
 
 function loadSettings() {
@@ -167,6 +189,66 @@ function loadSettings() {
 function saveSettings() {
   try { localStorage.setItem("jmg.settings", JSON.stringify(state.settings)); } catch (_) {}
 }
+
+// ---------- Per-path tab state (cursor, selection, scroll, view mode) ----------
+// Lives in its own key so it can be pruned independently of settings.
+let __tabState = (function () {
+  try { return JSON.parse(localStorage.getItem("jmg.tabstate") || "{}") || {}; }
+  catch (_) { return {}; }
+})();
+let __tabStateTimer = null;
+function saveTabStateThrottled() {
+  if (__tabStateTimer) clearTimeout(__tabStateTimer);
+  __tabStateTimer = setTimeout(() => {
+    try { localStorage.setItem("jmg.tabstate", JSON.stringify(__tabState)); } catch (_) {}
+  }, 350);
+}
+function tabKey(f) { return f && f.path ? "p:" + f.path : null; }
+function readTabState(f) {
+  const k = tabKey(f);
+  return k ? (__tabState[k] || null) : null;
+}
+function writeTabState(f, patch) {
+  const k = tabKey(f);
+  if (!k) return;
+  __tabState[k] = { ...(__tabState[k] || {}), ...patch, ts: Date.now() };
+  saveTabStateThrottled();
+}
+
+// ---------- Session blob (open paths, active path, find state, etc.) ----------
+let __sessionSaveTimer = null;
+function saveSessionThrottled() {
+  if (__sessionSaveTimer) clearTimeout(__sessionSaveTimer);
+  __sessionSaveTimer = setTimeout(saveSessionNow, 400);
+}
+function saveSessionNow() {
+  try {
+    const a = activeFile();
+    const openPaths = state.openTabs
+      .map(id => state.files.find(f => f.id === id))
+      .filter(f => f && f.path)
+      .map(f => f.path);
+    const sess = {
+      openPaths,
+      activePath: a && a.path ? a.path : null,
+      mode: state.mode,
+      findOpen: state.findOpen,
+      findText: state.findText,
+      paletteRecent: state.settings.paletteRecent || [],
+      paletteRecentQuery: state.settings.paletteRecentQuery || "",
+    };
+    localStorage.setItem("jmg.session", JSON.stringify(sess));
+  } catch (_) {}
+}
+function loadSession() {
+  try { return JSON.parse(localStorage.getItem("jmg.session") || "null"); }
+  catch (_) { return null; }
+}
+
+// Hydrate persistent find toggles from settings (saved across sessions).
+state.findRegex = !!state.settings.__findRegex;
+state.findCase = !!state.settings.findCase;
+state.findWhole = !!state.settings.findWhole;
 
 function newFile({ name, path = null, content = "" }) {
   const id = "f" + (nextId++);
@@ -234,7 +316,8 @@ marked.use({
       // Use the same slug() function as extractHeadings so outline IDs match.
       const rawText = raw.replace(/^#{1,6}\s+/, "").trim();
       const id = slug(rawText);
-      return `<h${depth} id="${id}">${text}</h${depth}>\n`;
+      const anchor = `<a class="heading-anchor" data-heading-link="${id}" href="#${id}" title="Copy link to heading" aria-label="Copy link to heading">#</a>`;
+      return `<h${depth} id="${id}">${text}${anchor}</h${depth}>\n`;
     },
     code({ text, lang }) {
       const language = (lang || "").trim();
@@ -256,7 +339,10 @@ marked.use({
       }
       const cls = `hljs${language ? " language-" + language : ""}`;
       const label = language ? `<span class="lang-label">${escapeHtmlBasic(language)}</span>` : "";
-      return `<pre>${label}<code class="${cls}">${body}</code></pre>\n`;
+      // Encode the raw source so the copy button can hand back the original.
+      const raw = encodeURIComponent(text);
+      const copyBtn = `<button class="code-copy" data-copy="${raw}" title="Copy code" aria-label="Copy code">${"⧉"}</button>`;
+      return `<pre>${label}${copyBtn}<code class="${cls}">${body}</code></pre>\n`;
     },
     blockquote({ text }) {
       const m = text.match(new RegExp("^<p>" + CALLOUT_RE.source, "i"));
@@ -410,34 +496,47 @@ function scheduleHighlight() {
 }
 async function runMermaid() {
   if (!window.mermaid) return;
-  const nodes = document.querySelectorAll("pre.mermaid:not([data-processed])");
+  const nodes = document.querySelectorAll("pre.mermaid:not([data-processed]):not([data-mermaid-failed])");
   if (!nodes.length) return;
-  try { await mermaid.run({ nodes: Array.from(nodes) }); }
-  catch (err) { console.warn("mermaid render error", err); }
+  // Render each node individually so a single bad diagram doesn't fail the
+  // whole batch and leave the rest unrendered.
+  for (const node of nodes) {
+    const source = node.textContent || "";
+    try {
+      await mermaid.run({ nodes: [node] });
+    } catch (err) {
+      const msg = String((err && err.message) || err);
+      node.removeAttribute("data-processed");
+      node.setAttribute("data-mermaid-failed", "1");
+      node.classList.add("mermaid-failed");
+      // Replace the node's content with a readable error + the source so the
+      // user can still see what they wrote and fix it.
+      node.innerHTML = `
+        <div class="mermaid-error">
+          <div class="mermaid-error-title">Mermaid failed to render</div>
+          <pre class="mermaid-error-msg">${escapeHtmlBasic(msg)}</pre>
+          <details><summary>Show source</summary><pre class="mermaid-error-src">${escapeHtmlBasic(source)}</pre></details>
+        </div>`;
+    }
+  }
 }
 
 function renderMarkdown(src, filePath = null) {
   src = src || "";
 
   let fmCard = "";
-  const fmMatch = src.match(/^---\r?\n([\s\S]*?)\n---(?:\r?\n|$)/);
-  if (fmMatch) {
-    src = src.slice(fmMatch[0].length);
-    const fields = new Map();
-    for (const line of fmMatch[1].split("\n")) {
-      if (!line.trim() || line.trim().startsWith("#")) continue;
-      const colon = line.indexOf(":");
-      if (colon < 1) continue;
-      const k = line.slice(0, colon).trim();
-      const v = line.slice(colon + 1).trim();
-      if (k && !fields.has(k)) fields.set(k, v);
-    }
-    if (fields.size) {
-      const title = fields.get("title");
-      const titleHtml = title ? `<div class="fm-title">${escapeHtmlBasic(title)}</div>` : "";
-      const otherEntries = [...fields.entries()].filter(([k]) => k !== "title");
+  const fm = parseFrontmatter(src);
+  if (fm.matched) {
+    src = src.slice(fm.consumed);
+    if (fm.fields.length) {
+      const title = fm.byKey.title;
+      const titleHtml = title != null ? `<div class="fm-title">${escapeHtmlBasic(title)}</div>` : "";
+      const otherEntries = fm.fields.filter(([k]) => k !== "title");
+      const renderVal = (v) => Array.isArray(v)
+        ? v.map(x => `<span class="fm-tag">${escapeHtmlBasic(String(x))}</span>`).join(" ")
+        : escapeHtmlBasic(String(v));
       const dlHtml = otherEntries.length
-        ? `<dl class="fm-fields">${otherEntries.map(([k, v]) => `<dt>${escapeHtmlBasic(k)}</dt><dd>${escapeHtmlBasic(v)}</dd>`).join("")}</dl>`
+        ? `<dl class="fm-fields">${otherEntries.map(([k, v]) => `<dt>${escapeHtmlBasic(k)}</dt><dd>${renderVal(v)}</dd>`).join("")}</dl>`
         : "";
       fmCard = `<div class="frontmatter-card">${titleHtml}${dlHtml}</div>`;
     }
@@ -476,12 +575,278 @@ function renderMarkdown(src, filePath = null) {
     html += `<section class="footnotes" aria-label="Footnotes"><hr class="footnote-sep"><ol>${lis}</ol></section>`;
   }
 
+  html = sanitizePreviewHtml(html);
+
   const headings = extractHeadings(src || "");
   return { html: fmCard + html, headings };
 }
 
+// Block raw <script> tags and clip <style> so a stray `body{display:none}`
+// in user markdown can't blank the editor chrome. We allow the rest of HTML
+// passthrough — this isn't a security boundary (it's the user's own doc),
+// just guardrails against accidental damage.
+function sanitizePreviewHtml(html) {
+  // Drop <script>…</script> wholesale, including malformed unclosed ones.
+  html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "");
+  html = html.replace(/<script\b[^>]*>[\s\S]*$/i, "");
+  // Wrap any <style> blocks in a non-rendering placeholder + visible note.
+  html = html.replace(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi, (_, css) => {
+    return `<details class="md-style-block"><summary>&lt;style&gt; block (scoped out)</summary><pre>${escapeHtmlBasic(css)}</pre></details>`;
+  });
+  return html;
+}
+
 function slug(text) {
   return text.toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-");
+}
+
+// ---------- Frontmatter ----------
+// Hand-rolled tolerant parser. NOT a full YAML spec implementation — covers
+// the keys 95% of markdown documents actually use: scalars, inline lists
+// (`tags: [a, b]`), block lists (subsequent lines prefixed with `- `), and
+// quoted strings. Surfaces structural issues for the linter.
+const FM_KNOWN_KEYS = [
+  "title", "subtitle", "description", "summary", "abstract",
+  "tags", "categories", "keywords",
+  "author", "authors",
+  "date", "created", "updated", "published",
+  "draft", "private", "status",
+  "slug", "permalink", "url", "aliases",
+  "layout", "template", "type",
+  "image", "cover", "thumbnail",
+  "lang", "language", "license",
+  "weight", "order",
+];
+
+function parseFrontmatter(src) {
+  const out = { matched: false, consumed: 0, fields: [], byKey: {}, issues: [], lineOffset: 0 };
+  if (!src.startsWith("---")) return out;
+  // First three chars must end with a newline immediately.
+  const headerEnd = src.indexOf("\n");
+  if (headerEnd === -1 || src.slice(0, headerEnd).trim() !== "---") return out;
+  // Find closing fence at line start.
+  const after = src.slice(headerEnd + 1);
+  const closeMatch = after.match(/(^|\n)---(\r?\n|$)/);
+  if (!closeMatch) {
+    out.matched = true;
+    out.issues.push({ line: 0, severity: "error", msg: "Frontmatter is missing its closing ---" });
+    out.consumed = src.length;
+    return out;
+  }
+  const closeStart = headerEnd + 1 + closeMatch.index + (closeMatch[1] ? 1 : 0);
+  const closeEnd = closeStart + 3 + (closeMatch[2] ? closeMatch[2].length : 0);
+  const body = src.slice(headerEnd + 1, closeStart - (closeMatch[1] ? 1 : 0));
+  out.matched = true;
+  out.consumed = closeEnd;
+
+  const lines = body.split("\n");
+  let i = 0;
+  const seen = new Set();
+  while (i < lines.length) {
+    const raw = lines[i];
+    const line = raw.replace(/\r$/, "");
+    if (!line.trim() || line.trim().startsWith("#")) { i++; continue; }
+    const indent = line.match(/^\s*/)[0].length;
+    if (indent > 0) { i++; continue; }
+    const colon = line.indexOf(":");
+    if (colon < 1) {
+      out.issues.push({ line: i + 1, severity: "warning", msg: `Frontmatter line ${i + 1} has no key: \`${line.trim()}\`` });
+      i++;
+      continue;
+    }
+    const key = line.slice(0, colon).trim();
+    let rest = line.slice(colon + 1).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_\-]*$/.test(key)) {
+      out.issues.push({ line: i + 1, severity: "warning", msg: `Suspicious frontmatter key \`${key}\`` });
+    }
+    if (seen.has(key)) {
+      out.issues.push({ line: i + 1, severity: "warning", msg: `Duplicate frontmatter key \`${key}\`` });
+    }
+    seen.add(key);
+
+    let value;
+    // Inline list: [a, b, c]
+    if (rest.startsWith("[") && rest.endsWith("]")) {
+      const inner = rest.slice(1, -1).trim();
+      value = inner ? inner.split(",").map(s => stripQuotes(s.trim())) : [];
+    } else if (rest === "" && lines[i + 1] && /^\s*-\s+/.test(lines[i + 1])) {
+      // Block list
+      value = [];
+      i++;
+      while (i < lines.length && /^\s*-\s+/.test(lines[i])) {
+        value.push(stripQuotes(lines[i].replace(/^\s*-\s+/, "").trim()));
+        i++;
+      }
+      out.fields.push([key, value]);
+      out.byKey[key] = value;
+      continue;
+    } else {
+      value = stripQuotes(rest);
+    }
+    // Validate well-known keys.
+    if (key === "date" || key === "published" || key === "updated" || key === "created") {
+      const d = String(value);
+      if (d && !/^\d{4}-\d{2}-\d{2}(T.*)?$/.test(d) && !/^\d{4}\/\d{2}\/\d{2}/.test(d) && isNaN(Date.parse(d))) {
+        out.issues.push({ line: i + 1, severity: "warning", msg: `\`${key}\` value \`${d}\` is not an ISO date` });
+      }
+    }
+    if (key === "draft" || key === "private") {
+      const v = String(value).toLowerCase();
+      if (!["true", "false", "yes", "no", "1", "0", ""].includes(v)) {
+        out.issues.push({ line: i + 1, severity: "info", msg: `\`${key}\` should be true / false` });
+      }
+    }
+    out.fields.push([key, value]);
+    out.byKey[key] = value;
+    i++;
+  }
+  return out;
+}
+
+function stripQuotes(s) {
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1);
+  }
+  return s;
+}
+
+// Return the frontmatter context for a caret position, or null if the caret
+// is outside the leading --- block.
+function fmContextAt(value, caret) {
+  if (!value.startsWith("---")) return null;
+  const headerEnd = value.indexOf("\n");
+  if (headerEnd === -1 || caret <= headerEnd) return null;
+  const closeAt = value.indexOf("\n---", headerEnd);
+  if (closeAt === -1 || caret > closeAt) {
+    // Either no closing fence yet OR caret is past it → not in frontmatter.
+    if (closeAt !== -1 && caret > closeAt) return null;
+  }
+  // Inside the block. Identify current line + leading whitespace.
+  const lineStart = value.lastIndexOf("\n", caret - 1) + 1;
+  const line = value.slice(lineStart, caret);
+  return { lineStart, line };
+}
+
+// ---------- Citation autocomplete (@key) ----------
+// Shares the same popover UI as frontmatter autocomplete to keep things simple.
+function citationContextAt(value, caret) {
+  // Look backwards from caret for `@key-fragment`. Bail if separated by space
+  // or if we're inside a fenced code block.
+  let i = caret - 1;
+  while (i >= 0 && /[A-Za-z0-9_:\-]/.test(value[i])) i--;
+  if (i < 0 || value[i] !== "@") return null;
+  // The previous char before `@` should be punctuation / whitespace / open paren
+  // / open bracket; otherwise this is probably an email or git mention.
+  const prev = i > 0 ? value[i - 1] : "";
+  if (prev && /[A-Za-z0-9_]/.test(prev)) return null;
+  // Are we inside a fenced code block?
+  let inFence = false;
+  for (const ln of value.slice(0, i).split("\n")) {
+    if (/^```/.test(ln)) inFence = !inFence;
+  }
+  if (inFence) return null;
+  return { atIndex: i, partial: value.slice(i + 1, caret) };
+}
+
+// ---------- Frontmatter autocomplete ----------
+let __fmAcEl = null;
+let __fmAcItems = [];
+let __fmAcIdx = 0;
+
+function fmAcHide() {
+  if (__fmAcEl) { __fmAcEl.remove(); __fmAcEl = null; }
+  __fmAcItems = [];
+}
+
+function fmAcEnsure() {
+  if (__fmAcEl && document.body.contains(__fmAcEl)) return __fmAcEl;
+  const el = document.createElement("div");
+  el.className = "fm-autocomplete";
+  document.body.append(el);
+  __fmAcEl = el;
+  return el;
+}
+
+// Mode: "fm" for frontmatter keys, "cite" for citation keys. Tracks what the
+// current popover is showing so accept() can route correctly.
+let __acMode = null;
+
+function fmAcRefresh() {
+  const ta = document.getElementById("editor-area");
+  if (!ta) { fmAcHide(); return; }
+  // 1. Frontmatter context wins when applicable.
+  const fmCtx = fmContextAt(ta.value, ta.selectionStart);
+  if (fmCtx && !/[:\-]/.test(fmCtx.line) && !/^\s/.test(fmCtx.line)) {
+    const partial = fmCtx.line.trim();
+    if (partial.length) {
+      const matches = FM_KNOWN_KEYS.filter(k => k.startsWith(partial.toLowerCase()) && k !== partial.toLowerCase()).slice(0, 6);
+      if (matches.length) {
+        __acMode = "fm";
+        showAcPopover(ta, matches.map(m => ({ label: m, value: m })), fmCtx);
+        return;
+      }
+    }
+  }
+  // 2. Citation context (@key) when we have a bib index.
+  if (__bibIndex.length) {
+    const citeCtx = citationContextAt(ta.value, ta.selectionStart);
+    if (citeCtx) {
+      const q = citeCtx.partial.toLowerCase();
+      const matches = __bibIndex
+        .filter(e => e.key.toLowerCase().startsWith(q) || e.label.toLowerCase().includes(q))
+        .slice(0, 8);
+      if (matches.length) {
+        __acMode = "cite";
+        showAcPopover(ta, matches.map(e => ({
+          label: `@${e.key}`, sub: e.label + (e.year ? ` · ${e.year}` : ""), value: e.key, ctx: citeCtx,
+        })), citeCtx);
+        return;
+      }
+    }
+  }
+  fmAcHide();
+}
+
+function showAcPopover(ta, items, ctx) {
+  __fmAcItems = items;
+  __fmAcIdx = Math.min(__fmAcIdx, items.length - 1);
+  const el = fmAcEnsure();
+  el.innerHTML = items.map((m, i) => `
+    <div class="fm-ac-row${i === __fmAcIdx ? " active" : ""}" data-fm-ac="${i}">
+      <span class="fm-ac-label">${escapeHtml(m.label)}</span>
+      ${m.sub ? `<span class="fm-ac-sub">${escapeHtml(m.sub)}</span>` : ""}
+      <span class="fm-ac-hint">${i === __fmAcIdx ? "⏎" : ""}</span>
+    </div>`).join("");
+  // Position near the caret line.
+  const rect = ta.getBoundingClientRect();
+  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+  const lineIdx = ta.value.slice(0, ta.selectionStart).split("\n").length - 1;
+  const top = rect.top + (lineIdx + 1) * lh - ta.scrollTop + 2;
+  const partialLen = ctx.line ? ctx.line.length : (ctx.partial ? ctx.partial.length + 1 : 0);
+  const left = rect.left + 24 + (partialLen * 7.5);
+  el.style.top = Math.min(window.innerHeight - 200, Math.max(40, top)) + "px";
+  el.style.left = Math.min(window.innerWidth - 320, Math.max(8, left)) + "px";
+}
+
+function fmAcAccept() {
+  const ta = document.getElementById("editor-area");
+  if (!ta || !__fmAcItems.length) return false;
+  const item = __fmAcItems[__fmAcIdx];
+  if (__acMode === "fm") {
+    const ctx = fmContextAt(ta.value, ta.selectionStart);
+    if (!ctx) { fmAcHide(); return false; }
+    const lineEnd = ctx.lineStart + ctx.line.length;
+    ta.setSelectionRange(ctx.lineStart, lineEnd);
+    document.execCommand("insertText", false, item.value + ": ");
+  } else if (__acMode === "cite") {
+    const ctx = citationContextAt(ta.value, ta.selectionStart);
+    if (!ctx) { fmAcHide(); return false; }
+    ta.setSelectionRange(ctx.atIndex, ta.selectionStart);
+    document.execCommand("insertText", false, "@" + item.value);
+  }
+  flushEdit(ta);
+  fmAcHide();
+  return true;
 }
 
 function extractHeadings(src) {
@@ -569,6 +934,8 @@ root.innerHTML = `
           ${icon("search", 13)}
           <input id="find-input" placeholder="Find in document…"/>
           <span class="count" id="find-count">—</span>
+          <button class="icon-btn" id="btn-find-case" title="Match case">Aa</button>
+          <button class="icon-btn" id="btn-find-whole" title="Whole word">ab|</button>
           <button class="icon-btn" id="btn-find-regex" title="Use regular expression (Alt+R)">${icon("regex", 13)}</button>
           <button class="icon-btn" id="btn-find-prev" title="Previous match (Shift+Enter)">${icon("chevron-up", 13)}</button>
           <button class="icon-btn" id="btn-find-next" title="Next match (Enter)">${icon("chevron-down", 13)}</button>
@@ -671,9 +1038,11 @@ const els = {
   gsearch:          $("gsearch-overlay"),
   gsearchInput:     $("gsearch-input"),
   gsearchResults:   $("gsearch-results"),
+  paletteInput:     $("palette-input"),
+  paletteList:      $("palette-list"),
 };
 
-// ---------- Window controls ----------
+// ---------- Window controls + geometry persistence ----------
 (function setupWindowControls() {
   const winApi = window.__TAURI__ && window.__TAURI__.window;
   if (!winApi) return;
@@ -689,6 +1058,64 @@ const els = {
     if (e.target.closest(".tb-wincontrols")) return;
     win.startDragging();
   });
+  // Double-click on the titlebar background toggles maximise (mirrors the
+  // native chrome behavior the decoration-less window otherwise lacks).
+  $("titlebar").addEventListener("dblclick", (e) => {
+    if (e.target.closest(".tb-wincontrols")) return;
+    try { win.toggleMaximize(); } catch (_) {}
+  });
+  // Right-click anywhere on the titlebar opens a small chrome menu so users
+  // can reach minimise/maximise/close without aiming at the tiny corner
+  // buttons (and so /move/snap-like actions are discoverable).
+  $("titlebar").addEventListener("contextmenu", (e) => {
+    if (e.target.closest(".tb-wincontrols")) return;
+    e.preventDefault();
+    buildCtxMenu(e.clientX, e.clientY, [
+      { label: "Minimize",         run: () => { try { win.minimize(); } catch (_) {} } },
+      { label: "Maximize / Restore", run: () => { try { win.toggleMaximize(); } catch (_) {} } },
+      { separator: true },
+      { label: "Close window",     run: () => { try { win.close(); } catch (_) {} } },
+    ]);
+  });
+
+  // Restore last-known size/position; LogicalSize/LogicalPosition come from the
+  // same window namespace under tauri 2 with `withGlobalTauri: true`.
+  (async () => {
+    const g = state.settings.windowGeometry;
+    if (!g) return;
+    try {
+      if (winApi.LogicalSize && g.w > 200 && g.h > 200) {
+        await win.setSize(new winApi.LogicalSize(g.w, g.h));
+      }
+      if (winApi.LogicalPosition && g.x != null && g.y != null) {
+        await win.setPosition(new winApi.LogicalPosition(g.x, g.y));
+      }
+    } catch (_) { /* webview without these primitives — skip silently */ }
+  })();
+
+  // Persist size+position (debounced) so the window opens where it was.
+  let geomTimer = null;
+  const sampleGeometry = async () => {
+    try {
+      const sz = await win.outerSize();
+      const ps = await win.outerPosition();
+      const sf = (await win.scaleFactor && win.scaleFactor()) || 1;
+      const factor = typeof sf === "number" ? sf : 1;
+      state.settings.windowGeometry = {
+        w: Math.round((sz.width  || 0) / factor),
+        h: Math.round((sz.height || 0) / factor),
+        x: Math.round((ps.x      || 0) / factor),
+        y: Math.round((ps.y      || 0) / factor),
+      };
+      saveSettings();
+    } catch (_) {}
+  };
+  const queueSample = () => {
+    clearTimeout(geomTimer);
+    geomTimer = setTimeout(sampleGeometry, 400);
+  };
+  if (typeof win.onResized === "function") win.onResized(queueSample);
+  if (typeof win.onMoved   === "function") win.onMoved(queueSample);
 })();
 
 // ---------- Apply settings (CSS custom props + data-attrs) ----------
@@ -708,6 +1135,27 @@ function applySettings() {
   r.style.setProperty("--md-max-width", t.contentWidth + "px");
   r.style.setProperty("--md-line-height", String(t.lineHeight));
   r.style.setProperty("--md-body-size", t.bodySize + "px");
+
+  // Persisted pane widths: sidebar / outline / split ratio.
+  const sw = Math.max(180, Math.min(560, t.sidebarWidth | 0 || 260));
+  const ow = Math.max(160, Math.min(560, t.outlineWidth | 0 || 240));
+  r.style.setProperty("--sidebar-width", sw + "px");
+  r.style.setProperty("--outline-width", ow + "px");
+  const sr = Math.max(0.15, Math.min(0.85, +t.splitRatio || 0.5));
+  r.style.setProperty("--split-left",  sr.toFixed(4));
+  r.style.setProperty("--split-right", (1 - sr).toFixed(4));
+
+  // Per-context typography overrides. Zero / blank values inherit from the
+  // global body size + line height (the existing knobs).
+  if (t.editorSize > 0)    r.style.setProperty("--editor-size",   t.editorSize + "px");
+  else                      r.style.removeProperty("--editor-size");
+  if (t.previewSize > 0)   r.style.setProperty("--preview-size",  t.previewSize + "px");
+  else                      r.style.removeProperty("--preview-size");
+  if (t.codeSize > 0)      r.style.setProperty("--code-size",     t.codeSize + "px");
+  else                      r.style.removeProperty("--code-size");
+  if (+t.editorLineHeight > 0) r.style.setProperty("--editor-line-height", String(+t.editorLineHeight));
+  else                          r.style.removeProperty("--editor-line-height");
+  r.style.setProperty("--code-ligatures", t.codeLigatures ? "contextual" : "normal");
   els.app.dataset.theme = t.theme;
   els.app.dataset.accent = t.accent;
   r.dataset.theme = t.theme;
@@ -896,12 +1344,67 @@ function rerunMermaidOnExisting() {
 }
 
 // ---------- Recent files ----------
+// ---------- Citation index (collected from .bib files in the open folder) ----------
+let __bibIndex = [];            // [{ key, type, file, label, year }]
+let __bibByKey = new Map();      // key → entry
+async function refreshBibIndex() {
+  if (!invoke || !state.folder) {
+    __bibIndex = []; __bibByKey = new Map();
+    return;
+  }
+  try {
+    const entries = await invoke("collect_bib_keys", { root: state.folder.path });
+    __bibIndex = entries || [];
+    __bibByKey = new Map(__bibIndex.map(e => [e.key, e]));
+    renderStatus();
+  } catch (err) { console.warn("bib index failed", err); }
+}
+
+// Paths known to no longer exist on disk; populated once on boot.
+const __missingRecents = new Set();
+
+async function probeRecents() {
+  if (!invoke) return;
+  const paths = (state.settings.recents || []).map(r => r.path);
+  if (!paths.length) return;
+  try {
+    const flags = await invoke("paths_exist", { paths });
+    __missingRecents.clear();
+    for (let i = 0; i < paths.length; i++) {
+      if (flags[i] === false) __missingRecents.add(paths[i]);
+    }
+    renderSidebar();
+    // If the empty state is currently showing recents, refresh that too.
+    if (!activeFile()) renderContent();
+  } catch (_) {}
+}
+
 function pushRecent(path, name) {
   if (!path) return;
   const list = state.settings.recents.filter(r => r.path !== path);
   list.unshift({ path, name, lastOpened: Date.now() });
   state.settings.recents = list.slice(0, 12);
   saveSettings();
+  __missingRecents.delete(path);
+}
+
+function clearRecents() {
+  state.settings.recents = [];
+  saveSettings();
+  __missingRecents.clear();
+  renderSidebar();
+  if (!activeFile()) renderContent();
+}
+
+function pruneMissingRecents() {
+  if (!__missingRecents.size) return 0;
+  const before = state.settings.recents.length;
+  state.settings.recents = state.settings.recents.filter(r => !__missingRecents.has(r.path));
+  __missingRecents.clear();
+  saveSettings();
+  renderSidebar();
+  if (!activeFile()) renderContent();
+  return before - state.settings.recents.length;
 }
 
 async function openRecent(path) {
@@ -910,6 +1413,20 @@ async function openRecent(path) {
     const file = await invoke("open_file_at", { path });
     adoptOpenedFile(file);
   } catch (err) {
+    const msg = String(err);
+    if (msg.startsWith("LARGE_FILE:")) {
+      const size = Number(msg.split(":")[1] || 0);
+      const mb = (size / (1024 * 1024)).toFixed(1);
+      if (!confirm(`"${path}" is ${mb} MB.\n\nOpening files this large may be slow. Open anyway?`)) return;
+      try {
+        const file = await invoke("open_file_at", { path, allowLarge: true });
+        adoptOpenedFile(file);
+        return;
+      } catch (err2) {
+        alert(`Could not open ${path}: ${err2}`);
+        return;
+      }
+    }
     // File was moved/deleted — prune it.
     state.settings.recents = state.settings.recents.filter(r => r.path !== path);
     saveSettings();
@@ -923,11 +1440,17 @@ function adoptOpenedFile(file) {
   if (existing) {
     existing.content = file.content;
     existing.dirty = false;
+    existing.eol = file.eol || existing.eol || "lf";
+    existing.bom = !!file.bom;
+    existing.size = file.size;
     if (file.path && (state.settings.pinnedPaths || []).includes(file.path)) existing.pinned = true;
     if (!state.openTabs.includes(existing.id)) state.openTabs.push(existing.id);
     state.activeId = existing.id;
   } else {
     const f = newFile({ name: file.name, path: file.path, content: file.content });
+    f.eol = file.eol || "lf";
+    f.bom = !!file.bom;
+    f.size = file.size;
     if (file.path && (state.settings.pinnedPaths || []).includes(file.path)) f.pinned = true;
     state.files.push(f);
     state.openTabs.push(f.id);
@@ -936,7 +1459,7 @@ function adoptOpenedFile(file) {
   pushRecent(file.path, file.name);
   watchActive();
   renderAll();
-  saveSession();
+  saveSessionThrottled();
 }
 
 // ---------- Folder mode ----------
@@ -966,6 +1489,7 @@ async function loadFolder(path) {
     saveSettings();
     if (!state.settings.showSidebar) setTweak("showSidebar", true);
     renderSidebar();
+    refreshBibIndex();
   } catch (err) {
     state.settings.folderRoot = "";
     saveSettings();
@@ -986,6 +1510,7 @@ async function refreshFolder() {
     const tree = await invoke("list_dir", { path: state.folder.path });
     state.folder.tree = tree;
     renderSidebar();
+    refreshBibIndex();
   } catch (err) { console.warn("folder refresh failed", err); }
 }
 
@@ -1008,7 +1533,9 @@ function renderFolderTree(node, depth) {
       ${open ? node.children.map(c => renderFolderTree(c, depth + 1)).join("") : ""}
     `;
   }
-  const active = state.files.find(f => f.path === node.path && f.id === state.activeId);
+  const opened = state.files.find(f => f.path === node.path);
+  const active = opened && opened.id === state.activeId;
+  const dirty = opened && opened.dirty;
   const isImg = /\.(png|jpe?g|gif|svg|webp|avif|bmp)$/i.test(node.name);
   const dragAttrs = isImg
     ? ` draggable="true" data-drag-path="${escapeHtml(node.path)}" data-drag-name="${escapeHtml(node.name)}"`
@@ -1017,6 +1544,7 @@ function renderFolderTree(node, depth) {
     <div class="sb-row file${active ? " active" : ""}" data-open-path="${escapeHtml(node.path)}" title="${escapeHtml(node.path)}" style="padding-left:${8 + depth * 14 + 18}px"${dragAttrs}>
       <span class="sb-icon">${icon(isImg ? "image" : "file-text", 13)}</span>
       <span class="sb-name">${escapeHtml(node.name)}</span>
+      ${dirty ? `<span class="sb-meta sb-dirty" title="Unsaved">•</span>` : ""}
     </div>
   `;
 }
@@ -1041,18 +1569,16 @@ async function watchActive() {
   }
 }
 
-async function onExternalChange(path) {
-  const f = state.files.find(x => x.path === path);
-  if (!f) return;
-  let reload = true;
-  if (f.dirty) {
-    reload = confirm(
-      `"${f.name}" was changed outside the editor, but you have unsaved changes here.\n\nDiscard your changes and reload from disk?`
-    );
-  }
-  if (!reload) return;
+// Suppress the external-change handler for one tick when we're the ones
+// who just wrote the file (watcher fires for our own writes too).
+let __externalChangeMuteUntil = 0;
+function muteExternalChange(ms = 600) {
+  __externalChangeMuteUntil = Date.now() + ms;
+}
+
+async function reloadFromDisk(f) {
   try {
-    const fresh = await invoke("open_file_at", { path });
+    const fresh = await invoke("open_file_at", { path: f.path });
     f.content = fresh.content;
     f.dirty = false;
     saveDraftsThrottled();
@@ -1066,6 +1592,141 @@ async function onExternalChange(path) {
   } catch (err) {
     console.warn("reload failed", err);
   }
+}
+
+async function onExternalChange(path) {
+  if (Date.now() < __externalChangeMuteUntil) return;
+  const f = state.files.find(x => x.path === path);
+  if (!f) return;
+
+  // No local changes — reload silently (no dialog spam during external edits).
+  if (!f.dirty) { await reloadFromDisk(f); return; }
+
+  // Avoid stacking dialogs: if one is already up for this path, do nothing.
+  if (document.querySelector(`.ext-change-overlay[data-path="${cssEscape(f.path)}"]`)) return;
+
+  showExternalChangeDialog(f);
+}
+
+async function showExternalChangeDialog(f) {
+  // Read the on-disk version up-front so the diff view doesn't lag the click.
+  let diskContent = "";
+  try {
+    const fresh = await invoke("open_file_at", { path: f.path });
+    diskContent = fresh.content;
+  } catch (err) {
+    console.warn("could not read external version", err);
+    return;
+  }
+
+  // If the disk content is identical to the buffer (e.g. an external tool
+  // touched the mtime without changing bytes), do nothing.
+  if (diskContent === f.content) return;
+
+  document.querySelector(".ext-change-overlay")?.remove();
+  const overlay = document.createElement("div");
+  overlay.className = "ext-change-overlay";
+  overlay.dataset.path = f.path;
+  const diff = summariseDiff(f.content, diskContent);
+
+  overlay.innerHTML = `
+    <div class="ext-change-box" role="alertdialog" aria-label="File changed on disk">
+      <div class="ext-change-head">
+        <h3>${escapeHtml(f.name)} changed on disk</h3>
+        <div class="ext-change-sub">You also have unsaved changes here — pick which version to keep.</div>
+      </div>
+      <div class="ext-change-stats">
+        <span class="ec-stat ec-add">+${diff.added}</span>
+        <span class="ec-stat ec-del">−${diff.removed}</span>
+        <span class="ec-stat ec-meta">Editor: ${f.content.length.toLocaleString()} chars · Disk: ${diskContent.length.toLocaleString()} chars</span>
+      </div>
+      <div class="ext-change-actions">
+        <button class="btn" data-act="reload">Reload from disk</button>
+        <button class="btn" data-act="keep">Keep editor version</button>
+        <button class="btn ghost" data-act="diff">Compare changes</button>
+        <button class="btn ghost" data-act="save-copy">Save editor version as copy…</button>
+      </div>
+      <div class="ext-change-diff" data-role="diff" hidden></div>
+    </div>`;
+  document.body.append(overlay);
+
+  const close = () => overlay.remove();
+  overlay.addEventListener("click", async (e) => {
+    const a = e.target.closest("[data-act]");
+    if (!a) return;
+    switch (a.dataset.act) {
+      case "reload":   close(); await reloadFromDisk(f); break;
+      case "keep":     close(); f.dirty = true; saveActive(); break;
+      case "diff":     toggleInlineDiff(overlay, f.content, diskContent); break;
+      case "save-copy":
+        close();
+        if (!invoke) break;
+        try {
+          const newPath = await invoke("pick_save_path", { defaultName: f.name.replace(/(\.\w+)?$/, "-copy$1") });
+          if (newPath) {
+            muteExternalChange();
+            await invoke("save_file", { path: newPath, content: f.content });
+            // Switch this tab over to the new path and reload original from disk.
+            const newName = newPath.split(/[\\/]/).pop();
+            f.path = newPath; f.name = newName; f.dirty = false;
+            pushRecent(newPath, newName);
+            renderTabs(); renderStatus(); renderTitle(); renderSidebar();
+          }
+        } catch (err) { alert("Save As copy failed: " + err); }
+        break;
+    }
+  });
+  // Esc keeps editor version (the safer default — never throws away work).
+  const onKey = (ev) => { if (ev.key === "Escape") { close(); f.dirty = true; document.removeEventListener("keydown", onKey); } };
+  document.addEventListener("keydown", onKey);
+}
+
+function toggleInlineDiff(overlay, mine, theirs) {
+  const slot = overlay.querySelector('[data-role="diff"]');
+  if (!slot) return;
+  if (!slot.hidden) { slot.hidden = true; slot.innerHTML = ""; return; }
+  slot.innerHTML = renderInlineDiff(mine, theirs);
+  slot.hidden = false;
+}
+
+// Cheap line-by-line diff via longest common subsequence. Good enough for
+// flagging which lines changed — not Myers-grade, but the doc is tiny.
+function diffLines(a, b) {
+  const A = a.split("\n");
+  const B = b.split("\n");
+  const m = A.length, n = B.length;
+  const dp = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1
+        : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const out = [];
+  let i = 0, j = 0;
+  while (i < m && j < n) {
+    if (A[i] === B[j]) { out.push({ op: " ", line: A[i] }); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { out.push({ op: "-", line: A[i] }); i++; }
+    else { out.push({ op: "+", line: B[j] }); j++; }
+  }
+  while (i < m) { out.push({ op: "-", line: A[i++] }); }
+  while (j < n) { out.push({ op: "+", line: B[j++] }); }
+  return out;
+}
+
+function summariseDiff(a, b) {
+  const ops = diffLines(a, b);
+  let added = 0, removed = 0;
+  for (const o of ops) { if (o.op === "+") added++; else if (o.op === "-") removed++; }
+  return { added, removed };
+}
+
+function renderInlineDiff(mine, theirs) {
+  const ops = diffLines(mine, theirs);
+  return ops.map(o => {
+    const cls = o.op === "+" ? "diff-add" : o.op === "-" ? "diff-del" : "diff-ctx";
+    return `<div class="${cls}"><span class="diff-op">${o.op}</span>${escapeHtml(o.line) || "&nbsp;"}</div>`;
+  }).join("");
 }
 
 // ---------- Auto-save + drafts ----------
@@ -1108,78 +1769,99 @@ function restoreDrafts() {
   } catch (_) {}
 }
 
-function saveSession() {
-  try {
-    const paths = state.openTabs
-      .map(id => state.files.find(f => f.id === id))
-      .filter(f => f && f.path)
-      .map(f => f.path);
-    const active = state.files.find(f => f.id === state.activeId);
-    const activePath = (active && active.path) || null;
-    localStorage.setItem("jmg.session", JSON.stringify({ paths, activePath }));
-  } catch (err) { console.warn("session save failed", err); }
-}
-
-async function restoreSession() {
-  if (!invoke) return;
-  try {
-    const raw = localStorage.getItem("jmg.session");
-    if (!raw) return;
-    const { paths, activePath } = JSON.parse(raw);
-    if (!paths || !paths.length) return;
-    for (const path of paths) {
-      try {
-        const file = await invoke("open_file_at", { path });
-        const existing = state.files.find(f => f.path === file.path);
-        if (existing) {
-          if (!state.openTabs.includes(existing.id)) state.openTabs.push(existing.id);
-        } else {
-          const f = newFile({ name: file.name, path: file.path, content: file.content });
-          if ((state.settings.pinnedPaths || []).includes(file.path)) f.pinned = true;
-          state.files.push(f);
-          state.openTabs.push(f.id);
-        }
-      } catch (err) {
-        console.warn("session restore: could not open", path, err);
-      }
-    }
-    if (activePath) {
-      const af = state.files.find(f => f.path === activePath);
-      if (af) state.activeId = af.id;
-    }
-  } catch (_) {}
-}
-
-// ---------- Scroll sync (split mode) ----------
+// ---------- Scroll sync (split mode, anchor-based) ----------
+// Proportional sync is jarring for markdown because preview blocks have very
+// different heights than their source. Instead, find the nearest heading or
+// block above the leader's viewport and align the corresponding element on
+// the other side.
 let __scrollSyncCleanup = null;
 function attachScrollSync() {
-  // Remove any previous listeners first.
   if (__scrollSyncCleanup) { __scrollSyncCleanup(); __scrollSyncCleanup = null; }
   if (!state.settings.scrollSync || state.mode !== "split") return;
   const editorPane = document.querySelector(".split .pane:first-child .editor");
   const readerPane = document.querySelector(".split .pane:last-child .reader");
-  if (!editorPane || !readerPane) return;
+  const ta = document.getElementById("editor-area");
+  if (!editorPane || !readerPane || !ta) return;
 
-  // Track which pane last initiated a scroll so we don't create ping-pong.
   let leader = null;
   let leaderTimer = null;
-  const setLeader = (side) => {
+  const setLeader = (side, hold = 220) => {
     leader = side;
     clearTimeout(leaderTimer);
-    leaderTimer = setTimeout(() => { leader = null; }, 150);
+    leaderTimer = setTimeout(() => { leader = null; }, hold);
+  };
+  // Wheel + touch events explicitly extend the pause window — covers
+  // momentum scrolling on trackpads that fires scroll events long after the
+  // user has lifted their fingers.
+  const onWheelE = () => setLeader("editor", 700);
+  const onWheelR = () => setLeader("reader", 700);
+  editorPane.addEventListener("wheel", onWheelE, { passive: true });
+  readerPane.addEventListener("wheel", onWheelR, { passive: true });
+  editorPane.addEventListener("touchstart", onWheelE, { passive: true });
+  readerPane.addEventListener("touchstart", onWheelR, { passive: true });
+
+  const headingsInSource = () => {
+    const lines = ta.value.split("\n");
+    const out = [];
+    let inFence = false;
+    for (let i = 0; i < lines.length; i++) {
+      if (/^```/.test(lines[i])) { inFence = !inFence; continue; }
+      if (inFence) continue;
+      const m = lines[i].match(/^(#{1,6})\s+(.*)$/);
+      if (m) out.push({ line: i, id: slug(m[2]) });
+    }
+    return out;
   };
 
+  // Map editor's top viewport line → heading id, then scroll preview to it.
   const syncEditorToReader = () => {
     if (leader === "reader") return;
     setLeader("editor");
-    const ratio = editorPane.scrollTop / Math.max(1, editorPane.scrollHeight - editorPane.clientHeight);
-    readerPane.scrollTop = ratio * Math.max(0, readerPane.scrollHeight - readerPane.clientHeight);
+    const heads = headingsInSource();
+    if (!heads.length) {
+      // Fall back to proportional when there are no headings.
+      const r = editorPane.scrollTop / Math.max(1, editorPane.scrollHeight - editorPane.clientHeight);
+      readerPane.scrollTop = r * Math.max(0, readerPane.scrollHeight - readerPane.clientHeight);
+      return;
+    }
+    // Estimate the source-line at the top of the editor viewport.
+    const lineHeight = ta.scrollHeight / Math.max(1, ta.value.split("\n").length);
+    const topLine = Math.floor(ta.scrollTop / Math.max(1, lineHeight));
+    // Nearest heading at or above topLine.
+    let target = heads[0];
+    for (const h of heads) {
+      if (h.line <= topLine) target = h;
+      else break;
+    }
+    const el = readerPane.querySelector(`#${cssEscape(target.id)}`);
+    if (el) {
+      const targetTop = el.offsetTop - readerPane.offsetTop - 8;
+      readerPane.scrollTop = Math.max(0, targetTop);
+    }
   };
+
+  // Inverse: find the heading nearest the top of the preview, then scroll the
+  // editor to that heading's line.
   const syncReaderToEditor = () => {
     if (leader === "editor") return;
     setLeader("reader");
-    const ratio = readerPane.scrollTop / Math.max(1, readerPane.scrollHeight - readerPane.clientHeight);
-    editorPane.scrollTop = ratio * Math.max(0, editorPane.scrollHeight - editorPane.clientHeight);
+    const heads = headingsInSource();
+    if (!heads.length) {
+      const r = readerPane.scrollTop / Math.max(1, readerPane.scrollHeight - readerPane.clientHeight);
+      editorPane.scrollTop = r * Math.max(0, editorPane.scrollHeight - editorPane.clientHeight);
+      return;
+    }
+    // Each heading element's offsetTop; pick the highest one still above viewport.
+    let best = heads[0];
+    let bestTop = -Infinity;
+    for (const h of heads) {
+      const el = readerPane.querySelector(`#${cssEscape(h.id)}`);
+      if (!el) continue;
+      const top = el.offsetTop - readerPane.offsetTop;
+      if (top <= readerPane.scrollTop + 20 && top > bestTop) { best = h; bestTop = top; }
+    }
+    const lineHeight = ta.scrollHeight / Math.max(1, ta.value.split("\n").length);
+    ta.scrollTop = Math.max(0, best.line * lineHeight - 8);
   };
 
   editorPane.addEventListener("scroll", syncEditorToReader, { passive: true });
@@ -1187,6 +1869,10 @@ function attachScrollSync() {
   __scrollSyncCleanup = () => {
     editorPane.removeEventListener("scroll", syncEditorToReader);
     readerPane.removeEventListener("scroll", syncReaderToEditor);
+    editorPane.removeEventListener("wheel", onWheelE);
+    readerPane.removeEventListener("wheel", onWheelR);
+    editorPane.removeEventListener("touchstart", onWheelE);
+    readerPane.removeEventListener("touchstart", onWheelR);
     clearTimeout(leaderTimer);
   };
 }
@@ -1197,18 +1883,49 @@ function saveScrollPos() {
   if (!a) return;
   const reader = document.querySelector(".reader");
   const editor = document.querySelector(".editor");
+  const ta = document.getElementById("editor-area");
   if (reader) a._readerScroll = reader.scrollTop;
   if (editor) a._editorScroll = editor.scrollTop;
+  if (ta) {
+    a._caret = ta.selectionStart;
+    a._selEnd = ta.selectionEnd;
+  }
+  if (a.path) {
+    writeTabState(a, {
+      readerScroll: a._readerScroll || 0,
+      editorScroll: a._editorScroll || 0,
+      caret: a._caret != null ? a._caret : null,
+      selEnd: a._selEnd != null ? a._selEnd : null,
+      mode: state.mode,
+    });
+  }
+  saveSessionThrottled();
 }
 
 function restoreScrollPos() {
   const a = activeFile();
   if (!a) return;
+  // Pull persisted values back into in-memory cache on first activation.
+  if (a.path && a._readerScroll == null && a._editorScroll == null) {
+    const st = readTabState(a);
+    if (st) {
+      a._readerScroll = st.readerScroll;
+      a._editorScroll = st.editorScroll;
+      if (a._caret == null && st.caret != null) a._caret = st.caret;
+      if (a._selEnd == null && st.selEnd != null) a._selEnd = st.selEnd;
+    }
+  }
   requestAnimationFrame(() => {
     const reader = document.querySelector(".reader");
     const editor = document.querySelector(".editor");
+    const ta = document.getElementById("editor-area");
     if (reader && a._readerScroll != null) reader.scrollTop = a._readerScroll;
     if (editor && a._editorScroll != null) editor.scrollTop = a._editorScroll;
+    if (ta && a._caret != null) {
+      try {
+        ta.setSelectionRange(a._caret, a._selEnd != null ? a._selEnd : a._caret);
+      } catch (_) {}
+    }
   });
 }
 
@@ -1595,49 +2312,245 @@ function unpinTab(id) {
   renderTabs();
 }
 
-function showTabMenu(id, pinned, x, y) {
+function buildCtxMenu(x, y, items) {
   document.querySelector(".tab-ctx-menu")?.remove();
   const menu = document.createElement("div");
   menu.className = "tab-ctx-menu";
   menu.style.left = x + "px";
   menu.style.top = y + "px";
 
-  const f = state.files.find(x => x.id === id);
-
-  const renameItem = document.createElement("div");
-  renameItem.className = "tab-ctx-item" + (f && f.path ? "" : " disabled");
-  renameItem.textContent = "Rename file…";
-  if (f && f.path) renameItem.onclick = () => { renameFile(id); menu.remove(); };
-
-  const pinItem = document.createElement("div");
-  pinItem.className = "tab-ctx-item";
-  pinItem.textContent = pinned ? "Unpin tab" : "Pin tab";
-  pinItem.onclick = () => { pinned ? unpinTab(id) : pinTab(id); menu.remove(); };
-
-  const closeItem = document.createElement("div");
-  closeItem.className = "tab-ctx-item" + (pinned ? " disabled" : "");
-  closeItem.textContent = "Close tab";
-  if (!pinned) closeItem.onclick = () => { closeTab(id); menu.remove(); };
-
-  const closeOthers = document.createElement("div");
-  closeOthers.className = "tab-ctx-item";
-  closeOthers.textContent = "Close other tabs";
-  closeOthers.onclick = () => {
-    const others = state.openTabs.filter(t => t !== id);
-    for (const t of others) {
-      const tf = state.files.find(x => x.id === t);
-      if (!tf || !tf.pinned) closeTab(t);
+  for (const it of items) {
+    if (it.separator) {
+      const sep = document.createElement("div");
+      sep.className = "tab-ctx-sep";
+      menu.append(sep);
+      continue;
     }
-    menu.remove();
-  };
-
-  menu.append(renameItem, pinItem, closeItem, closeOthers);
+    const el = document.createElement("div");
+    el.className = "tab-ctx-item" + (it.disabled ? " disabled" : "");
+    el.textContent = it.label;
+    if (!it.disabled) {
+      el.onclick = () => { menu.remove(); it.run(); };
+    }
+    menu.append(el);
+  }
   document.body.append(menu);
+
+  // Position adjust if it would overflow the viewport.
+  const rect = menu.getBoundingClientRect();
+  if (rect.right > window.innerWidth) menu.style.left = (window.innerWidth - rect.width - 8) + "px";
+  if (rect.bottom > window.innerHeight) menu.style.top = (window.innerHeight - rect.height - 8) + "px";
 
   const onDocClick = () => { menu.remove(); document.removeEventListener("click", onDocClick); document.removeEventListener("keydown", onDocKey); };
   const onDocKey = (e) => { if (e.key === "Escape") { menu.remove(); document.removeEventListener("click", onDocClick); document.removeEventListener("keydown", onDocKey); } };
-  document.addEventListener("click", onDocClick, { once: true });
+  setTimeout(() => document.addEventListener("click", onDocClick, { once: true }), 0);
   document.addEventListener("keydown", onDocKey, { once: true });
+  return menu;
+}
+
+function showTabMenu(id, pinned, x, y) {
+  const idx = state.openTabs.indexOf(id);
+  const rightCount = idx === -1 ? 0 : state.openTabs.slice(idx + 1).filter(t => {
+    const f = state.files.find(x => x.id === t); return f && !f.pinned;
+  }).length;
+  const otherCount = state.openTabs.filter(t => {
+    const f = state.files.find(x => x.id === t); return t !== id && f && !f.pinned;
+  }).length;
+
+  buildCtxMenu(x, y, [
+    { label: pinned ? "Unpin tab" : "Pin tab", run: () => pinned ? unpinTab(id) : pinTab(id) },
+    { separator: true },
+    { label: "Close tab", disabled: pinned, run: () => closeTab(id) },
+    { label: `Close other tabs (${otherCount})`, disabled: otherCount === 0, run: () => closeOtherTabs(id) },
+    { label: `Close tabs to the right (${rightCount})`, disabled: rightCount === 0, run: () => closeTabsToRight(id) },
+    { separator: true },
+    { label: "Reopen closed tab", disabled: state.closedTabStack.length === 0, run: () => reopenClosedTab() },
+  ]);
+}
+
+function closeOtherTabs(id) {
+  const others = state.openTabs.filter(t => t !== id);
+  for (const t of others) {
+    const tf = state.files.find(x => x.id === t);
+    if (!tf || !tf.pinned) closeTab(t);
+  }
+}
+function closeTabsToRight(id) {
+  const idx = state.openTabs.indexOf(id);
+  if (idx === -1) return;
+  for (const t of state.openTabs.slice(idx + 1)) {
+    const tf = state.files.find(x => x.id === t);
+    if (!tf || !tf.pinned) closeTab(t);
+  }
+}
+function reopenClosedTab() {
+  while (state.closedTabStack.length) {
+    const entry = state.closedTabStack.pop();
+    if (!entry || !entry.path) continue;
+    // If already open, just switch.
+    const existing = state.files.find(f => f.path === entry.path);
+    if (existing) { setActive(existing.id); return; }
+    openRecent(entry.path);
+    return;
+  }
+}
+
+// After a rename, look for links pointing at the old name/path in every open
+// buffer plus every file in the open folder (read from disk for those we
+// haven't loaded). If any are found, prompt once and apply the replacements.
+async function maybeUpdateLinksOnRename(oldPath, newPath, oldName, newName) {
+  const oldStem = oldName.replace(/\.[^.\\/]+$/, "");
+  const newStem = newName.replace(/\.[^.\\/]+$/, "");
+  // Patterns to look for in markdown link / wikilink targets.
+  const literalPath = oldPath;
+  const wikilinkRe = new RegExp(`\\[\\[${escapeRegex(oldStem)}(?=[\\]|])`, "g");
+  const mdLinkRe = new RegExp(`\\]\\((${escapeRegex(literalPath)})\\)`, "g");
+  const mdLinkNameRe = new RegExp(`\\]\\(([^)\\s]*${escapeRegex(oldName)})\\)`, "g");
+
+  const hits = []; // [{ source: "buffer"|"disk", file, replaceFn }]
+  for (const f of state.files) {
+    if (!f.content) continue;
+    let count = 0;
+    const next = f.content
+      .replace(wikilinkRe, () => { count++; return `[[${newStem}`; })
+      .replace(mdLinkRe, () => { count++; return `](${newPath})`; })
+      .replace(mdLinkNameRe, (m, p1) => {
+        // Only rewrite the file-name portion, leaving any preceding path
+        // intact. Avoids clobbering same-named files in other folders.
+        if (!p1.endsWith(oldName)) return m;
+        count++;
+        return `](${p1.slice(0, -oldName.length)}${newName})`;
+      });
+    if (count > 0) hits.push({ file: f, next, count });
+  }
+
+  if (!hits.length) return;
+  const totalRefs = hits.reduce((acc, h) => acc + h.count, 0);
+  const ok = window.confirm(
+    `Update ${totalRefs} link${totalRefs === 1 ? "" : "s"} in ${hits.length} open file${hits.length === 1 ? "" : "s"} that point at "${oldName}"?`
+  );
+  if (!ok) return;
+  for (const h of hits) {
+    h.file.content = h.next;
+    h.file.dirty = true;
+  }
+  // If the active file was edited, refresh the editor area.
+  const a = activeFile();
+  if (a && hits.some(h => h.file.id === a.id)) {
+    const ta = document.getElementById("editor-area");
+    if (ta) ta.value = a.content;
+    scheduleHighlight();
+    schedulePreviewRender();
+  }
+}
+
+function showFileTreeMenu(path, isFolder, x, y) {
+  if (!invoke) return;
+  const folder = state.folder;
+  const parentDir = isFolder ? path : path.replace(/[\/\\][^\/\\]+$/, "");
+  const relativeToFolder = (p) => {
+    if (!folder) return p;
+    const rootPath = folder.path.replace(/[\/\\]+$/, "");
+    if (p.startsWith(rootPath)) return p.slice(rootPath.length).replace(/^[\/\\]+/, "");
+    return p;
+  };
+  const promptInline = async (msg, def = "") => {
+    const r = window.prompt(msg, def);
+    return r == null ? null : r.trim();
+  };
+
+  buildCtxMenu(x, y, [
+    { label: "New file…", run: async () => {
+        const name = await promptInline("New file name", "untitled.md");
+        if (!name) return;
+        const newPath = `${parentDir}/${name}`.replace(/\/\/+/, "/");
+        try {
+          await invoke("create_file", { path: newPath });
+          await refreshFolder();
+          openRecent(newPath);
+        } catch (err) { alert(err); }
+      } },
+    { label: "New folder…", run: async () => {
+        const name = await promptInline("New folder name", "folder");
+        if (!name) return;
+        const newPath = `${parentDir}/${name}`.replace(/\/\/+/, "/");
+        try {
+          await invoke("create_folder", { path: newPath });
+          if (state.folder) state.folder.expanded.add(newPath);
+          await refreshFolder();
+        } catch (err) { alert(err); }
+      } },
+    { separator: true },
+    { label: "Rename…", run: async () => {
+        const oldName = path.replace(/^.*[\/\\]/, "");
+        const newName = await promptInline("New name", oldName);
+        if (!newName || newName === oldName) return;
+        const newPath = `${parentDir}/${newName}`.replace(/\/\/+/, "/");
+        try {
+          await invoke("rename_path", { oldPath: path, newPath });
+          const f = state.files.find(x => x.path === path);
+          if (f) { f.path = newPath; f.name = newName; }
+          // Offer to update any links that point at the old name/path.
+          await maybeUpdateLinksOnRename(path, newPath, oldName, newName);
+          await refreshFolder();
+          renderAll();
+        } catch (err) { alert(err); }
+      } },
+    { label: "Duplicate", run: async () => {
+        try {
+          const newPath = await invoke("duplicate_path", { path });
+          await refreshFolder();
+          if (!isFolder) openRecent(newPath);
+        } catch (err) { alert(err); }
+      } },
+    { label: "Move to trash", run: async () => {
+        const name = path.replace(/^.*[\/\\]/, "");
+        if (!window.confirm(`Move "${name}" to trash?`)) return;
+        try {
+          await invoke("delete_path", { path });
+          // Close any open tab for this exact path or paths inside the deleted folder.
+          const toClose = state.openTabs
+            .map(id => state.files.find(f => f.id === id))
+            .filter(f => f && f.path && (f.path === path || f.path.startsWith(path + "/") || f.path.startsWith(path + "\\")));
+          for (const f of toClose) {
+            state.openTabs = state.openTabs.filter(t => t !== f.id);
+            state.files = state.files.filter(x => x.id !== f.id);
+          }
+          if (!state.openTabs.includes(state.activeId)) state.activeId = state.openTabs[state.openTabs.length - 1] || null;
+          await refreshFolder();
+          renderAll();
+        } catch (err) { alert(err); }
+      } },
+    { separator: true },
+    { label: "Reveal in file manager", run: async () => {
+        try { await invoke("reveal_in_os", { path }); } catch (err) { alert(err); }
+      } },
+    { label: "Copy absolute path", run: () => navigator.clipboard.writeText(path).catch(()=>{}) },
+    { label: "Copy relative path",
+      disabled: !folder,
+      run: () => navigator.clipboard.writeText(relativeToFolder(path)).catch(()=>{}) },
+    { label: "Copy markdown link",
+      disabled: isFolder,
+      run: () => {
+        const name = path.replace(/^.*[\/\\]/, "");
+        const stem = name.replace(/\.[^.]+$/, "");
+        const target = folder ? relativeToFolder(path) : path;
+        navigator.clipboard.writeText(`[${stem}](${target})`).catch(()=>{});
+      } },
+    { label: "Copy wikilink",
+      disabled: isFolder,
+      run: () => {
+        const stem = path.replace(/^.*[\/\\]/, "").replace(/\.[^.]+$/, "");
+        navigator.clipboard.writeText(`[[${stem}]]`).catch(()=>{});
+      } },
+    { separator: true },
+    { label: "Collapse all folders", disabled: !folder, run: () => {
+        if (!state.folder) return;
+        state.folder.expanded = new Set([state.folder.path]);
+        renderSidebar();
+      } },
+    { label: "Refresh folder", disabled: !folder, run: () => refreshFolder() },
+  ]);
 }
 
 async function renameFile(id) {
@@ -1712,6 +2625,9 @@ function renderTabs() {
   document.getElementById("btn-sidebar").classList.toggle("active", state.settings.showSidebar);
   document.getElementById("btn-outline").classList.toggle("active", state.settings.showOutline);
   document.getElementById("btn-find").classList.toggle("active", state.findOpen);
+
+  // Keep the active tab visible if there are more than fit.
+  requestAnimationFrame(scrollActiveTabIntoView);
 }
 
 function renderSidebar() {
@@ -1732,13 +2648,27 @@ function renderSidebar() {
   const recents = state.settings.recents
     .filter(r => !openPaths.has(r.path))
     .slice(0, 10);
-  const recentItems = recents.map(r => `
-    <div class="sb-row file" data-recent="${escapeHtml(r.path)}" title="${escapeHtml(r.path)}">
+  // Group recents: those inside the open folder appear first, then "others".
+  const folderRoot = state.folder ? state.folder.path.replace(/[\/\\]+$/, "") : null;
+  const isInFolder = (p) => folderRoot && (p === folderRoot || p.startsWith(folderRoot + "/") || p.startsWith(folderRoot + "\\"));
+  const recentRow = (r) => {
+    const missing = __missingRecents.has(r.path);
+    return `
+    <div class="sb-row file${missing ? " missing" : ""}" data-recent="${escapeHtml(r.path)}" title="${escapeHtml(r.path)}${missing ? " — missing" : ""}">
       <span class="sb-icon">${icon("file-text", 13)}</span>
       <span class="sb-name">${escapeHtml(r.name)}</span>
-      <span class="sb-meta">${relativeTime(r.lastOpened)}</span>
-    </div>
-  `).join("");
+      <span class="sb-meta">${missing ? "missing" : relativeTime(r.lastOpened)}</span>
+    </div>`;
+  };
+  let recentItems = "";
+  if (folderRoot) {
+    const inFolder = recents.filter(r => isInFolder(r.path));
+    const others = recents.filter(r => !isInFolder(r.path));
+    if (inFolder.length) recentItems += inFolder.map(recentRow).join("");
+    if (others.length) recentItems += `<div class="sb-recent-sep">Other folders</div>` + others.map(recentRow).join("");
+  } else {
+    recentItems = recents.map(recentRow).join("");
+  }
 
   const folder = state.folder;
   const folderSection = folder ? `
@@ -1799,6 +2729,7 @@ function renderSidebar() {
       <button class="icon-btn" id="sb-palette" title="Command palette (${MOD_LABEL}+P)">${icon("command", 14)}</button>
       <div class="ver">v0.1.0</div>
     </div>
+    <div class="sb-resizer" id="sb-resizer" title="Drag to resize"></div>
   `;
 }
 
@@ -1815,42 +2746,69 @@ function relativeTime(ts) {
   return new Date(ts).toLocaleDateString();
 }
 
+// Per-file outline collapsed state. Keyed by path (or in-memory file id for
+// untitled drafts). Values are Sets of slug-ids of collapsed parent headings.
+const __outlineCollapsed = new Map();
+function outlineKey(f) { return f && (f.path || ("id:" + f.id)); }
+function outlineCollapsedSet(f) {
+  const k = outlineKey(f);
+  if (!k) return new Set();
+  if (!__outlineCollapsed.has(k)) __outlineCollapsed.set(k, new Set());
+  return __outlineCollapsed.get(k);
+}
+
+let __outlineFilter = "";
+
 function renderOutline() {
   const a = activeFile();
   if (!a) { els.outline.innerHTML = ""; return; }
 
   const heads = extractSectionWords(a.content);
+  const collapsed = outlineCollapsedSet(a);
+  const q = __outlineFilter.trim().toLowerCase();
   let html = "";
 
-  if (!heads.length) {
-    html = `<div class="outline-title">On this page</div><div class="outline-empty">No headings yet.</div>`;
-  } else {
-    const total = heads.reduce((acc, h) => acc + h.words, 0);
-    // Compute which headings have children (next heading is deeper)
-    for (let i = 0; i < heads.length; i++) {
-      heads[i].hasChildren = i < heads.length - 1 && heads[i + 1].level > heads[i].level;
-    }
-    let skipAbove = null; // if set, skip children with level > skipAbove
-    const items = heads.map(h => {
-      if (skipAbove !== null) {
-        if (h.level > skipAbove) return "";
-        skipAbove = null;
-      }
-      const collapsed = _outlineCollapsed.has(h.id);
-      if (collapsed && h.hasChildren) skipAbove = h.level;
-      const fold = h.hasChildren
-        ? `<span class="outline-fold" data-fold="${escapeHtml(h.id)}">${collapsed ? "▸" : "▾"}</span>`
-        : "";
-      return `
-        <div class="outline-item h${h.level}${h.id === state.activeHeading ? " active" : ""}"
-             data-jump="${h.id}" title="${h.words} words">
-          ${fold}<span>${escapeHtml(h.text)}</span>
-          <span class="outline-count">${h.words}</span>
-        </div>
-      `;
-    }).join("");
-    html = `<div class="outline-title">On this page <span class="outline-total">${total} w</span></div><div class="outline-list">${items}</div>`;
+  // Build parent chain so we can hide children of collapsed parents.
+  const parents = []; // stack of { level, id }
+  const items = [];
+  for (const h of heads) {
+    while (parents.length && parents[parents.length - 1].level >= h.level) parents.pop();
+    const hiddenByParent = parents.some(p => collapsed.has(p.id));
+    const passesFilter = !q || h.text.toLowerCase().includes(q);
+    const isCollapsed = collapsed.has(h.id);
+    const hasChildren = heads.some(h2 => h2.line > h.line && h2.level > h.level);
+    items.push({ h, hidden: hiddenByParent, passesFilter, isCollapsed, hasChildren });
+    parents.push({ level: h.level, id: h.id });
   }
+
+  const filtered = q
+    ? items.filter(it => it.passesFilter && !it.hidden)
+    : items.filter(it => !it.hidden);
+
+  const total = heads.reduce((acc, h) => acc + h.words, 0);
+  const listHtml = filtered.length
+    ? filtered.map(it => {
+        const h = it.h;
+        const caret = it.hasChildren
+          ? `<span class="outline-chev${it.isCollapsed ? " closed" : ""}" data-outline-toggle="${h.id}">${icon("chevron-right", 10)}</span>`
+          : `<span class="outline-chev-spacer"></span>`;
+        return `
+          <div class="outline-item h${h.level}${h.id === state.activeHeading ? " active" : ""}"
+               data-jump="${h.id}" title="${h.words} words">
+            ${caret}
+            <span class="outline-name">${escapeHtml(h.text)}</span>
+            <span class="outline-count">${h.words}</span>
+          </div>`;
+      }).join("")
+    : (q ? `<div class="outline-empty">No headings match "${escapeHtml(q)}".</div>` : `<div class="outline-empty">No headings yet.</div>`);
+
+  html = `
+    <div class="outline-title">On this page <span class="outline-total">${total} w</span></div>
+    <div class="outline-filter">
+      <input id="outline-filter-input" type="text" placeholder="Filter headings…" value="${escapeHtml(__outlineFilter)}"/>
+      ${__outlineFilter ? `<button class="icon-btn" id="outline-filter-clear">${icon("x", 11)}</button>` : ""}
+    </div>
+    <div class="outline-list">${listHtml}</div>`;
 
   // Backlinks: scan open files for [[CurrentName]] references.
   const baseName = a.name.replace(/\.\w+$/, "");
@@ -1865,8 +2823,63 @@ function renderOutline() {
     html += `<div class="outline-section-title">Backlinks <span class="outline-total">${backlinks.length}</span></div>${blItems}`;
   }
 
-  els.outline.innerHTML = html;
+  els.outline.innerHTML = `<div class="outline-resizer" id="outline-resizer" title="Drag to resize"></div>` + html;
+
+  // Wire filter input every render (it gets re-created with innerHTML).
+  const filterInp = document.getElementById("outline-filter-input");
+  if (filterInp) {
+    filterInp.addEventListener("input", () => { __outlineFilter = filterInp.value; renderOutline(); filterInp.focus(); });
+  }
+  const filterClr = document.getElementById("outline-filter-clear");
+  if (filterClr) filterClr.addEventListener("click", () => { __outlineFilter = ""; renderOutline(); });
 }
+
+// Track which heading is currently nearest the top of the preview and
+// highlight it in the outline. Debounced to one rAF per scroll burst.
+let __activeHeadRaf = false;
+function trackActiveHeading() {
+  if (__activeHeadRaf) return;
+  __activeHeadRaf = true;
+  requestAnimationFrame(() => {
+    __activeHeadRaf = false;
+    const reader = document.querySelector(".reader");
+    if (!reader) return;
+    const heads = reader.querySelectorAll(".reader-inner :is(h1,h2,h3,h4,h5,h6)[id]");
+    if (!heads.length) return;
+    let bestId = null;
+    let bestTop = -Infinity;
+    const threshold = reader.scrollTop + 32;
+    for (const h of heads) {
+      const top = h.offsetTop - reader.offsetTop;
+      if (top <= threshold && top > bestTop) { bestTop = top; bestId = h.id; }
+    }
+    if (bestId && bestId !== state.activeHeading) {
+      state.activeHeading = bestId;
+      // Only re-render the outline list, not the input — avoid stealing focus.
+      const item = els.outline.querySelector(`.outline-item.active`);
+      if (item) item.classList.remove("active");
+      const fresh = els.outline.querySelector(`.outline-item[data-jump="${cssEscape(bestId)}"]`);
+      if (fresh) fresh.classList.add("active");
+    }
+  });
+}
+document.addEventListener("scroll", (e) => {
+  if (!e.target || !e.target.classList) return;
+  if (e.target.classList && e.target.classList.contains && e.target.classList.contains("reader")) trackActiveHeading();
+}, true);
+
+// Outline collapse-toggle (delegated to els.outline; clicks the chevron only).
+els.outline.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-outline-toggle]");
+  if (!t) return;
+  e.stopPropagation();
+  const a = activeFile();
+  if (!a) return;
+  const set = outlineCollapsedSet(a);
+  const id = t.dataset.outlineToggle;
+  if (set.has(id)) set.delete(id); else set.add(id);
+  renderOutline();
+});
 
 /// extractHeadings + sectional word counts (everything until the next heading
 /// of the same or lower depth).
@@ -1895,6 +2908,20 @@ function renderContent() {
   const a = activeFile();
   els.formatbar.hidden = !a || state.mode === "view";
   if (!a) {
+    const recents = (state.settings.recents || []).slice(0, 5);
+    const recentList = recents.length
+      ? `
+        <div class="empty-recents">
+          <div class="empty-recents-title">Recent files</div>
+          ${recents.map(r => `
+            <button class="empty-recent-row" data-recent="${escapeHtml(r.path)}" title="${escapeHtml(r.path)}">
+              ${icon("file-text", 12)}
+              <span class="empty-recent-name">${escapeHtml(r.name)}</span>
+              <span class="empty-recent-time">${relativeTime(r.lastOpened)}</span>
+            </button>
+          `).join("")}
+        </div>`
+      : "";
     els.content.innerHTML = `
       <div class="empty">
         <img class="empty-logo" src="logo-hash.svg" alt=""/>
@@ -1902,9 +2929,11 @@ function renderContent() {
         <p>Pick a markdown file from disk, drop one onto this window, or start a new draft.</p>
         <div class="actions">
           <button class="btn" id="empty-open">Open file</button>
+          <button class="btn ghost" id="empty-open-folder">Open folder</button>
           <button class="btn ghost" id="empty-new">New document</button>
         </div>
-        <p style="margin-top:12px;">or press <kbd>${MOD_LABEL}</kbd>+<kbd>O</kbd></p>
+        <p style="margin-top:12px;">or press <kbd>${MOD_LABEL}</kbd>+<kbd>O</kbd> · <kbd>${MOD_LABEL}</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> · <kbd>${MOD_LABEL}</kbd>+<kbd>N</kbd></p>
+        ${recentList}
       </div>
     `;
     return;
@@ -2012,10 +3041,20 @@ function attachSplitResizer() {
 function renderGutter(content) {
   // Each div holds the actual line text (invisible via CSS) so the gutter wraps
   // identically to the textarea. CSS counters supply the visible line number.
+  // Lint severity is layered on per-line via the lint-mark / sev-* classes.
   const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const divs = content.split("\n")
-    .map(l => `<div>${esc(l) || "&#8203;"}</div>`)
-    .join("");
+  const sevByLine = new Map();
+  const sevRank = { error: 3, warning: 2, info: 1 };
+  for (const it of _lintIssues || []) {
+    const cur = sevByLine.get(it.line);
+    const sev = it.severity || "warning";
+    if (!cur || sevRank[sev] > sevRank[cur]) sevByLine.set(it.line, sev);
+  }
+  const divs = content.split("\n").map((l, i) => {
+    const sev = sevByLine.get(i + 1);
+    const attrs = sev ? ` class="lint-mark sev-${sev}" title="Lint: ${sev}"` : "";
+    return `<div${attrs}>${esc(l) || "&#8203;"}</div>`;
+  }).join("");
   return `<div class="editor-gutter" aria-hidden="true">${divs}</div>`;
 }
 
@@ -2052,22 +3091,39 @@ function timeSince(ts) {
 // ---------- Markdown linting ----------
 function lintMarkdown(content) {
   const issues = [];
-  const lines = content.split("\n");
+
+  // 0. Frontmatter — surface parser problems as info/warning.
+  const fm = parseFrontmatter(content);
+  if (fm.matched) {
+    for (const it of fm.issues) {
+      issues.push({ line: it.line, msg: it.msg, severity: it.severity });
+    }
+  }
+  const fmConsumed = fm.matched ? fm.consumed : 0;
+  const fmLineOffset = fm.matched ? content.slice(0, fmConsumed).split("\n").length - 1 : 0;
+  const body = content.slice(fmConsumed);
+
+  const lines = body.split("\n");
   let fenceDepth = 0;
   let blankRun = 0;
   const headingSeen = new Map();
+  let prevHeadingLevel = 0;
+  const linkDefIds = new Set();
+
+  // Collect reference-link definitions to validate references later.
+  for (const ln of lines) {
+    const m = ln.match(/^\[([^\]]+)\]:\s+\S/);
+    if (m) linkDefIds.add(m[1]);
+  }
 
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
-    const lineNo = i + 1;
+    const lineNo = i + 1 + fmLineOffset;
 
     const fenceM = ln.match(/^(`{3,}|~{3,})/);
     if (fenceM) {
-      if (fenceDepth === 0) {
-        fenceDepth = fenceM[1].length;
-      } else if (fenceM[1].length >= fenceDepth) {
-        fenceDepth = 0;
-      }
+      if (fenceDepth === 0) fenceDepth = fenceM[1].length;
+      else if (fenceM[1].length >= fenceDepth) fenceDepth = 0;
       blankRun = 0;
       continue;
     }
@@ -2075,17 +3131,54 @@ function lintMarkdown(content) {
 
     // ATX heading without space after #
     if (/^#{1,6}[^#\s]/.test(ln)) {
-      issues.push({ line: lineNo, msg: "Heading missing space after #" });
+      issues.push({ line: lineNo, msg: "Heading missing space after #", severity: "warning" });
     }
 
-    // Duplicate headings
-    const hM = ln.match(/^#{1,6}\s+(.*)/);
+    // Headings + inconsistent increments
+    const hM = ln.match(/^(#{1,6})\s+(.*)/);
     if (hM) {
-      const key = hM[1].trim().toLowerCase();
+      const level = hM[1].length;
+      const key = hM[2].trim().toLowerCase();
       if (headingSeen.has(key)) {
-        issues.push({ line: lineNo, msg: `Duplicate heading "${hM[1].trim()}"` });
+        issues.push({ line: lineNo, msg: `Duplicate heading "${hM[2].trim()}"`, severity: "warning" });
       } else {
         headingSeen.set(key, lineNo);
+      }
+      if (prevHeadingLevel && level > prevHeadingLevel + 1) {
+        issues.push({ line: lineNo, msg: `Heading level jumps from h${prevHeadingLevel} to h${level} (skips h${prevHeadingLevel + 1})`, severity: "info" });
+      }
+      prevHeadingLevel = level;
+    }
+
+    // Image without alt text
+    const imgs = ln.match(/!\[([^\]]*)\]\(([^)]+)\)/g) || [];
+    for (const tag of imgs) {
+      const m = tag.match(/!\[([^\]]*)\]\(([^)]+)\)/);
+      if (m && !m[1].trim()) {
+        issues.push({ line: lineNo, msg: `Image missing alt text: ${m[2]}`, severity: "info" });
+      }
+    }
+
+    // Reference link with no definition
+    const refs = ln.match(/\[[^\]]+\]\[([^\]]+)\]/g) || [];
+    for (const tag of refs) {
+      const m = tag.match(/\[[^\]]+\]\[([^\]]+)\]/);
+      if (m && !linkDefIds.has(m[1])) {
+        issues.push({ line: lineNo, msg: `Reference link to undefined id [${m[1]}]`, severity: "warning" });
+      }
+    }
+
+    // Trailing whitespace creating a hard break (silent surprise)
+    if (/  +$/.test(ln) && ln.trim() !== "") {
+      issues.push({ line: lineNo, msg: "Trailing spaces form a hard line break — use `\\n` or an explicit `<br>` instead", severity: "info" });
+    }
+
+    // Table sanity: header / separator must have the same column count.
+    if (/^\s*\|.*\|\s*$/.test(ln) && /^\s*\|[\s\-:|]+\|\s*$/.test(lines[i + 1] || "")) {
+      const head = ln.split("|").slice(1, -1).length;
+      const sep = lines[i + 1].split("|").slice(1, -1).length;
+      if (head !== sep) {
+        issues.push({ line: lineNo + 1, msg: `Table header/separator mismatch (${head} vs ${sep} columns)`, severity: "warning" });
       }
     }
 
@@ -2093,7 +3186,7 @@ function lintMarkdown(content) {
     if (ln.trim() === "") {
       blankRun++;
       if (blankRun === 3) {
-        issues.push({ line: lineNo, msg: "More than two consecutive blank lines" });
+        issues.push({ line: lineNo, msg: "More than two consecutive blank lines", severity: "info" });
       }
     } else {
       blankRun = 0;
@@ -2101,7 +3194,29 @@ function lintMarkdown(content) {
   }
 
   if (fenceDepth > 0) {
-    issues.push({ line: lines.length, msg: "Unclosed code fence" });
+    issues.push({ line: lines.length + fmLineOffset, msg: "Unclosed code fence", severity: "error" });
+  }
+
+  // Citation rules: report unknown @keys when a .bib index is loaded.
+  if (__bibIndex.length) {
+    const seen = new Set();
+    const fullLines = content.split("\n");
+    let fence = false;
+    for (let i = 0; i < fullLines.length; i++) {
+      const ln = fullLines[i];
+      if (/^```/.test(ln)) { fence = !fence; continue; }
+      if (fence) continue;
+      const re = /(^|[^A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_:\-]*)/g;
+      let m;
+      while ((m = re.exec(ln))) {
+        const key = m[2];
+        if (__bibByKey.has(key) || seen.has(key)) continue;
+        if (!__bibByKey.has(key)) {
+          issues.push({ line: i + 1, msg: `Unknown citation key @${key} (not in any .bib file)`, severity: "warning" });
+          seen.add(key);
+        }
+      }
+    }
   }
 
   return issues;
@@ -2113,7 +3228,35 @@ function scheduleLint() {
     const a = activeFile();
     _lintIssues = a ? lintMarkdown(a.content) : [];
     renderStatus();
+    applyGutterLintMarks();
+    if (__lintPanelOpen) renderLintPanel();
   }, 800);
+}
+
+// Patch the existing gutter's per-line classes to match _lintIssues without
+// rebuilding the editor textarea (which would steal focus and reset the caret).
+function applyGutterLintMarks() {
+  const gutter = document.querySelector(".editor-gutter");
+  if (!gutter) return;
+  const sevByLine = new Map();
+  const sevRank = { error: 3, warning: 2, info: 1 };
+  for (const it of _lintIssues || []) {
+    const cur = sevByLine.get(it.line);
+    const sev = it.severity || "warning";
+    if (!cur || sevRank[sev] > sevRank[cur]) sevByLine.set(it.line, sev);
+  }
+  const rows = gutter.children;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    row.className = "";
+    const sev = sevByLine.get(i + 1);
+    if (sev) {
+      row.className = "lint-mark sev-" + sev;
+      row.title = `Lint: ${sev}`;
+    } else {
+      row.removeAttribute("title");
+    }
+  }
 }
 
 function toggleLintPanel(force) {
@@ -2132,15 +3275,26 @@ function renderLintPanel() {
   panel.classList.toggle("open", __lintPanelOpen);
   if (!__lintPanelOpen) return;
 
-  const rows = _lintIssues.map(iss => `
-    <div class="lint-row" data-lint-line="${iss.line}">
-      <span class="lint-loc">L${iss.line}</span>
-      <span class="lint-msg">${escapeHtml(iss.msg)}</span>
-    </div>
-  `).join("");
+  const rows = _lintIssues.map(iss => {
+    const sev = iss.severity || "warning";
+    return `
+      <div class="lint-row sev-${sev}" data-lint-line="${iss.line}">
+        <span class="lint-sev sev-${sev}" title="${sev}">${sev === "error" ? "✕" : sev === "warning" ? "!" : "·"}</span>
+        <span class="lint-loc">L${iss.line}</span>
+        <span class="lint-msg">${escapeHtml(iss.msg)}</span>
+      </div>`;
+  }).join("");
+  const counts = _lintIssues.reduce((acc, x) => {
+    const s = x.severity || "warning";
+    acc[s] = (acc[s] || 0) + 1;
+    return acc;
+  }, {});
+  const summary = _lintIssues.length
+    ? `${_lintIssues.length} issue${_lintIssues.length !== 1 ? "s" : ""} (${counts.error || 0} err, ${counts.warning || 0} warn, ${counts.info || 0} info)`
+    : "no issues";
   panel.innerHTML = `
     <div class="lint-head">
-      <span>Lint — ${_lintIssues.length ? _lintIssues.length + " issue" + (_lintIssues.length !== 1 ? "s" : "") : "no issues"}</span>
+      <span>Lint — ${summary}</span>
       <button class="icon-btn" data-lint-close>${icon("x", 13)}</button>
     </div>
     ${rows ? `<div class="lint-body">${rows}</div>` : ""}
@@ -2195,6 +3349,8 @@ function renderStatus() {
   const words = text ? text.split(/\s+/).length : 0;
   const chars = a.content.length;
   const minutes = Math.max(1, Math.ceil(words / 220));
+
+  // Word-count chip — uses main's goal-bar variant when a goal is set.
   const goal = t.wordGoal | 0;
   let wordSpan;
   if (goal > 0) {
@@ -2202,34 +3358,111 @@ function renderStatus() {
     const done = words >= goal;
     const near = !done && pct >= 80;
     const cls = done ? "goal-done" : near ? "goal-near" : "";
-    wordSpan = `<span class="group word-goal-group ${cls}" id="status-words" title="Word goal: ${goal.toLocaleString()} — click for document statistics" style="cursor:pointer">` +
+    wordSpan = `<span class="group word-goal-group ${cls}" id="status-words" data-status="words" title="Word goal: ${goal.toLocaleString()} — click for document statistics" style="cursor:pointer">` +
       `<span class="goal-bar"><span class="goal-fill" style="width:${pct}%"></span></span>` +
       `${words.toLocaleString()} / ${goal.toLocaleString()} words · ${pct}%</span>`;
   } else {
-    wordSpan = `<span class="group" id="status-words" title="Click for document statistics" style="cursor:pointer">${words.toLocaleString()} words · ${chars.toLocaleString()} chars</span>`;
+    wordSpan = `<span class="group" id="status-words" data-status="words" title="Click for document statistics" style="cursor:pointer">${words.toLocaleString()} words · ${chars.toLocaleString()} chars</span>`;
   }
+
+  // Line/column + selected word count (from the live textarea when present).
+  const ta = document.getElementById("editor-area");
+  let posLabel = "";
+  let selLabel = "";
+  if (ta) {
+    const pos = ta.selectionStart;
+    const before = ta.value.slice(0, pos);
+    const line = before.split("\n").length;
+    const col  = pos - (before.lastIndexOf("\n") + 1) + 1;
+    posLabel = `<span class="group" data-status="pos" title="Line ${line}, column ${col}">Ln ${line}, Col ${col}</span>`;
+    if (ta.selectionEnd > ta.selectionStart) {
+      const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+      const cleaned = sel.replace(/[`*#>_~\-]/g, "").trim();
+      const selWords = cleaned ? cleaned.split(/\s+/).length : 0;
+      selLabel = `<span class="group" data-status="sel" title="Selection: ${sel.length} chars">${selWords.toLocaleString()} sel</span>`;
+    }
+  }
+
+  // Current heading path (chain of ancestor headings up to the caret line).
+  let headingPath = "";
+  if (ta) {
+    const caretLine = ta.value.slice(0, ta.selectionStart).split("\n").length;
+    const lines = a.content.split("\n");
+    const stack = [];
+    let inFence = false;
+    for (let i = 0; i < Math.min(caretLine, lines.length); i++) {
+      const ln = lines[i];
+      if (/^```/.test(ln)) { inFence = !inFence; continue; }
+      if (inFence) continue;
+      const m = ln.match(/^(#{1,6})\s+(.*)$/);
+      if (m) {
+        const lvl = m[1].length;
+        while (stack.length && stack[stack.length - 1].lvl >= lvl) stack.pop();
+        stack.push({ lvl, text: m[2].trim() });
+      }
+    }
+    if (stack.length) {
+      const trail = stack.map(s => escapeHtml(s.text)).join(" › ");
+      headingPath = `<span class="group status-heading" data-status="heading" title="Current heading path">${icon("list", 11)} ${trail}</span>`;
+    }
+  }
+
   const sessionSpan = (_sessionStart !== null)
     ? `<span class="group">↑ ${fmtSession(Date.now() - _sessionStart)}</span>`
     : "";
-  const savedSpan = _lastSaveTime
+  const savedSpan = (typeof _lastSaveTime !== "undefined" && _lastSaveTime)
     ? `<span class="group saved-indicator" title="Last saved at ${new Date(_lastSaveTime).toLocaleTimeString()}">${icon("check", 11)} ${timeSince(_lastSaveTime)}</span>`
     : "";
+  const counts = _lintIssues.reduce((acc, x) => {
+    const s = x.severity || "warning";
+    acc[s] = (acc[s] || 0) + 1;
+    return acc;
+  }, {});
   const lintSpan = _lintIssues.length
-    ? `<span class="group lint-indicator" id="lint-indicator" title="${_lintIssues.length} lint issue${_lintIssues.length !== 1 ? "s" : ""}">● ${_lintIssues.length}</span>`
+    ? `<span class="group lint-indicator" id="lint-indicator" title="${counts.error || 0} errors, ${counts.warning || 0} warnings, ${counts.info || 0} info">${
+        counts.error ? `<span class="lint-dot sev-error">${counts.error}</span>` : ""}${
+        counts.warning ? `<span class="lint-dot sev-warning">${counts.warning}</span>` : ""}${
+        counts.info ? `<span class="lint-dot sev-info">${counts.info}</span>` : ""}</span>`
     : "";
+
+  let saveState = "";
+  if (a._saveState === "saving") saveState = `<span class="group save-state saving">Saving…</span>`;
+  else if (a._saveState === "failed") saveState = `<span class="group save-state failed" data-status="save-failed" title="Click for details">Save failed</span>`;
+  else if (a._saveState === "saved" || a._savedAt) saveState = `<span class="group save-state saved" title="Last saved ${new Date(a._savedAt || Date.now()).toLocaleTimeString()}">Saved ${relativeTime(a._savedAt || Date.now())}</span>`;
+
+  const eolLabel = (a.eol || "lf").toUpperCase();
+  const bomLabel = a.bom ? " (BOM)" : "";
+
+  const tasks = countTasks(a.content);
+  const taskSpan = tasks.total > 0
+    ? `<span class="group status-tasks${tasks.total - tasks.done === 0 ? " complete" : ""}" data-status="tasks" title="${tasks.done}/${tasks.total} tasks done">☑ ${tasks.done}/${tasks.total}</span>`
+    : "";
+
+  // Citation pill — only when the doc has @key references.
+  const cites = countCitations(a.content);
+  const citeSpan = cites.total > 0
+    ? `<span class="group status-cites${cites.unknown ? " has-unknown" : ""}" title="${cites.total} citation${cites.total === 1 ? "" : "s"}${cites.unknown ? `, ${cites.unknown} unknown` : ""}">@ ${cites.total}${cites.unknown ? ` · ${cites.unknown}?` : ""}</span>`
+    : "";
+
   els.statusbar.innerHTML = `
-    <span class="group">${icon("file-text", 12)} ${escapeHtml(a.path || a.name)}</span>
+    <span class="group status-path" data-status="path" title="Reveal in file manager">${icon("file-text", 12)} ${escapeHtml(a.path || a.name)}</span>
+    ${saveState ? `<span class="sep"></span>${saveState}` : ""}
     <span class="sep"></span>
-    <span class="group">Markdown</span>
+    <span class="group" data-status="eol" title="Toggle line endings (LF ↔ CRLF)">${eolLabel}</span>
     <span class="sep"></span>
-    <span class="group">UTF-8</span>
+    <span class="group" data-status="bom" title="UTF-8${bomLabel ? " with byte-order mark" : ""}">UTF-8${bomLabel}</span>
+    ${headingPath ? `<span class="sep"></span>${headingPath}` : ""}
+    ${posLabel ? `<span class="sep"></span>${posLabel}` : ""}
     <span class="right">
+      ${selLabel}
+      ${citeSpan}
+      ${taskSpan}
       ${wordSpan}
       ${sessionSpan}
       ${savedSpan}
       ${lintSpan}
       <span class="group">${icon("clock", 11)} ${minutes} min read</span>
-      <span class="group">${THEMES.find(x => x.id === t.theme)?.label || ""}</span>
+      <span class="group status-theme" data-status="theme" title="Click to change theme">${THEMES.find(x => x.id === t.theme)?.label || ""}</span>
     </span>
   `;
 }
@@ -2498,6 +3731,56 @@ function sortSelectedLines() {
   flushEdit(ta);
 }
 
+// Status-bar click handlers (delegated through els.app's existing click listener).
+// Note: word-count click delegates to `showDocStats` (main's richer popup with
+// Flesch reading ease, unique word count, etc.). Writing-stats mode lives only
+// in the schedule-lint integration; the popup ignores it for now.
+function handleStatusClick(target) {
+  const a = activeFile();
+  switch (target) {
+    case "eol": {
+      if (!a) return;
+      a.eol = a.eol === "crlf" ? "lf" : "crlf";
+      a.dirty = true;
+      renderStatus(); renderTabs();
+      return;
+    }
+    case "tasks": {
+      moveCompletedTasksToBottom();
+      return;
+    }
+    case "bom": {
+      if (!a) return;
+      a.bom = !a.bom;
+      a.dirty = true;
+      renderStatus(); renderTabs();
+      return;
+    }
+    case "save-failed": {
+      if (a && a._saveState === "failed") showSaveErrorDialog(a, a._saveError || "Save failed");
+      return;
+    }
+    case "path": {
+      if (a && a.path && invoke) {
+        invoke("reveal_in_os", { path: a.path }).catch(()=>{});
+      }
+      return;
+    }
+    case "theme":
+      togglePalette(true);
+      els.paletteInput && (els.paletteInput.value = "theme");
+      els.paletteInput && els.paletteInput.dispatchEvent(new Event("input"));
+      return;
+    case "words":
+      showDocStats();
+      return;
+    case "heading":
+    case "pos":
+    case "sel":
+      return;
+  }
+}
+
 function renderSettings() {
   els.settingsPanel.classList.toggle("open", state.settingsOpen);
   els.settingsOverlay.classList.toggle("open", state.settingsOpen);
@@ -2519,6 +3802,11 @@ function renderSettings() {
   ];
 
   els.settingsBody.innerHTML = `
+    <div class="settings-search">
+      ${icon("search", 13)}
+      <input id="settings-search-input" type="text" placeholder="Search settings…" autocomplete="off" spellcheck="false" value="${esc(state.__settingsQuery || "")}"/>
+      ${state.__settingsQuery ? `<button class="icon-btn" id="settings-search-clear" title="Clear">${icon("x", 12)}</button>` : ""}
+    </div>
     <div class="tweak-section">
       <div class="tweak-section-title">Appearance</div>
       ${row("Theme", TOOLTIPS.theme, `
@@ -2542,6 +3830,30 @@ function renderSettings() {
           ${t.customAccent ? `<button class="icon-btn" data-clear-accent title="Clear custom accent">${icon("x")}</button>` : ""}
         </div>
       `)}
+    </div>
+
+    <div class="tweak-section">
+      <div class="tweak-section-title">Theme preview</div>
+      <div class="hint">Live sample of every surface affected by the active theme + accent. Anything that looks wrong here will look wrong in real documents.</div>
+      <div class="theme-preview md reader-inner">
+        <h2>Heading 2 — section</h2>
+        <h3>Heading 3</h3>
+        <p>Body text with an <a href="#">accent-coloured link</a>, <strong>bold</strong> emphasis, <em>italic</em>, and <code>inline code</code>. Selection look: <mark class="theme-preview-sel">selected text</mark>; search highlight: <mark class="theme-preview-find">match</mark>.</p>
+        <blockquote>Blockquote with a left rule and muted body colour.</blockquote>
+        <pre><span class="lang-label">js</span><button class="code-copy" tabindex="-1">⧉</button><code class="hljs language-js">function <span class="hljs-title">demo</span>() {
+  return <span class="hljs-string">"hello"</span>;
+}</code></pre>
+        <table><thead><tr><th>Col A</th><th>Col B</th></tr></thead>
+          <tbody><tr><td>cell</td><td>cell</td></tr><tr><td>cell</td><td>cell</td></tr></tbody></table>
+        <ul class="contains-task-list">
+          <li class="task-list-item"><input type="checkbox" disabled/> incomplete</li>
+          <li class="task-list-item"><input type="checkbox" checked disabled/> complete</li>
+        </ul>
+        <div class="callout callout-note" style="--callout-hue:210">
+          <div class="callout-header">ℹ️ NOTE</div>
+          <div class="callout-body"><p>Callouts carry their hue through the active theme.</p></div>
+        </div>
+      </div>
     </div>
 
     <div class="tweak-section">
@@ -2615,6 +3927,19 @@ function renderSettings() {
       ${row(`Line height <span class="val">${t.lineHeight.toFixed(2)}</span>`, TOOLTIPS.lineHeight, `
         <input class="tweak-slider" type="range" min="1.3" max="2" step="0.05" value="${t.lineHeight}" data-tk="lineHeight" title="${esc(TOOLTIPS.lineHeight)}"/>
       `)}
+      ${row(`Editor size <span class="val">${t.editorSize ? t.editorSize + "px" : "follow body"}</span>`, "Override the editor font size (0 = inherit from body size).", `
+        <input class="tweak-slider" type="range" min="0" max="24" step="1" value="${t.editorSize}" data-tk="editorSize" title="0 = follow body size"/>
+      `)}
+      ${row(`Preview size <span class="val">${t.previewSize ? t.previewSize + "px" : "follow body"}</span>`, "Override the reader font size (0 = inherit from body size).", `
+        <input class="tweak-slider" type="range" min="0" max="24" step="1" value="${t.previewSize}" data-tk="previewSize" title="0 = follow body size"/>
+      `)}
+      ${row(`Code size <span class="val">${t.codeSize ? t.codeSize + "px" : "default"}</span>`, "Font size for inline + fenced code (0 = the CSS default of 0.92em).", `
+        <input class="tweak-slider" type="range" min="0" max="22" step="1" value="${t.codeSize}" data-tk="codeSize" title="0 = default"/>
+      `)}
+      ${row(`Editor line height <span class="val">${+t.editorLineHeight > 0 ? (+t.editorLineHeight).toFixed(2) : "follow body"}</span>`, "Override the editor textarea line height (0 = inherit from body line height).", `
+        <input class="tweak-slider" type="range" min="0" max="2.2" step="0.05" value="${t.editorLineHeight}" data-tk="editorLineHeight" title="0 = follow body line height"/>
+      `)}
+      ${toggleRow("Code ligatures", "codeLigatures", t.codeLigatures, "Enable contextual ligatures (=>, ->, ==, !==) in code and the editor textarea — requires a code font that ships them.")}
     </div>
 
     <div class="tweak-section">
@@ -2688,6 +4013,67 @@ function renderSettings() {
       </div>
     </div>
   `;
+  applySettingsFilter();
+  wireSettingsSearchInput();
+}
+
+function wireSettingsSearchInput() {
+  const inp = document.getElementById("settings-search-input");
+  if (!inp) return;
+  inp.addEventListener("input", () => {
+    state.__settingsQuery = inp.value;
+    applySettingsFilter();
+    // Toggle the clear button visibility without re-rendering the whole panel.
+    const wrap = inp.parentElement;
+    let clr = document.getElementById("settings-search-clear");
+    if (inp.value && !clr) {
+      clr = document.createElement("button");
+      clr.id = "settings-search-clear";
+      clr.className = "icon-btn";
+      clr.title = "Clear";
+      clr.innerHTML = icon("x", 12);
+      wrap.appendChild(clr);
+      clr.addEventListener("click", () => {
+        inp.value = ""; state.__settingsQuery = "";
+        applySettingsFilter(); clr.remove();
+        inp.focus();
+      });
+    } else if (!inp.value && clr) {
+      clr.remove();
+    }
+  });
+  const clr0 = document.getElementById("settings-search-clear");
+  if (clr0) clr0.addEventListener("click", () => {
+    inp.value = ""; state.__settingsQuery = "";
+    applySettingsFilter(); clr0.remove();
+    inp.focus();
+  });
+}
+
+function applySettingsFilter() {
+  const q = (state.__settingsQuery || "").trim().toLowerCase();
+  const body = els.settingsBody;
+  if (!body) return;
+  if (!q) {
+    body.querySelectorAll(".tweak-row, .tweak-section, .tweak-section-title").forEach(el => {
+      el.style.display = "";
+    });
+    return;
+  }
+  // Filter row-level matches inside each section, then hide sections with no hits.
+  body.querySelectorAll(".tweak-section").forEach(section => {
+    const titleEl = section.querySelector(".tweak-section-title");
+    const title = titleEl ? titleEl.textContent.toLowerCase() : "";
+    const titleMatch = title.includes(q);
+    let anyVisible = titleMatch;
+    section.querySelectorAll(".tweak-row").forEach(row => {
+      const text = row.textContent.toLowerCase();
+      const match = titleMatch || text.includes(q);
+      row.style.display = match ? "" : "none";
+      if (match) anyVisible = true;
+    });
+    section.style.display = anyVisible ? "" : "none";
+  });
 }
 
 // ---------- Custom commands UI ----------
@@ -2927,18 +4313,67 @@ els.app.addEventListener("click", (e) => {
   // lint indicator in statusbar
   if (e.target.closest("#lint-indicator")) { toggleLintPanel(); return; }
 
-  // word count → document stats popup
-  if (e.target.closest("#status-words")) { showDocStats(); return; }
+  // generic status-bar items (word count, eol, bom, theme, path, tasks, heading, …)
+  const stat = e.target.closest("[data-status]");
+  if (stat && els.statusbar.contains(stat)) { handleStatusClick(stat.dataset.status); return; }
 });
 
 els.app.addEventListener("contextmenu", (e) => {
   const tab = e.target.closest(".tab[data-id]");
+  if (tab) {
+    e.preventDefault();
+    const id = tab.dataset.id;
+    const f = state.files.find(x => x.id === id);
+    if (!f) return;
+    showTabMenu(id, f.pinned, e.clientX, e.clientY);
+    return;
+  }
+  // File-tree right-click: file row, folder row, or empty tree → context menu.
+  const tree = e.target.closest("[data-open-path], [data-toggle-folder], .sb-tree, .sb-folder-name");
+  if (tree && els.sidebar.contains(tree)) {
+    const fileRow = e.target.closest("[data-open-path]");
+    const folderRow = e.target.closest("[data-toggle-folder]");
+    if (fileRow || folderRow) {
+      e.preventDefault();
+      const path = (fileRow && fileRow.dataset.openPath) || (folderRow && folderRow.dataset.toggleFolder);
+      showFileTreeMenu(path, !!folderRow, e.clientX, e.clientY);
+    }
+  }
+});
+
+// Wheel over the tab strip → horizontal scroll (otherwise overflowing tabs
+// are awkward to navigate without a trackpad).
+els.tabs.addEventListener("wheel", (e) => {
+  // Only intercept primarily-vertical scrolls (mouse wheel). Trackpad
+  // horizontal gestures already deliver deltaX.
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+    els.tabs.scrollLeft += e.deltaY;
+    e.preventDefault();
+  }
+}, { passive: false });
+
+// After every tab render, scroll the active tab into view.
+function scrollActiveTabIntoView() {
+  const active = els.tabs.querySelector(".tab.active");
+  if (!active) return;
+  const tabsRect = els.tabs.getBoundingClientRect();
+  const activeRect = active.getBoundingClientRect();
+  if (activeRect.left < tabsRect.left) {
+    els.tabs.scrollLeft -= (tabsRect.left - activeRect.left) + 12;
+  } else if (activeRect.right > tabsRect.right) {
+    els.tabs.scrollLeft += (activeRect.right - tabsRect.right) + 12;
+  }
+}
+
+// Middle-click on a tab closes it (skips pinned tabs).
+els.app.addEventListener("auxclick", (e) => {
+  if (e.button !== 1) return;
+  const tab = e.target.closest(".tab[data-id]");
   if (!tab) return;
+  const f = state.files.find(x => x.id === tab.dataset.id);
+  if (!f || f.pinned) return;
   e.preventDefault();
-  const id = tab.dataset.id;
-  const f = state.files.find(x => x.id === id);
-  if (!f) return;
-  showTabMenu(id, f.pinned, e.clientX, e.clientY);
+  closeTab(tab.dataset.id);
 });
 
 // Tab drag-to-reorder
@@ -3025,7 +4460,23 @@ document.getElementById("btn-find-prev").onclick = () => findNext(true);
 document.getElementById("btn-find-next").onclick = () => findNext(false);
 document.getElementById("btn-find-regex").onclick = () => {
   state.findRegex = !state.findRegex;
+  state.settings.__findRegex = state.findRegex;
+  saveSettings();
   document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
+  highlightFind();
+};
+document.getElementById("btn-find-case").onclick = () => {
+  state.findCase = !state.findCase;
+  state.settings.findCase = state.findCase;
+  saveSettings();
+  document.getElementById("btn-find-case").classList.toggle("active", state.findCase);
+  highlightFind();
+};
+document.getElementById("btn-find-whole").onclick = () => {
+  state.findWhole = !state.findWhole;
+  state.settings.findWhole = state.findWhole;
+  saveSettings();
+  document.getElementById("btn-find-whole").classList.toggle("active", state.findWhole);
   highlightFind();
 };
 document.getElementById("btn-replace").onclick = () => replaceOnce();
@@ -3043,6 +4494,92 @@ els.findInput.addEventListener("keydown", (e) => {
 document.getElementById("btn-open").onclick = () => openFileDialog();
 document.getElementById("btn-save").onclick = () => saveActive();
 document.getElementById("btn-newtab").onclick = () => createBlank();
+
+// ---------- Resizers (sidebar / outline / split divider) ----------
+(function setupResizers() {
+  let active = null;            // "sidebar" | "outline" | "split"
+  let startX = 0;
+  let startWidth = 0;
+  let startRatio = 0;
+  let splitRect = null;
+
+  const onMove = (e) => {
+    if (!active) return;
+    const dx = e.clientX - startX;
+    if (active === "sidebar") {
+      const w = Math.max(180, Math.min(560, startWidth + dx));
+      document.documentElement.style.setProperty("--sidebar-width", w + "px");
+      state.settings.sidebarWidth = w;
+    } else if (active === "outline") {
+      const w = Math.max(160, Math.min(560, startWidth - dx));
+      document.documentElement.style.setProperty("--outline-width", w + "px");
+      state.settings.outlineWidth = w;
+    } else if (active === "split" && splitRect) {
+      const ratio = Math.max(0.15, Math.min(0.85, (e.clientX - splitRect.left) / splitRect.width));
+      document.documentElement.style.setProperty("--split-left", ratio.toFixed(4));
+      document.documentElement.style.setProperty("--split-right", (1 - ratio).toFixed(4));
+      state.settings.splitRatio = ratio;
+    }
+  };
+  const onUp = () => {
+    if (!active) return;
+    document.body.classList.remove("dragging-resizer");
+    els.sidebar.classList.remove("dragging");
+    els.outline.classList.remove("dragging");
+    document.querySelectorAll(".split.dragging, .split .divider.dragging, .sb-resizer.dragging, .outline-resizer.dragging")
+      .forEach(el => el.classList.remove("dragging"));
+    active = null; splitRect = null;
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup",   onUp);
+    saveSettings();
+  };
+
+  // Delegate mousedown: targets are inside sidebar/outline (re-rendered) or content (re-rendered for split).
+  document.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    const sb = e.target.closest && e.target.closest("#sb-resizer");
+    if (sb) {
+      active = "sidebar";
+      startX = e.clientX;
+      startWidth = els.sidebar.getBoundingClientRect().width;
+      sb.classList.add("dragging");
+      els.sidebar.classList.add("dragging");
+      document.body.classList.add("dragging-resizer");
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup",   onUp);
+      e.preventDefault();
+      return;
+    }
+    const ob = e.target.closest && e.target.closest("#outline-resizer");
+    if (ob) {
+      active = "outline";
+      startX = e.clientX;
+      startWidth = els.outline.getBoundingClientRect().width;
+      ob.classList.add("dragging");
+      els.outline.classList.add("dragging");
+      document.body.classList.add("dragging-resizer");
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup",   onUp);
+      e.preventDefault();
+      return;
+    }
+    const div = e.target.closest && e.target.closest(".split .divider");
+    if (div) {
+      const split = div.parentElement;
+      active = "split";
+      splitRect = split.getBoundingClientRect();
+      startX = e.clientX;
+      startRatio = state.settings.splitRatio || 0.5;
+      div.classList.add("dragging");
+      split.classList.add("dragging");
+      document.body.classList.add("dragging-resizer");
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup",   onUp);
+      e.preventDefault();
+      return;
+    }
+  });
+})();
 
 // Sidebar buttons attach after render — use delegation
 els.sidebar.addEventListener("click", (e) => {
@@ -3278,6 +4815,7 @@ els.settingsBody.addEventListener("change", async (e) => {
 // Empty state buttons (re-bound on each renderContent)
 els.content.addEventListener("click", (e) => {
   if (e.target.closest("#empty-open")) openFileDialog();
+  if (e.target.closest("#empty-open-folder")) openFolderDialog();
   if (e.target.closest("#empty-new")) createBlank();
 });
 
@@ -3290,7 +4828,110 @@ els.content.addEventListener("input", (e) => {
   a.dirty = true;
   scheduleHighlight(); // rAF-coalesced: at most one highlight pass per frame
   onAfterEdit();
+  fmAcRefresh();
 });
+// Frontmatter autocomplete keys must run before list-continuation so Tab/Enter
+// commit the suggestion.
+els.content.addEventListener("keydown", (e) => {
+  if (e.target.id !== "editor-area") return;
+  if (!__fmAcEl || !__fmAcItems.length) return;
+  if (e.key === "ArrowDown") { __fmAcIdx = (__fmAcIdx + 1) % __fmAcItems.length; fmAcRefresh(); e.preventDefault(); return; }
+  if (e.key === "ArrowUp")   { __fmAcIdx = (__fmAcIdx - 1 + __fmAcItems.length) % __fmAcItems.length; fmAcRefresh(); e.preventDefault(); return; }
+  if (e.key === "Enter" || e.key === "Tab") { if (fmAcAccept()) e.preventDefault(); return; }
+  if (e.key === "Escape") { fmAcHide(); e.preventDefault(); return; }
+});
+
+// Clicking on a row in the popover should also accept it.
+document.addEventListener("mousedown", (e) => {
+  const row = e.target.closest && e.target.closest(".fm-ac-row");
+  if (!row || !__fmAcEl) return;
+  __fmAcIdx = +row.dataset.fmAc;
+  e.preventDefault(); // don't blur the editor
+  fmAcAccept();
+});
+
+// Enter key: continue lists / task lists / blockquotes / numbered lists.
+// Runs before the autopair keydown so it can short-circuit when applicable.
+els.content.addEventListener("keydown", (e) => {
+  if (e.target.id !== "editor-area") return;
+  if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+  const ta = e.target;
+  if (ta.selectionStart !== ta.selectionEnd) return; // selection — fall through
+
+  const value = ta.value;
+  const pos = ta.selectionStart;
+  const lineStart = value.lastIndexOf("\n", pos - 1) + 1;
+  const line = value.slice(lineStart, pos);
+
+  // Don't auto-continue inside a fenced code block — preserve plain Enter.
+  let fenceDepth = 0;
+  for (const ln of value.slice(0, lineStart).split("\n")) {
+    if (/^\s*```/.test(ln)) fenceDepth++;
+  }
+  if (fenceDepth % 2 === 1) return;
+
+  // Match: leading indent, optional `>` blockquote prefix, optional list marker.
+  // Captures: (1) indent, (2) blockquote+space, (3) bullet or number marker, (4) task box, (5) trailing space, (6) rest.
+  const m = line.match(/^([ \t]*)((?:>\s?)*)(?:([-*+])|(\d+)\.)\s+(\[[ xX]\]\s+)?(.*)$/);
+  const bq = line.match(/^([ \t]*)((?:>\s?)+)(.*)$/);
+
+  if (m) {
+    const indent = m[1];
+    const quote  = m[2] || "";
+    const bullet = m[3];
+    const number = m[4];
+    const task   = m[5] || "";
+    const rest   = m[6];
+    const isEmpty = rest.length === 0;
+
+    if (isEmpty) {
+      // Empty list item → exit the list (delete the marker, keep indent).
+      e.preventDefault();
+      const lineEnd = lineStart + line.length;
+      ta.setSelectionRange(lineStart, lineEnd);
+      document.execCommand("insertText", false, indent);
+      flushEdit(ta);
+      return;
+    }
+
+    const nextMarker = bullet
+      ? bullet + " "
+      : (parseInt(number, 10) + 1) + ". ";
+    const nextTask = task ? "[ ] " : "";
+    e.preventDefault();
+    document.execCommand("insertText", false, "\n" + indent + quote + nextMarker + nextTask);
+    flushEdit(ta);
+    return;
+  }
+
+  if (bq) {
+    const indent = bq[1];
+    const quote  = bq[2];
+    const rest   = bq[3];
+    if (!rest.length) {
+      // Empty blockquote line → exit the quote.
+      e.preventDefault();
+      const lineEnd = lineStart + line.length;
+      ta.setSelectionRange(lineStart, lineEnd);
+      document.execCommand("insertText", false, indent);
+      flushEdit(ta);
+      return;
+    }
+    e.preventDefault();
+    document.execCommand("insertText", false, "\n" + indent + quote);
+    flushEdit(ta);
+    return;
+  }
+
+  // Plain line: preserve leading indent so continuation lines line up.
+  const indentMatch = line.match(/^([ \t]+)/);
+  if (indentMatch) {
+    e.preventDefault();
+    document.execCommand("insertText", false, "\n" + indentMatch[1]);
+    flushEdit(ta);
+  }
+});
+
 els.content.addEventListener("keydown", (e) => {
   if (e.target.id !== "editor-area") return;
   if (!state.settings.autopair) return;
@@ -3299,15 +4940,15 @@ els.content.addEventListener("keydown", (e) => {
   const end = ta.selectionEnd;
   const hasSelection = start !== end;
   const after = ta.value[end] || "";
+  const before = ta.value[start - 1] || "";
 
-  const PAIRS = { "[": "]", "(": ")", "`": "`", "*": "*", "_": "_", "~": "~" };
-  const CLOSE_SKIP = new Set([")", "`"]);
+  const PAIRS = { "[": "]", "(": ")", "{": "}", "`": "`", "*": "*", "_": "_", "~": "~", '"': '"', "'": "'" };
+  const CLOSE_SKIP = new Set([")", "`", "}", "]", '"', "'"]);
 
   if (e.key === "Backspace" && !hasSelection) {
     const ch = ta.value[start - 1];
     const nxt = ta.value[start];
-    const pairs2 = { "[": "]", "(": ")", "`": "`", "*": "*", "_": "_" };
-    if (ch && pairs2[ch] && nxt === pairs2[ch]) {
+    if (ch && PAIRS[ch] && nxt === PAIRS[ch]) {
       e.preventDefault();
       ta.setSelectionRange(start - 1, start + 1);
       document.execCommand("insertText", false, "");
@@ -3324,13 +4965,48 @@ els.content.addEventListener("keydown", (e) => {
     return;
   }
 
+  // Triple-backtick at line start: expand to fenced code block with caret on
+  // the language line. Triggered only when the previous two chars are already
+  // backticks (so this fires on the *third* backtick keystroke).
+  if (e.key === "`" && !hasSelection &&
+      ta.value[start - 1] === "`" && ta.value[start - 2] === "`") {
+    const lineStart = ta.value.lastIndexOf("\n", start - 3) + 1;
+    if (lineStart === start - 2) {
+      e.preventDefault();
+      ta.setSelectionRange(start - 2, start);
+      document.execCommand("insertText", false, "```\n\n```");
+      // Caret on the empty body line.
+      const caret = lineStart + 4; // "```\n" then position 0 on body line
+      ta.setSelectionRange(caret, caret);
+      flushEdit(ta);
+      return;
+    }
+  }
+
   const close = PAIRS[e.key];
   if (!close) return;
 
+  // Type-through: if the next char already matches the same closer, skip past it.
   if (CLOSE_SKIP.has(e.key) && !hasSelection && after === e.key) {
     e.preventDefault();
     ta.setSelectionRange(end + 1, end + 1);
     return;
+  }
+
+  // Suppress autopair where it's almost always wrong:
+  // - Apostrophes inside or right after a word ("don't", "Jack's").
+  // - Quotes/braces when the next char is alphanumeric (would orphan the closer).
+  // - `_` between word chars (most snake_case typing breaks otherwise).
+  if (!hasSelection) {
+    const isWordL = /[A-Za-z0-9]/.test(before);
+    const isWordR = /[A-Za-z0-9]/.test(after);
+    if (e.key === "'" && (isWordL || isWordR)) return;
+    if (e.key === '"' && isWordR) return;
+    if (e.key === "_" && isWordL && isWordR) return;
+    if ((e.key === "{" || e.key === "[" || e.key === "(") && isWordR && !/[\s\.,;:!?]/.test(after)) {
+      // Allow pairing before whitespace / punctuation; suppress when butting against text.
+      return;
+    }
   }
 
   e.preventDefault();
@@ -3635,7 +5311,11 @@ els.content.addEventListener("keydown", (e) => {
 els.content.addEventListener("paste", async (e) => {
   if (e.target.id !== "editor-area") return;
   const a = activeFile();
-  const items = (e.clipboardData && e.clipboardData.items) || [];
+  const cd = e.clipboardData;
+  if (!cd) return;
+
+  // 1. Image paste — save next to the doc and insert a relative ref.
+  const items = cd.items || [];
   for (const item of items) {
     if (item.kind === "file" && item.type.startsWith("image/")) {
       e.preventDefault();
@@ -3663,6 +5343,55 @@ els.content.addEventListener("paste", async (e) => {
       return;
     }
   }
+
+  const text = cd.getData("text/plain") || "";
+  const html = cd.getData("text/html") || "";
+  const ta = e.target;
+  const hasSelection = ta.selectionStart !== ta.selectionEnd;
+  const selected = hasSelection ? ta.value.slice(ta.selectionStart, ta.selectionEnd) : "";
+
+  // 2. URL over selected text → markdown link.
+  const urlOnly = text.trim();
+  const isUrl = /^https?:\/\/\S+$/i.test(urlOnly) && !/\s/.test(urlOnly);
+  if (isUrl && hasSelection && !selected.includes("\n")) {
+    e.preventDefault();
+    document.execCommand("insertText", false, `[${selected}](${urlOnly})`);
+    flushEdit(ta);
+    return;
+  }
+
+  // 3. TSV (Excel / Sheets) → markdown table.
+  // Heuristic: text contains tab characters AND ≥2 lines AND every non-empty
+  // line has the same number of cells.
+  if (text.includes("\t") && /\n/.test(text)) {
+    const rows = text.replace(/\r\n?/g, "\n").replace(/\n+$/, "").split("\n").map(r => r.split("\t"));
+    const cols = rows[0].length;
+    if (cols >= 2 && rows.every(r => r.length === cols)) {
+      const cell = c => String(c).replace(/\|/g, "\\|").replace(/\n/g, " ");
+      const header = "| " + rows[0].map(cell).join(" | ") + " |";
+      const sep    = "| " + rows[0].map(() => "---").join(" | ") + " |";
+      const body   = rows.slice(1).map(r => "| " + r.map(cell).join(" | ") + " |").join("\n");
+      e.preventDefault();
+      const md = body ? `${header}\n${sep}\n${body}\n` : `${header}\n${sep}\n`;
+      document.execCommand("insertText", false, md);
+      flushEdit(ta);
+      return;
+    }
+  }
+
+  // 4. HTML → Markdown. Prefer HTML when it carries structure (links, lists,
+  // emphasis) that would be lost if we just dropped the plain-text version.
+  if (html && /<(a|h[1-6]|ul|ol|li|strong|em|code|pre|blockquote|table|tr|td|th|img|br|p|hr|b|i)\b/i.test(html)) {
+    const md = htmlToMarkdown(html);
+    // Fall through to plain paste if conversion collapsed to ≈ plain text only.
+    if (md && md.replace(/\s+/g, " ").trim() !== text.replace(/\s+/g, " ").trim()) {
+      e.preventDefault();
+      document.execCommand("insertText", false, md);
+      flushEdit(ta);
+      return;
+    }
+  }
+  // Else: let the browser handle plain-text paste natively.
 });
 
 function syncFormatBarState() {
@@ -3710,16 +5439,122 @@ function syncFormatBarState() {
   }
 }
 
-// Typewriter scroll on caret movement.
+// Minimal HTML → Markdown converter. Targets the structure browsers / Word /
+// Google Docs / VS Code emit on copy; not a full GFM serializer.
+function htmlToMarkdown(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  // Strip Office/Word/Google Docs metadata wrappers.
+  doc.querySelectorAll("style, meta, link, script, head").forEach(n => n.remove());
+
+  const walk = (node, ctx = {}) => {
+    if (node.nodeType === 3) return node.nodeValue.replace(/\s+/g, " ");
+    if (node.nodeType !== 1) return "";
+    const tag = node.tagName.toLowerCase();
+    const inner = () => Array.from(node.childNodes).map(c => walk(c, ctx)).join("");
+
+    switch (tag) {
+      case "br":      return "\n";
+      case "hr":      return "\n\n---\n\n";
+      case "p":       return "\n\n" + inner().trim() + "\n\n";
+      case "h1": case "h2": case "h3": case "h4": case "h5": case "h6":
+        return "\n\n" + "#".repeat(+tag[1]) + " " + inner().trim() + "\n\n";
+      case "strong": case "b":
+        return "**" + inner().trim() + "**";
+      case "em": case "i":
+        return "*" + inner().trim() + "*";
+      case "del": case "s": case "strike":
+        return "~~" + inner().trim() + "~~";
+      case "code":
+        if (ctx.inPre) return inner();
+        return "`" + inner().replace(/`/g, "\\`") + "`";
+      case "pre": {
+        const codeEl = node.querySelector("code");
+        const langMatch = codeEl && (codeEl.className || "").match(/language-([\w+-]+)/i);
+        const lang = langMatch ? langMatch[1] : "";
+        const body = (codeEl ? codeEl.textContent : node.textContent || "").replace(/\n$/, "");
+        return "\n\n```" + lang + "\n" + body + "\n```\n\n";
+      }
+      case "a": {
+        const href = node.getAttribute("href") || "";
+        const label = inner().trim();
+        if (!href) return label;
+        if (!label || label === href) return `<${href}>`;
+        return `[${label}](${href})`;
+      }
+      case "img": {
+        const src = node.getAttribute("src") || "";
+        const alt = node.getAttribute("alt") || "";
+        return `![${alt}](${src})`;
+      }
+      case "blockquote": {
+        const body = inner().trim().split("\n").map(l => "> " + l).join("\n");
+        return "\n\n" + body + "\n\n";
+      }
+      case "ul": case "ol": {
+        const ordered = tag === "ol";
+        let n = 1;
+        const items = Array.from(node.children)
+          .filter(c => c.tagName.toLowerCase() === "li")
+          .map(li => {
+            const txt = walk(li, ctx).trim();
+            const marker = ordered ? (n++ + ". ") : "- ";
+            // Indent nested lines.
+            return marker + txt.replace(/\n/g, "\n  ");
+          });
+        return "\n" + items.join("\n") + "\n";
+      }
+      case "li": return inner().trim();
+      case "table": {
+        const rows = Array.from(node.querySelectorAll("tr")).map(tr =>
+          Array.from(tr.children).map(td => walk(td, ctx).trim().replace(/\|/g, "\\|").replace(/\n/g, " ")));
+        if (!rows.length) return "";
+        const cols = rows[0].length;
+        const header = "| " + rows[0].join(" | ") + " |";
+        const sep    = "| " + Array.from({ length: cols }, () => "---").join(" | ") + " |";
+        const body   = rows.slice(1).map(r => "| " + r.join(" | ") + " |").join("\n");
+        return "\n\n" + header + "\n" + sep + (body ? "\n" + body : "") + "\n\n";
+      }
+      case "th": case "td": case "tr": case "thead": case "tbody": case "tfoot":
+        return inner();
+      case "span": case "div": case "section": case "article": case "header": case "footer": case "main": case "nav":
+        return inner();
+      default:
+        return inner();
+    }
+  };
+
+  const out = Array.from(doc.body.childNodes).map(n => walk(n)).join("");
+  // Tidy: collapse 3+ blank lines, trim, decode entities the parser missed.
+  return out
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/^[ \t]+\n/gm, "\n")
+    .trim();
+}
+
+// Typewriter scroll + status-bar caret update on caret movement.
+let __statusRafPending = false;
+function refreshStatusSoon() {
+  if (__statusRafPending) return;
+  __statusRafPending = true;
+  requestAnimationFrame(() => {
+    __statusRafPending = false;
+    renderStatus();
+  });
+}
 els.content.addEventListener("keyup", (e) => {
-  if (e.target.id === "editor-area" && state.settings.typewriter) applyTypewriter();
-  if (e.target.id === "editor-area") applyFocusMode();
-  if (e.target.id === "editor-area") syncFormatBarState();
+  if (e.target.id !== "editor-area") return;
+  if (state.settings.typewriter) applyTypewriter();
+  applyFocusMode();
+  syncFormatBarState();
+  refreshStatusSoon();
 });
 els.content.addEventListener("click", (e) => {
-  if (e.target.id === "editor-area" && state.settings.typewriter) applyTypewriter();
-  if (e.target.id === "editor-area") applyFocusMode();
-  if (e.target.id === "editor-area") syncFormatBarState();
+  if (e.target.id === "editor-area") {
+    if (state.settings.typewriter) applyTypewriter();
+    applyFocusMode();
+    syncFormatBarState();
+    refreshStatusSoon();
+  }
 
   // Wikilink navigation in preview
   const wl = e.target.closest(".wikilink");
@@ -3735,6 +5570,66 @@ els.content.addEventListener("click", (e) => {
       invoke("open_file_at", { path: match.path })
         .then(file => adoptOpenedFile(file))
         .catch(() => showWlToast(`Could not open "${target}"`));
+    }
+    return;
+  }
+
+  // Copy code block content.
+  const copyBtn = e.target.closest(".code-copy");
+  if (copyBtn) {
+    e.preventDefault();
+    try {
+      const raw = decodeURIComponent(copyBtn.dataset.copy || "");
+      navigator.clipboard.writeText(raw).then(() => {
+        copyBtn.classList.add("copied");
+        copyBtn.textContent = "✓";
+        setTimeout(() => { copyBtn.classList.remove("copied"); copyBtn.textContent = "⧉"; }, 1100);
+      });
+    } catch (_) {}
+    return;
+  }
+
+  // Copy link to heading.
+  const ha = e.target.closest(".heading-anchor");
+  if (ha) {
+    e.preventDefault();
+    const a = activeFile();
+    const id = ha.dataset.headingLink;
+    const txt = a && a.path ? `${a.path}#${id}` : `#${id}`;
+    navigator.clipboard.writeText(txt).then(() => {
+      ha.classList.add("copied");
+      setTimeout(() => ha.classList.remove("copied"), 900);
+    }).catch(()=>{});
+    return;
+  }
+
+  // External link routing: open http(s):// and mailto: outside the app; let
+  // anchors with our heading-anchor scroll normally.
+  const link = e.target.closest("a[href]");
+  if (link && !link.classList.contains("heading-anchor") && !link.classList.contains("wikilink")) {
+    const href = link.getAttribute("href") || "";
+    if (/^(https?:|mailto:)/i.test(href)) {
+      e.preventDefault();
+      openUrl(href);
+      return;
+    }
+    // In-document anchor (#slug) — push to nav history then default scroll happens.
+    if (href.startsWith("#")) {
+      pushNavHistory();
+      return;
+    }
+    // Relative file path — try to open in the editor.
+    if (!/^[a-z]+:/i.test(href) && link.closest(".reader-inner")) {
+      const a = activeFile();
+      if (a && a.path && invoke) {
+        e.preventDefault();
+        const base = a.path.replace(/[^\/\\]+$/, "");
+        const candidate = (href.startsWith("/") ? href : base + href).replace(/\\/g, "/");
+        invoke("open_file_at", { path: candidate })
+          .then(file => adoptOpenedFile(file))
+          .catch(() => showWlToast(`Could not open "${href}"`));
+        return;
+      }
     }
   }
 
@@ -3761,12 +5656,201 @@ els.content.addEventListener("click", (e) => {
   }
 });
 
+// Toggle the task-list status of the source line under the caret. Works both
+// on already-task lines (flips `[ ]` ↔ `[x]`) and on bullet items (turns the
+// `- foo` into `- [ ] foo`). Bound to Ctrl+Enter from the SHORTCUTS table.
+function toggleTaskOnCurrentLine() {
+  const ta = document.getElementById("editor-area");
+  if (!ta) return;
+  const a = activeFile();
+  if (!a) return;
+  const value = ta.value;
+  const lineStart = value.lastIndexOf("\n", ta.selectionStart - 1) + 1;
+  const lineEndRaw = value.indexOf("\n", ta.selectionStart);
+  const lineEnd = lineEndRaw === -1 ? value.length : lineEndRaw;
+  const line = value.slice(lineStart, lineEnd);
+  // Already a task → flip.
+  const m1 = line.match(/^(\s*[-*+]\s+)\[([ xX])\](\s+.*)$/);
+  if (m1) {
+    const next = m1[1] + "[" + (m1[2] === " " ? "x" : " ") + "]" + m1[3];
+    ta.setSelectionRange(lineStart, lineEnd);
+    document.execCommand("insertText", false, next);
+    flushEdit(ta);
+    return;
+  }
+  // Plain bullet → promote to task.
+  const m2 = line.match(/^(\s*[-*+]\s+)(.*)$/);
+  if (m2) {
+    const next = m2[1] + "[ ] " + m2[2];
+    ta.setSelectionRange(lineStart, lineEnd);
+    document.execCommand("insertText", false, next);
+    flushEdit(ta);
+    return;
+  }
+  // Otherwise prepend a fresh task at the line's indent.
+  const indent = (line.match(/^\s*/) || [""])[0];
+  ta.setSelectionRange(lineStart, lineEnd);
+  document.execCommand("insertText", false, indent + "- [ ] " + line.slice(indent.length));
+  flushEdit(ta);
+}
+
+function moveCompletedTasksToBottom() {
+  const a = activeFile();
+  if (!a) return;
+  const lines = a.content.split("\n");
+  const completed = [];
+  const remaining = [];
+  let inFence = false;
+  for (const ln of lines) {
+    if (/^```/.test(ln)) { inFence = !inFence; remaining.push(ln); continue; }
+    if (!inFence && /^\s*[-*+]\s+\[[xX]\]\s/.test(ln)) completed.push(ln);
+    else remaining.push(ln);
+  }
+  if (!completed.length) { showWlToast("No completed tasks."); return; }
+  const sep = remaining[remaining.length - 1] === "" ? "" : "\n";
+  a.content = remaining.join("\n") + sep + "\n## Done\n\n" + completed.join("\n") + "\n";
+  a.dirty = true;
+  const ta = document.getElementById("editor-area");
+  if (ta) ta.value = a.content;
+  scheduleHighlight();
+  schedulePreviewRender();
+  showWlToast(`Moved ${completed.length} completed task${completed.length === 1 ? "" : "s"} to "## Done".`);
+}
+
+// Find citation references in the source. Matches `@key`, `[@key]`, and
+// `[@key1; @key2]`. Skips fenced code, raw HTML, and email-like patterns.
+function citationReferencesIn(src) {
+  const out = [];
+  let inFence = false;
+  const lines = src.split("\n");
+  let offset = 0;
+  for (const ln of lines) {
+    if (/^```/.test(ln)) { inFence = !inFence; offset += ln.length + 1; continue; }
+    if (!inFence) {
+      const re = /(^|[^A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_:\-]*)/g;
+      let m;
+      while ((m = re.exec(ln))) {
+        out.push({ key: m[2], lineIdx: offset, lineNo: lines.indexOf(ln) + 1 /* approximate */ });
+      }
+    }
+    offset += ln.length + 1;
+  }
+  return out;
+}
+
+function countCitations(src) {
+  const refs = citationReferencesIn(src);
+  let unknown = 0;
+  const seen = new Set();
+  for (const r of refs) {
+    if (!__bibByKey.has(r.key)) unknown++;
+    seen.add(r.key);
+  }
+  return { total: refs.length, unique: seen.size, unknown };
+}
+
+function countTasks(src) {
+  let total = 0, done = 0;
+  let inFence = false;
+  for (const ln of src.split("\n")) {
+    if (/^```/.test(ln)) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    const m = ln.match(/^\s*[-*+]\s+\[([ xX])\]/);
+    if (!m) continue;
+    total++;
+    if (m[1].toLowerCase() === "x") done++;
+  }
+  return { total, done };
+}
+
+// Toggle a preview-rendered task-list checkbox by editing the matching source line.
+function handleTaskCheckboxClick(cb) {
+  const a = activeFile();
+  if (!a) return;
+  // Find this checkbox's index among all preview task-list checkboxes.
+  const all = Array.from(document.querySelectorAll('.reader-inner input[type="checkbox"]'));
+  const idx = all.indexOf(cb);
+  if (idx === -1) return;
+  // Walk the source for the same N-th task-list line.
+  const lines = a.content.split("\n");
+  let seen = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s*[-*+]\s+)\[([ xX])\](\s+.*)$/);
+    if (!m) continue;
+    if (seen === idx) {
+      const next = m[2] === " " ? "x" : " ";
+      lines[i] = m[1] + "[" + next + "]" + m[3];
+      a.content = lines.join("\n");
+      a.dirty = true;
+      const ta = document.getElementById("editor-area");
+      if (ta) ta.value = a.content;
+      scheduleHighlight();
+      schedulePreviewRender();
+      onAfterEdit();
+      return;
+    }
+    seen++;
+  }
+}
+
+// ---------- Navigation history (heading clicks / palette jumps) ----------
+function pushNavHistory(entry) {
+  const a = activeFile();
+  if (!a) return;
+  const reader = document.querySelector(".reader");
+  const e = entry || {
+    fileId: a.id,
+    path: a.path,
+    mode: state.mode,
+    scroll: reader ? reader.scrollTop : 0,
+  };
+  state.navHistory.push(e);
+  if (state.navHistory.length > 50) state.navHistory.shift();
+  state.navFuture = [];
+}
+function navBack() {
+  if (!state.navHistory.length) return;
+  const cur = {
+    fileId: state.activeId,
+    path: activeFile() && activeFile().path,
+    mode: state.mode,
+    scroll: (document.querySelector(".reader") || {}).scrollTop || 0,
+  };
+  state.navFuture.push(cur);
+  const prev = state.navHistory.pop();
+  applyNavEntry(prev);
+}
+function navForward() {
+  if (!state.navFuture.length) return;
+  const cur = {
+    fileId: state.activeId,
+    path: activeFile() && activeFile().path,
+    mode: state.mode,
+    scroll: (document.querySelector(".reader") || {}).scrollTop || 0,
+  };
+  state.navHistory.push(cur);
+  const next = state.navFuture.pop();
+  applyNavEntry(next);
+}
+function applyNavEntry(entry) {
+  if (!entry) return;
+  const f = state.files.find(x => x.id === entry.fileId)
+        || (entry.path && state.files.find(x => x.path === entry.path));
+  if (f) setActive(f.id);
+  if (entry.mode) setMode(entry.mode);
+  requestAnimationFrame(() => {
+    const reader = document.querySelector(".reader");
+    if (reader && typeof entry.scroll === "number") reader.scrollTop = entry.scroll;
+  });
+}
+
 // Find bar
 let __findHighlightTimer = null;
 els.findInput.addEventListener("input", (e) => {
   state.findText = e.target.value;
   clearTimeout(__findHighlightTimer);
   __findHighlightTimer = setTimeout(highlightFind, 50);
+  saveSessionThrottled();
 });
 
 // Keyboard
@@ -3800,6 +5884,10 @@ const SHORTCUTS = [
   { combo: "Mod+Shift+S",   cmdId: "save-as",        label: "Save As",                run: () => saveAs() },
   { combo: "Mod+N",         cmdId: "new",            label: "New file",               run: () => createBlank() },
   { combo: "Mod+W",         cmdId: "close",          label: "Close tab",              run: () => state.activeId && closeTab(state.activeId) },
+  { combo: "Mod+Shift+T",   cmdId: "reopen-closed",  label: "Reopen closed tab",      run: () => reopenClosedTab() },
+  { combo: "Alt+Left",      cmdId: "nav-back",       label: "Navigate back",          run: () => navBack() },
+  { combo: "Alt+Right",     cmdId: "nav-forward",    label: "Navigate forward",       run: () => navForward() },
+  { combo: "Mod+Enter",     cmdId: "toggle-task",    label: "Toggle task on current line", run: () => toggleTaskOnCurrentLine() },
   { combo: "Mod+,",         cmdId: "settings",         label: "Settings panel",           run: () => toggleSettings() },
   { combo: "Mod+P",         cmdId: "print",          label: "Print / Export PDF",     run: () => printDocument() },
   { combo: "Mod+Shift+P",   cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
@@ -3913,8 +6001,9 @@ window.addEventListener("keydown", (e) => {
     else if (e.key === "Enter") {
       e.preventDefault();
       const cmd = __palFiltered[__palIndex];
+      if (!cmd || cmd._disabled) return;
       togglePalette(false);
-      if (cmd) cmd.run();
+      runPaletteCommand(cmd);
     } else if (e.key === "Escape") {
       togglePalette(false);
     }
@@ -3923,16 +6012,31 @@ window.addEventListener("keydown", (e) => {
     const row = e.target.closest("[data-pal]");
     if (!row) return;
     const cmd = __palFiltered[+row.dataset.pal];
+    if (!cmd || cmd._disabled) return;
     togglePalette(false);
-    if (cmd) cmd.run();
+    runPaletteCommand(cmd);
   });
 })();
+
+function runPaletteCommand(cmd) {
+  try { cmd.run(); }
+  finally {
+    // Track MRU: move to front, cap to 12.
+    const r = (state.settings.paletteRecent || []).filter(id => id !== cmd.id);
+    r.unshift(cmd.id);
+    state.settings.paletteRecent = r.slice(0, 12);
+    state.settings.paletteRecentQuery = (els.paletteInput && els.paletteInput.value) || "";
+    saveSettings();
+  }
+}
 
 // ---------- Actions ----------
 function setMode(m) {
   if (state.mode === m) return;
   saveScrollPos();
   state.mode = m;
+  const a = activeFile();
+  if (a && a.path) writeTabState(a, { mode: m });
   renderContent();
   renderTabs();
   applySettings();
@@ -3942,6 +6046,7 @@ function setMode(m) {
   restoreScrollPos();
   // Replace controls only make sense when there's a textarea.
   if (state.findOpen) toggleFind(true);
+  saveSessionThrottled();
 }
 
 function setActive(id) {
@@ -3951,11 +6056,20 @@ function setActive(id) {
   if (!state.openTabs.includes(id)) state.openTabs.push(id);
   state.activeHeading = null;
   resetSessionState();
+  // Apply per-file mode override (only when explicitly saved for that file).
+  const f = activeFile();
+  if (f && f.path) {
+    const st = readTabState(f);
+    if (st && st.mode && st.mode !== state.mode &&
+        (st.mode === "view" || st.mode === "split" || st.mode === "edit")) {
+      state.mode = st.mode;
+    }
+  }
   renderAll();
   watchActive();
   attachScrollSync();
   restoreScrollPos();
-  saveSession();
+  saveSessionThrottled();
 }
 
 async function closeTab(id) {
@@ -3977,12 +6091,18 @@ async function closeTab(id) {
   if (state.activeId === id) {
     state.activeId = state.openTabs[state.openTabs.length - 1] || null;
   }
+  // Remember the closed path so "Reopen Closed Tab" (batch 4) can pop it back.
+  if (f && f.path) {
+    state.closedTabStack.push({ path: f.path, name: f.name });
+    if (state.closedTabStack.length > 20) state.closedTabStack.shift();
+  }
   // Drop unsaved-without-path files when closed.
   if (f && !state.openTabs.includes(id) && !f.path) {
     state.files = state.files.filter(x => x.id !== id);
   }
   saveSession();
   renderAll();
+  saveSessionThrottled();
 }
 
 function createBlank() {
@@ -4009,8 +6129,31 @@ function toggleFind(force) {
   const hasEditor = state.mode === "edit" || state.mode === "split";
   els.findbar.classList.toggle("with-replace", state.findOpen && hasEditor);
   renderTabs();
-  if (state.findOpen) els.findInput.focus();
-  else { clearFindHighlights(); els.findCount.textContent = "—"; }
+  if (state.findOpen) {
+    // Prefill from selection if any, else fall back to last query.
+    const ta = document.getElementById("editor-area");
+    if (ta && ta.selectionStart !== ta.selectionEnd) {
+      const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+      if (sel && !sel.includes("\n")) state.findText = sel;
+    }
+    els.findInput.value = state.findText || "";
+    els.findInput.focus();
+    els.findInput.select();
+    document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
+    document.getElementById("btn-find-case").classList.toggle("active", state.findCase);
+    document.getElementById("btn-find-whole").classList.toggle("active", state.findWhole);
+    if (state.findText) highlightFind();
+  }
+  else {
+    clearFindHighlights();
+    els.findCount.textContent = "—";
+    // Return focus to the editor so typing continues naturally.
+    const ta = document.getElementById("editor-area");
+    if (ta) {
+      try { ta.focus({ preventScroll: true }); } catch (_) { ta.focus(); }
+    }
+  }
+  saveSessionThrottled();
 }
 
 // ---------- Find / Replace in edit-mode textarea ----------
@@ -4018,10 +6161,12 @@ function buildFindRegex() {
   const needle = state.findText;
   if (!needle) return null;
   try {
-    const pattern = state.findRegex
+    let pattern = state.findRegex
       ? needle
       : needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return new RegExp(pattern, "gi");
+    if (state.findWhole && !state.findRegex) pattern = "\\b" + pattern + "\\b";
+    const flags = state.findCase ? "g" : "gi";
+    return new RegExp(pattern, flags);
   } catch (_) {
     return null; // invalid regex — silently ignore
   }
@@ -4195,6 +6340,7 @@ function clearFindHighlights() {
 }
 
 function jumpToHeading(id) {
+  pushNavHistory();
   const el = document.querySelector(`.reader-inner [id="${cssEscape(id)}"]`);
   if (!el) return;
   const reader = el.closest(".reader");
@@ -4202,7 +6348,8 @@ function jumpToHeading(id) {
   const readerRect = reader.getBoundingClientRect();
   const elRect = el.getBoundingClientRect();
   const scrollTarget = reader.scrollTop + elRect.top - readerRect.top - 48;
-  reader.scrollTo({ top: Math.max(0, scrollTarget), behavior: "smooth" });
+  const prefersReduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  reader.scrollTo({ top: Math.max(0, scrollTarget), behavior: prefersReduced ? "auto" : "smooth" });
   state.activeHeading = id;
   renderOutline();
 }
@@ -4223,25 +6370,92 @@ async function saveActive(opts) {
   const silent = opts && opts.silent;
   const a = activeFile();
   if (!a || !invoke) return;
+  a._saveState = "saving";
+  a._saveError = null;
+  renderStatus();
   try {
     let path = a.path;
     if (!path) {
-      if (silent) return; // never pop dialogs from autosave
+      if (silent) { a._saveState = "idle"; renderStatus(); return; }
       path = await invoke("pick_save_path", { defaultName: a.name });
-      if (!path) return;
+      if (!path) { a._saveState = "idle"; renderStatus(); return; }
       a.path = path;
       a.name = path.split(/[\\/]/).pop();
     }
-    await invoke("save_file", { path, content: a.content });
+    muteExternalChange();
+    await invoke("save_file", { path, content: a.content, eol: a.eol || "lf", bom: !!a.bom });
     a.dirty = false;
     _lastSaveTime = Date.now();
+    a._saveState = "saved";
+    a._savedAt = Date.now();
     pushRecent(a.path, a.name);
     watchActive();
-    saveSession();
+    saveSessionThrottled();
     renderTitle(); renderTabs(); renderStatus(); renderSidebar();
   } catch (err) {
     console.error("save failed", err);
+    a._saveState = "failed";
+    a._saveError = classifySaveError(err);
+    renderTitle(); renderTabs(); renderStatus();
+    if (!silent) showSaveErrorDialog(a, err);
   }
+}
+
+function classifySaveError(err) {
+  const msg = String(err && err.message ? err.message : err).toLowerCase();
+  if (msg.includes("permission denied") || msg.includes("eacces")) return "permission";
+  if (msg.includes("no such file") || msg.includes("not found") || msg.includes("enoent")) return "missing";
+  if (msg.includes("read-only") || msg.includes("erofs")) return "readonly";
+  if (msg.includes("no space") || msg.includes("enospc")) return "disk-full";
+  return "other";
+}
+
+function showSaveErrorDialog(file, err) {
+  const reason = file._saveError || "other";
+  const help = {
+    "permission": "The OS denied write access. Check that the file isn't read-only and you own the directory.",
+    "missing":    "The file or its parent directory no longer exists — it may have been moved or deleted.",
+    "readonly":   "The file system is mounted read-only.",
+    "disk-full":  "There's no free disk space on this volume.",
+    "other":      "An unexpected error occurred while saving.",
+  }[reason];
+  const details = String(err && err.message ? err.message : err);
+  document.querySelector(".save-error-overlay")?.remove();
+  const ov = document.createElement("div");
+  ov.className = "save-error-overlay";
+  ov.innerHTML = `
+    <div class="save-error-box" role="alertdialog" aria-label="Save failed">
+      <div class="save-error-head">
+        <h3>Save failed</h3>
+      </div>
+      <div class="save-error-msg">${escapeHtml(help)}</div>
+      <pre class="save-error-details">${escapeHtml(details)}</pre>
+      <div class="save-error-actions">
+        <button class="btn" data-act="retry">Retry</button>
+        <button class="btn ghost" data-act="save-as">Save As…</button>
+        <button class="btn ghost" data-act="reveal">Reveal folder</button>
+        <button class="btn ghost" data-act="copy">Copy error</button>
+        <button class="btn ghost" data-act="cancel">Cancel</button>
+      </div>
+    </div>`;
+  document.body.append(ov);
+  const close = () => ov.remove();
+  ov.addEventListener("click", async (e) => {
+    if (e.target === ov) return close();
+    const a = e.target.closest("[data-act]");
+    if (!a) return;
+    switch (a.dataset.act) {
+      case "retry":    close(); saveActive(); break;
+      case "save-as":  close(); saveAs(); break;
+      case "reveal":
+        if (invoke && file.path) await invoke("reveal_in_os", { path: file.path }).catch(()=>{});
+        close(); break;
+      case "copy":     navigator.clipboard.writeText(details).catch(()=>{}); close(); break;
+      case "cancel":   close(); break;
+    }
+  });
+  const onKey = (e) => { if (e.key === "Escape") { close(); document.removeEventListener("keydown", onKey); } };
+  document.addEventListener("keydown", onKey);
 }
 
 // ---------- Helpers ----------
@@ -4273,6 +6487,50 @@ const _STATIC_CMDS = [
   { id: "save-as",  label: "File: Save As…",      kw: "save as new path", run: () => saveAs() },
   { id: "new",      label: "File: New",           kw: "new untitled blank", run: () => createBlank() },
   { id: "close",    label: "File: Close tab",     kw: "close", run: () => state.activeId && closeTab(state.activeId) },
+  { id: "close-others", label: "File: Close other tabs",       kw: "close others", run: () => state.activeId && closeOtherTabs(state.activeId) },
+  { id: "close-right",  label: "File: Close tabs to the right", kw: "close right", run: () => state.activeId && closeTabsToRight(state.activeId) },
+  { id: "reopen-closed", label: "File: Reopen closed tab",     kw: "reopen closed undo", run: () => reopenClosedTab() },
+  { id: "nav-back",      label: "Navigate: Back",              kw: "back navigation history", run: () => navBack() },
+  { id: "nav-forward",   label: "Navigate: Forward",           kw: "forward navigation history", run: () => navForward() },
+  { id: "cite-refresh",  label: "Citations: Refresh from .bib", kw: "citation bib refresh keys",
+    run: () => refreshBibIndex().then(() => showWlToast(`Loaded ${__bibIndex.length} citation key${__bibIndex.length === 1 ? "" : "s"}.`)) },
+  { id: "toggle-task",   label: "Tasks: Toggle on current line", kw: "task toggle check checkbox", run: () => toggleTaskOnCurrentLine() },
+  { id: "move-done",     label: "Tasks: Move completed to bottom", kw: "tasks completed done move sort", run: () => moveCompletedTasksToBottom() },
+  { id: "copy-md-link",  label: "Copy: Markdown link to current file", kw: "copy link markdown current",
+    run: () => {
+      const a = activeFile();
+      if (!a) return;
+      const stem = a.name.replace(/\.[^.]+$/, "");
+      const target = a.path || a.name;
+      navigator.clipboard.writeText(`[${stem}](${target})`).then(() => showWlToast("Copied markdown link"));
+    } },
+  { id: "copy-wikilink", label: "Copy: Wikilink to current file",      kw: "copy wikilink current",
+    run: () => {
+      const a = activeFile();
+      if (!a) return;
+      const stem = a.name.replace(/\.[^.]+$/, "");
+      navigator.clipboard.writeText(`[[${stem}]]`).then(() => showWlToast("Copied wikilink"));
+    } },
+  { id: "clear-recents", label: "Recent: Clear list",          kw: "clear recents history", run: () => clearRecents() },
+  { id: "prune-recents", label: "Recent: Remove missing files",  kw: "prune recents missing", run: () => {
+      const n = pruneMissingRecents();
+      showWlToast(n ? `Removed ${n} missing file${n === 1 ? "" : "s"}.` : "No missing files in recents.");
+    } },
+  { id: "reveal-current",label: "File: Reveal current in sidebar", kw: "reveal sidebar locate", run: () => {
+      const a = activeFile();
+      if (!a || !a.path || !state.folder) return;
+      const dirs = a.path.replace(/[^\/\\]+$/, "").split(/[\/\\]/).filter(Boolean);
+      let acc = "";
+      for (const d of dirs) {
+        acc = acc ? acc + "/" + d : "/" + d;
+        if (state.folder.expanded) state.folder.expanded.add(acc);
+      }
+      // Path on Windows may not start with "/" — fall back to expanding by prefix match.
+      if (state.folder.expanded) state.folder.expanded.add(state.folder.path);
+      renderSidebar();
+      const row = els.sidebar.querySelector(`[data-open-path="${cssEscape(a.path)}"]`);
+      if (row) row.scrollIntoView({ block: "center" });
+    } },
   { id: "tab-next", label: "File: Next tab",      kw: "next tab", run: () => cycleTab(+1) },
   { id: "tab-prev", label: "File: Previous tab",  kw: "previous tab", run: () => cycleTab(-1) },
   { id: "open-folder", label: "File: Open folder…", kw: "folder directory open",
@@ -4473,10 +6731,53 @@ function insertAtCursor(textRaw) {
 function wrapSelection(prefix, suffix) {
   const ta = ensureEditorFocus();
   if (!ta) return;
-  const start = ta.selectionStart, end = ta.selectionEnd;
-  const sel = ta.value.slice(start, end);
+  let start = ta.selectionStart, end = ta.selectionEnd;
+  const value = ta.value;
+
+  // 1. Toggle: if the selection is already wrapped on the inside, unwrap.
+  if (end - start >= prefix.length + suffix.length) {
+    const head = value.slice(start, start + prefix.length);
+    const tail = value.slice(end - suffix.length, end);
+    if (head === prefix && tail === suffix) {
+      const inner = value.slice(start + prefix.length, end - suffix.length);
+      ta.value = value.slice(0, start) + inner + value.slice(end);
+      ta.setSelectionRange(start, start + inner.length);
+      flushEdit(ta);
+      return;
+    }
+  }
+  // 2. Toggle: if the selection is wrapped on the outside (markers just outside).
+  if (start >= prefix.length && end + suffix.length <= value.length) {
+    const head = value.slice(start - prefix.length, start);
+    const tail = value.slice(end, end + suffix.length);
+    if (head === prefix && tail === suffix) {
+      ta.value = value.slice(0, start - prefix.length) + value.slice(start, end) + value.slice(end + suffix.length);
+      ta.setSelectionRange(start - prefix.length, end - prefix.length);
+      flushEdit(ta);
+      return;
+    }
+  }
+
+  // 3. Don't swallow surrounding whitespace — push markers inwards.
+  let sel = value.slice(start, end);
+  const leading = sel.match(/^\s+/);
+  const trailing = sel.match(/\s+$/);
+  if (leading) { start += leading[0].length; }
+  if (trailing) { end -= trailing[0].length; }
+  sel = value.slice(start, end);
+
+  // 4. Empty selection: insert markers and place caret between them.
+  if (start === end) {
+    const insert = prefix + suffix;
+    ta.value = value.slice(0, start) + insert + value.slice(end);
+    const caret = start + prefix.length;
+    ta.setSelectionRange(caret, caret);
+    flushEdit(ta);
+    return;
+  }
+
   const out = prefix + sel + suffix;
-  ta.value = ta.value.slice(0, start) + out + ta.value.slice(end);
+  ta.value = value.slice(0, start) + out + value.slice(end);
   ta.setSelectionRange(start + prefix.length, start + prefix.length + sel.length);
   flushEdit(ta);
 }
@@ -4746,10 +7047,13 @@ function switcherFiles() {
   const seen = new Set();
 
   for (const id of state.openTabs) {
-    const f = state.files[id];
+    const f = state.files.find(x => x.id === id);
     if (f && f.path) {
-      result.push({ path: f.path, name: f.name, open: true });
+      result.push({ path: f.path, name: f.name, open: true, dirty: f.dirty });
       seen.add(f.path);
+    } else if (f && !f.path) {
+      // Surface unsaved drafts too so the switcher can jump back to them.
+      result.push({ path: null, name: f.name, open: true, dirty: f.dirty, id: f.id });
     }
   }
 
@@ -4799,8 +7103,9 @@ function renderSwitcher(query) {
   els.switcherList.innerHTML = __swFiltered.slice(0, 50).map((f, i) => `
     <div class="sw-item${i === __swIndex ? " active" : ""}" data-sw-idx="${i}">
       <span class="sw-name">${escapeHtml(f.name)}</span>
+      ${f.dirty ? '<span class="sw-badge dirty" title="Unsaved">•</span>' : ''}
       ${f.open ? '<span class="sw-badge">open</span>' : ''}
-      <span class="sw-path">${escapeHtml(f.path)}</span>
+      <span class="sw-path">${escapeHtml(f.path || "(unsaved)")}</span>
     </div>
   `).join("");
 }
@@ -4931,7 +7236,7 @@ els.switcherInput.addEventListener("keydown", (e) => {
   }
   if (e.key === "Enter") {
     const f = __swFiltered[__swIndex];
-    if (f) { openRecent(f.path); toggleSwitcher(false); }
+    if (f) { switcherActivate(f); toggleSwitcher(false); }
     return;
   }
 });
@@ -4940,8 +7245,21 @@ els.switcherList.addEventListener("click", (e) => {
   const item = e.target.closest("[data-sw-idx]");
   if (!item) return;
   const f = __swFiltered[parseInt(item.dataset.swIdx, 10)];
-  if (f) { openRecent(f.path); toggleSwitcher(false); }
+  if (f) { switcherActivate(f); toggleSwitcher(false); }
 });
+
+function switcherActivate(entry) {
+  if (entry.id) {
+    // Path-less draft already in the buffer — just switch to it.
+    setActive(entry.id);
+    return;
+  }
+  if (entry.open) {
+    const f = state.files.find(x => x.path === entry.path);
+    if (f) { setActive(f.id); return; }
+  }
+  openRecent(entry.path);
+}
 
 function renderPalette(query) {
   __palFiltered = filterCommands(query);
@@ -4954,7 +7272,7 @@ function renderPalette(query) {
   list.innerHTML = __palFiltered.map((c, i) => {
     const sc = c.shortcut || shortcutFor(c.id);
     return `
-      <div class="palette-row${i === __palIndex ? " active" : ""}" data-pal="${i}">
+      <div class="palette-row${i === __palIndex ? " active" : ""}${c._disabled ? " disabled" : ""}" data-pal="${i}">
         <span class="palette-row-label">${escapeHtml(c.label)}</span>
         ${c.custom ? `<span class="palette-row-tag">custom</span>` : ""}
         ${sc ? `<span class="palette-row-kbd">${escapeHtml(sc)}</span>` : ""}
@@ -4966,15 +7284,78 @@ function renderPalette(query) {
   if (active) active.scrollIntoView({ block: "nearest" });
 }
 
+// Command synonyms — alternative search terms that pull related commands to
+// the top. The text gets stitched into each match's haystack so fuzzyScore
+// can hit them. Map key = a phrase (or word) the user might type, value = an
+// array of substrings to match against command label/keywords.
+const COMMAND_SYNONYMS = {
+  "zen":         ["distraction", "chrome"],
+  "focus":       ["distraction", "focus mode"],
+  "toc":         ["table of contents"],
+  "rename":      ["save as"],
+  "preferences": ["settings"],
+  "pref":        ["settings"],
+  "config":      ["settings"],
+  "format":      ["bold", "italic", "code", "strike"],
+  "files":       ["sidebar", "folder"],
+  "explorer":    ["sidebar"],
+  "shortcut":    ["palette"],
+  "wrap":        ["bold", "italic"],
+  "trash":       ["delete", "close"],
+  "indent":      ["gutter"],
+};
+
+function applySynonyms(needle) {
+  const extras = [];
+  for (const [k, vs] of Object.entries(COMMAND_SYNONYMS)) {
+    if (needle.includes(k)) extras.push(...vs);
+  }
+  return extras;
+}
+
+function commandAvailable(c) {
+  const a = activeFile();
+  const hasPath = !!(a && a.path);
+  switch (c.id) {
+    case "save":          return !!a && (!!a.path || (a && a.dirty));
+    case "save-as":       return !!a;
+    case "close":
+    case "close-others":
+    case "close-right":   return !!a;
+    case "reopen-closed": return state.closedTabStack.length > 0;
+    case "reload":        return hasPath;
+    case "open-folder":   return true;
+    default:              return true;
+  }
+}
+
 function filterCommands(q) {
   const all = allCommands();
   const needle = q.trim().toLowerCase();
-  if (!needle) return all;
+  const recent = state.settings.paletteRecent || [];
+  const recentIdx = new Map(recent.map((id, i) => [id, recent.length - i])); // higher = more recent
+
+  if (!needle) {
+    // Empty query: surface recents first (in MRU order), then the static list.
+    const recentCmds = recent
+      .map(id => all.find(c => c.id === id))
+      .filter(Boolean);
+    const rest = all.filter(c => !recentIdx.has(c.id));
+    return [...recentCmds, ...rest].map(c => ({ ...c, _disabled: !commandAvailable(c) }));
+  }
+
+  const synExtras = applySynonyms(needle).join(" ");
   return all
-    .map(c => ({ cmd: c, score: fuzzyScore(needle, (c.label + " " + (c.kw || "")).toLowerCase()) }))
+    .map(c => {
+      const hay = (c.label + " " + (c.kw || "") + " " + synExtras).toLowerCase();
+      let score = fuzzyScore(needle, hay);
+      // Recent bonus: give recently-run commands a leg up when they're tied.
+      if (score !== -Infinity && recentIdx.has(c.id)) score += 5 + recentIdx.get(c.id);
+      return { cmd: c, score };
+    })
     .filter(x => x.score !== -Infinity)
     .sort((a, b) => b.score - a.score)
-    .map(x => x.cmd);
+    .map(x => ({ ...x.cmd, _disabled: !commandAvailable(x.cmd) }));
 }
 
 // Subsequence fuzzy match: every char in `needle` must appear in `hay` in
@@ -5712,14 +8093,63 @@ function ensureVimBar() {
 
 // ---------- Boot ----------
 restoreDrafts();
-restoreSession().then(async () => {
+
+// Restore session: re-open paths that were open last time, restore find state.
+async function restoreSession() {
+  const sess = loadSession();
+  if (!sess || !state.settings.restoreSession) return;
+  if (sess.findText) state.findText = sess.findText;
+  if (sess.mode === "view" || sess.mode === "split" || sess.mode === "edit") {
+    state.mode = sess.mode;
+  }
+  const paths = Array.isArray(sess.openPaths) ? sess.openPaths : [];
+  for (const p of paths) {
+    try {
+      const file = await invoke("open_file_at", { path: p });
+      // Reuse adoptOpenedFile bookkeeping but bypass the activeId-forcing logic;
+      // we'll set the active path explicitly afterwards.
+      const existing = state.files.find(f => f.path === file.path);
+      if (existing) {
+        existing.content = file.content;
+        existing.dirty = false;
+        if (!state.openTabs.includes(existing.id)) state.openTabs.push(existing.id);
+      } else {
+        const f = newFile({ name: file.name, path: file.path, content: file.content });
+        if (file.path && (state.settings.pinnedPaths || []).includes(file.path)) f.pinned = true;
+        state.files.push(f);
+        state.openTabs.push(f.id);
+      }
+    } catch (_) {
+      // File moved or deleted — silently drop from the session list.
+    }
+  }
+  if (sess.activePath) {
+    const a = state.files.find(f => f.path === sess.activePath);
+    if (a) state.activeId = a.id;
+  } else if (state.openTabs.length) {
+    state.activeId = state.openTabs[state.openTabs.length - 1];
+  }
+}
+
+restoreSession().finally(async () => {
   await openWelcome();
   initMermaid();
   renderAll();
   watchActive();
   attachScrollSync();
   scheduleMermaid();
+  restoreScrollPos();
+
+  // Refresh the saved-Xs-ago indicator (from main) every 20 s.
   setInterval(() => { if (_lastSaveTime) renderStatus(); }, 20000);
+
+  if (state.findText) {
+    els.findInput.value = state.findText;
+  }
+  document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
+  document.getElementById("btn-find-case").classList.toggle("active", state.findCase);
+  document.getElementById("btn-find-whole").classList.toggle("active", state.findWhole);
+
   loadCustomFonts().then(() => {
     applySettings();
     if (state.settingsOpen) renderSettings();
@@ -5729,4 +8159,15 @@ restoreSession().then(async () => {
       console.warn("could not restore folder", state.settings.folderRoot, err)
     );
   }
+  // Background: detect missing recent files and dim them.
+  probeRecents();
+});
+
+// Save session opportunistically before unload as a final flush.
+window.addEventListener("beforeunload", () => {
+  try {
+    saveScrollPos();
+    saveSessionNow();
+    if (__tabStateTimer) { clearTimeout(__tabStateTimer); localStorage.setItem("jmg.tabstate", JSON.stringify(__tabState)); }
+  } catch (_) {}
 });

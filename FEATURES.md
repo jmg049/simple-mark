@@ -157,3 +157,129 @@
 | `Ctrl+,` | Settings panel |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Font size up / down / reset |
 | `Alt+R` | Toggle regex in Find |
+| `Ctrl+Shift+T` | Reopen closed tab |
+| `Ctrl+Enter` | Toggle task on current line |
+| `Alt+Left` / `Alt+Right` | Jump back / forward in nav history |
+
+---
+
+## New on this branch
+
+This is a quick index of features added on top of the baseline above. For depth, see `NEW_FEATURES.md`.
+
+### Session & layout
+
+- Re-open last session's tabs, per-file view mode, cursor, selection, and scroll position
+- Resizable sidebar / outline (drag the edge) and split-pane divider (drag the centre rule)
+- Window size + position restored on launch; titlebar double-click maximises; right-click → Minimize / Maximize / Close
+
+### Tabs
+
+- Middle-click closes a tab; auxclick safe-skips pinned tabs
+- Context menu: Pin / Close / Close others / Close to the right / Reopen closed (with counts)
+- Wheel-to-scroll on the tab strip; active tab auto-scrolled into view
+
+### File tree affordances (right-click)
+
+- New file, new folder, rename (offers to update links + wikilinks), duplicate, move-to-trash (recoverable)
+- Reveal in file manager, copy absolute / relative path, copy markdown link, copy wikilink
+- Collapse all folders, refresh folder
+
+### Recents
+
+- Missing files dimmed in the sidebar with a "missing" tag
+- `Recent: Clear list` and `Recent: Remove missing files` palette commands
+- Grouped by current workspace folder (an "Other folders" subhead for the rest)
+
+### Editor typing
+
+- Enter continues bullet, numbered, task list, and blockquote lines; exits on an empty marker
+- Auto-pair gains `{}`, `"`, `'` with smart suppression (apostrophes / `snake_case`)
+- Type-through close characters; backspace deletes the pair
+- Triple-backtick at line start expands to a fenced block
+- Bold / Italic / Code / Strike toggle (unwrap on re-fire, trim surrounding whitespace)
+
+### Smart paste
+
+- URL over selection → markdown link
+- TSV / Excel / Sheets → markdown table
+- Browser / Word HTML → markdown via DOMParser
+
+### Find panel
+
+- Case-sensitive (`Aa`) and whole-word (`ab|`) toggles, persisted
+- Find query persists across sessions and prefills from the current selection
+- Esc closes and returns focus to the editor
+
+### Status bar (clickable surfaces)
+
+- Live `Ln / Col` and selected-word count
+- Heading breadcrumb of the caret position
+- Save state pill (`Saving…` / `Saved <ago>` / red `Save failed`) with last-saved timestamp
+- `LF` / `CRLF` and `UTF-8` / `UTF-8 (BOM)` chips — click to toggle (and preserved through saves)
+- Task counter (`☑ done / total`), citation counter (`@ N` with unknowns flagged), word-count → doc-stats modal
+- Lint indicator with per-severity counts
+
+### Save UX
+
+- Detailed save errors classified (permission / missing / read-only / disk-full) with Retry / Save As / Reveal folder / Copy error
+- Self-write mute keeps the file-watcher from firing on our own saves
+- Large file (> 20 MB) prompts before opening
+
+### External-change handling
+
+- 4-way conflict dialog: Reload / Keep editor / Compare (inline diff) / Save editor as copy
+- Esc defaults to Keep — work is never silently overwritten
+- Byte-identical "changes" suppressed
+
+### Preview
+
+- Heading-anchor scroll sync in split mode (not proportional)
+- Code-block copy buttons (hover); heading copy-link affordance (hover)
+- External links route through the OS opener; relative paths open as editor tabs
+- Task checkboxes in preview flip the matching source line
+- Resilient Mermaid: per-diagram catch, error + source shown for failures
+- `<script>` stripped and `<style>` scoped out of preview HTML
+
+### Outline + navigation
+
+- Per-file collapsible parent headings, filter input, active-heading highlight on scroll
+- Jump history (`Alt+Left` / `Alt+Right`) for outline clicks, wikilinks, anchors
+- `File: Reveal current in sidebar` expands ancestors and scrolls to the active file
+
+### Frontmatter
+
+- Tolerant ordered parser (scalars, quoted strings, inline + block lists)
+- Lint: missing close fence, duplicate keys, non-ISO dates, non-boolean `draft`
+- Key autocomplete (title, tags, date, slug, author, draft, description, …)
+
+### Citations
+
+- `.bib` files in the open folder are auto-indexed (`@type{key, …}` records)
+- `@key` autocomplete with Author — Title · Year
+- Status bar citation count; unknown keys flagged + linted
+- `Citations: Refresh from .bib` palette command
+
+### Tasks
+
+- `Ctrl+Enter` toggles / promotes a task on the current line
+- `Tasks: Move completed to bottom` command groups checked items under `## Done`
+- Status bar pill turns accent-coloured when all tasks are done
+
+### Linter
+
+- Severity tiers (error / warning / info)
+- New rules: duplicate headings, heading-level skips, missing image alt, undefined reference links, trailing-spaces hard breaks, table column mismatches
+- Gutter dots for lined-with-lint lines (when the gutter is enabled)
+
+### Theme & typography
+
+- Live theme preview in Settings → Appearance (headings / text / link / blockquote / code / table / task list / callout in one block)
+- Per-context font sizes: editor / preview / code (separate sliders, `0` = follow body)
+- Editor line height separate from body line height
+- Code-ligatures toggle (`font-variant-ligatures: contextual`)
+
+### Motion + a11y
+
+- `prefers-reduced-motion` clamps animations and smooth scroll
+- Scroll-sync extends its pause window on active wheel / touch input

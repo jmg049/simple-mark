@@ -13,6 +13,48 @@ pub struct OpenedFile {
     path: String,
     name: String,
     content: String,
+    eol: String, // "lf" | "crlf"
+    bom: bool,
+    size: u64,
+}
+
+const DEFAULT_LARGE_FILE_LIMIT: u64 = 20 * 1024 * 1024; // 20 MB
+
+fn classify_contents(bytes: Vec<u8>) -> Result<(String, String, bool), String> {
+    let mut bytes = bytes;
+    let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+    if bom {
+        bytes.drain(0..3);
+    }
+    let content = String::from_utf8(bytes).map_err(|e| format!("File is not valid UTF-8: {e}"))?;
+    // Detect line endings by sampling the first 4 KB: if any CRLF is present,
+    // call the file CRLF; otherwise LF (we normalise CR-only to LF on read).
+    let sample = &content[..content.len().min(4096)];
+    let eol = if sample.contains("\r\n") {
+        "crlf"
+    } else {
+        "lf"
+    }
+    .to_string();
+    Ok((content.replace("\r\n", "\n"), eol, bom))
+}
+
+fn read_opened_file(p: &Path, allow_large: bool) -> Result<OpenedFile, String> {
+    let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
+    let size = meta.len();
+    if size > DEFAULT_LARGE_FILE_LIMIT && !allow_large {
+        return Err(format!("LARGE_FILE:{size}"));
+    }
+    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+    let (content, eol, bom) = classify_contents(bytes)?;
+    Ok(OpenedFile {
+        path: p.to_string_lossy().to_string(),
+        name: file_name(p),
+        content,
+        eol,
+        bom,
+        size,
+    })
 }
 
 #[derive(Default)]
@@ -30,14 +72,9 @@ fn file_name(p: &Path) -> String {
 }
 
 #[tauri::command]
-async fn open_file_at(path: String) -> Result<OpenedFile, String> {
+async fn open_file_at(path: String, allow_large: Option<bool>) -> Result<OpenedFile, String> {
     let p = PathBuf::from(&path);
-    let content = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-    Ok(OpenedFile {
-        path: p.to_string_lossy().to_string(),
-        name: file_name(&p),
-        content,
-    })
+    read_opened_file(&p, allow_large.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -54,20 +91,28 @@ async fn pick_and_open(app: AppHandle) -> Result<Option<OpenedFile>, String> {
     let path = rx.recv().map_err(|e| e.to_string())?;
     match path {
         None => Ok(None),
-        Some(p) => {
-            let content = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-            Ok(Some(OpenedFile {
-                path: p.to_string_lossy().to_string(),
-                name: file_name(&p),
-                content,
-            }))
-        }
+        Some(p) => Ok(Some(read_opened_file(&p, false)?)),
     }
 }
 
 #[tauri::command]
-async fn save_file(path: String, content: String) -> Result<(), String> {
-    std::fs::write(&path, content).map_err(|e| e.to_string())
+async fn save_file(
+    path: String,
+    content: String,
+    eol: Option<String>,
+    bom: Option<bool>,
+) -> Result<(), String> {
+    let mut body = content;
+    if eol.as_deref() == Some("crlf") {
+        // Normalise just in case the JS side mixed endings.
+        body = body.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    let mut bytes: Vec<u8> = Vec::with_capacity(body.len() + 3);
+    if bom.unwrap_or(false) {
+        bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    bytes.extend_from_slice(body.as_bytes());
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -444,6 +489,365 @@ async fn search_folder(
     Ok(hits)
 }
 
+/// Check whether each `path` still exists on disk. Returns a parallel
+/// boolean array. Used by the recent-files list to dim missing entries.
+#[tauri::command]
+async fn paths_exist(paths: Vec<String>) -> Result<Vec<bool>, String> {
+    Ok(paths
+        .into_iter()
+        .map(|p| PathBuf::from(&p).exists())
+        .collect())
+}
+
+/// Create an empty file at `path`. Errors if it already exists.
+#[tauri::command]
+async fn create_file(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if p.exists() {
+        return Err(format!("Already exists: {}", p.display()));
+    }
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&p, "").map_err(|e| e.to_string())
+}
+
+/// Create a new directory at `path`. Errors if it already exists.
+#[tauri::command]
+async fn create_folder(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if p.exists() {
+        return Err(format!("Already exists: {}", p.display()));
+    }
+    std::fs::create_dir_all(&p).map_err(|e| e.to_string())
+}
+
+/// Rename / move `old_path` to `new_path`. Errors if `new_path` exists.
+#[tauri::command]
+async fn rename_path(old_path: String, new_path: String) -> Result<(), String> {
+    let from = PathBuf::from(&old_path);
+    let to = PathBuf::from(&new_path);
+    if to.exists() {
+        return Err(format!("Already exists: {}", to.display()));
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&from, &to).map_err(|e| e.to_string())
+}
+
+/// Duplicate `path` to a sibling with `-copy` (or `-copy-N`) suffix.
+/// Returns the new path so the frontend can refresh selection / open it.
+#[tauri::command]
+async fn duplicate_path(path: String) -> Result<String, String> {
+    let src = PathBuf::from(&path);
+    if !src.exists() {
+        return Err(format!("Not found: {}", src.display()));
+    }
+    let parent = src
+        .parent()
+        .ok_or_else(|| "path has no parent directory".to_string())?;
+    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("copy");
+    let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("");
+
+    let mut target = if ext.is_empty() {
+        parent.join(format!("{stem}-copy"))
+    } else {
+        parent.join(format!("{stem}-copy.{ext}"))
+    };
+    let mut n = 2;
+    while target.exists() {
+        target = if ext.is_empty() {
+            parent.join(format!("{stem}-copy-{n}"))
+        } else {
+            parent.join(format!("{stem}-copy-{n}.{ext}"))
+        };
+        n += 1;
+    }
+
+    if src.is_dir() {
+        copy_dir_recursive(&src, &target).map_err(|e| e.to_string())?;
+    } else {
+        std::fs::copy(&src, &target).map_err(|e| e.to_string())?;
+    }
+    Ok(target.to_string_lossy().to_string())
+}
+
+fn copy_dir_recursive(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let typ = entry.file_type()?;
+        let src = entry.path();
+        let dest = to.join(entry.file_name());
+        if typ.is_dir() {
+            copy_dir_recursive(&src, &dest)?;
+        } else if typ.is_file() {
+            std::fs::copy(&src, &dest)?;
+        }
+    }
+    Ok(())
+}
+
+/// Move `path` to the OS trash (recoverable). Falls back to nothing on error.
+#[tauri::command]
+async fn delete_path(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    trash::delete(&p).map_err(|e| e.to_string())
+}
+
+/// Open the OS file manager focused on `path` (or its containing folder when
+/// `path` points at a file). Best-effort: depends on the platform shell.
+#[tauri::command]
+async fn reveal_in_os(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    let target: PathBuf = if p.is_file() {
+        p.parent().map(|x| x.to_path_buf()).unwrap_or(p.clone())
+    } else {
+        p
+    };
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Collect citation keys from every .bib file under `root`. Returns
+/// `{ key, type, file, label, year? }` entries for the JS autocomplete.
+#[tauri::command]
+async fn collect_bib_keys(root: String) -> Result<Vec<BibEntry>, String> {
+    let p = PathBuf::from(&root);
+    if !p.is_dir() {
+        return Ok(vec![]);
+    }
+    let mut out = Vec::new();
+    collect_bib_dir(&p, &mut out, 0);
+    Ok(out)
+}
+
+#[derive(Serialize)]
+pub struct BibEntry {
+    key: String,
+    #[serde(rename = "type")]
+    kind: String,
+    file: String,
+    label: String,
+    year: Option<String>,
+}
+
+fn collect_bib_dir(root: &Path, out: &mut Vec<BibEntry>, depth: usize) {
+    if depth > 6 {
+        return;
+    }
+    let entries = match std::fs::read_dir(root) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = match path.file_name().and_then(|s| s.to_str()) {
+            Some(n) => n.to_string(),
+            None => continue,
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            if SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            collect_bib_dir(&path, out, depth + 1);
+            continue;
+        }
+        if path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            != Some("bib".into())
+        {
+            continue;
+        }
+        let content = match std::fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+        let file_str = path.to_string_lossy().to_string();
+        parse_bib(&content, &file_str, out);
+    }
+}
+
+fn parse_bib(src: &str, file: &str, out: &mut Vec<BibEntry>) {
+    // Hand-rolled scan: find `@type{key,` headers; pick up `title = …` and
+    // `year = …` from the same record using the simplest brace balancing.
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'@' {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        // type up to '{'
+        let mut j = start;
+        while j < bytes.len()
+            && bytes[j] != b'{'
+            && bytes[j] != b'('
+            && !bytes[j].is_ascii_whitespace()
+        {
+            j += 1;
+        }
+        if j >= bytes.len() {
+            break;
+        }
+        let kind = src[start..j].trim().to_string();
+        // skip optional whitespace
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= bytes.len() || (bytes[j] != b'{' && bytes[j] != b'(') {
+            i = j;
+            continue;
+        }
+        j += 1; // past '{'
+                // key up to ','
+        let key_start = j;
+        while j < bytes.len() && bytes[j] != b',' && bytes[j] != b'}' && bytes[j] != b')' {
+            j += 1;
+        }
+        let key = src[key_start..j].trim().to_string();
+        if key.is_empty() || key.contains(char::is_whitespace) {
+            i = j + 1;
+            continue;
+        }
+        // Body: balance braces to find record end.
+        let body_start = j;
+        let mut depth = 1usize;
+        let mut k = j;
+        while k < bytes.len() && depth > 0 {
+            match bytes[k] {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                b'(' => { /* loose mode */ }
+                b')' if depth == 1 => depth = 0,
+                _ => {}
+            }
+            k += 1;
+        }
+        let body = &src[body_start..k.saturating_sub(1)];
+        let title = field(body, "title");
+        let author = field(body, "author");
+        let year = field(body, "year");
+        let label = match (author.as_ref(), title.as_ref()) {
+            (Some(a), Some(t)) => format!("{} — {}", short_author(a), shorten(t, 80)),
+            (None, Some(t)) => shorten(t, 100),
+            (Some(a), None) => short_author(a),
+            (None, None) => key.clone(),
+        };
+        out.push(BibEntry {
+            key,
+            kind: kind.to_lowercase(),
+            file: file.to_string(),
+            label,
+            year,
+        });
+        i = k;
+    }
+}
+
+fn field(body: &str, name: &str) -> Option<String> {
+    let lower = body.to_ascii_lowercase();
+    let lname = name.to_ascii_lowercase();
+    let mut idx = 0;
+    while let Some(pos) = lower[idx..].find(&lname) {
+        let at = idx + pos;
+        // must be a word boundary on the left
+        let prev = if at == 0 {
+            b' '
+        } else {
+            body.as_bytes()[at - 1]
+        };
+        if prev.is_ascii_alphanumeric() || prev == b'_' {
+            idx = at + lname.len();
+            continue;
+        }
+        let rest = &body[at + lname.len()..];
+        let rest_trimmed = rest.trim_start();
+        if !rest_trimmed.starts_with('=') {
+            idx = at + lname.len();
+            continue;
+        }
+        let after_eq = rest_trimmed[1..].trim_start();
+        if after_eq.starts_with('{') {
+            // balanced
+            let bytes = after_eq.as_bytes();
+            let mut depth = 1usize;
+            let mut k = 1;
+            while k < bytes.len() && depth > 0 {
+                match bytes[k] {
+                    b'{' => depth += 1,
+                    b'}' => depth -= 1,
+                    _ => {}
+                }
+                k += 1;
+            }
+            return Some(after_eq[1..k.saturating_sub(1)].trim().to_string());
+        } else if let Some(rest) = after_eq.strip_prefix('"') {
+            if let Some(end) = rest.find('"') {
+                return Some(rest[..end].trim().to_string());
+            }
+        } else {
+            // unquoted token
+            let end = after_eq.find([',', '\n', '}']).unwrap_or(after_eq.len());
+            return Some(after_eq[..end].trim().to_string());
+        }
+        idx = at + lname.len();
+    }
+    None
+}
+
+fn short_author(a: &str) -> String {
+    let first = a.split(" and ").next().unwrap_or(a);
+    let trimmed = first.trim();
+    if let Some(comma) = trimmed.find(',') {
+        trimmed[..comma].trim().to_string()
+    } else {
+        trimmed
+            .split_whitespace()
+            .last()
+            .unwrap_or(trimmed)
+            .to_string()
+    }
+}
+
+fn shorten(s: &str, n: usize) -> String {
+    let s = s.replace('\n', " ");
+    if s.chars().count() <= n {
+        s
+    } else {
+        let mut out: String = s.chars().take(n).collect();
+        out.push('…');
+        out
+    }
+}
+
 #[tauri::command]
 async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     let (tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
@@ -498,6 +902,14 @@ pub fn run() {
             rename_file,
             file_exists,
             read_welcome,
+            paths_exist,
+            collect_bib_keys,
+            create_file,
+            create_folder,
+            rename_path,
+            duplicate_path,
+            delete_path,
+            reveal_in_os,
         ])
         .setup(|app| {
             // Linux/X11 reads the window icon from _NET_WM_ICON. Bundle icons
