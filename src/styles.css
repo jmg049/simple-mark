@@ -4215,3 +4215,111 @@ body.dragging-resizer, body.dragging-resizer * {
 [data-theme=ink] .md .hljs-template-variable {
   color: #c4b5fd;
 }
+
+/* ============================================================
+   Lens mode — inline rendered blocks within markdown source.
+   Visual rule: never use hard borders or framed cards. The
+   feature should feel like a continuation of the document.
+   The only chrome is a single low-contrast gutter glyph (◌).
+   ============================================================ */
+.lens-host {
+  flex: 1;
+  overflow-y: auto;
+  padding: 40px 0 80px;
+  background: var(--t-canvas);
+  position: relative;
+}
+
+.lens-host[data-density=compact] {
+  padding: 24px 0 60px;
+}
+
+.lens-host[data-density=spacious] {
+  padding: 64px 0 120px;
+}
+
+.lens {
+  margin: 0 auto;
+  width: 100%;
+  max-width: var(--md-max-width, 760px);
+  padding: 0 56px;
+  position: relative;
+  outline: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.lens-seg {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  outline: none;
+  border: 0;
+  background: transparent;
+}
+
+/* prose segments — raw markdown source, edit-in-place */
+.lens-prose {
+  font-family: var(--md-body-font, var(--font-sans));
+  font-size: var(--md-body-size, 16px);
+  line-height: var(--md-line-height, 1.65);
+  color: var(--t-fg-1);
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  caret-color: var(--t-accent);
+  /* a hair of vertical breathing room between segments */
+  min-height: calc(var(--md-body-size, 16px) * var(--md-line-height, 1.65));
+}
+
+.lens-prose:empty::before {
+  content: "";
+  display: inline-block;
+  width: 0;
+}
+
+.lens-prose::selection,
+.lens-prose *::selection {
+  background: var(--t-selection);
+}
+
+/* html segments — rendered output sits in the document flow */
+.lens-html {
+  position: relative;
+  /* No border, no background, no card. The rendered HTML
+   carries its own visual. We only add a hair of breathing
+   space so adjacent prose doesn't crowd it. */
+  padding: 4px 0;
+  /* a faint left-margin glyph indicates "richer representation
+   available". Sits in the inner padding so it never touches
+   the content. */
+}
+.lens-html .lens-glyph {
+  position: absolute;
+  left: -28px;
+  top: 6px;
+  color: var(--t-fg-3);
+  font-size: 12px;
+  opacity: 0.45;
+  user-select: none;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+.lens-html:hover .lens-glyph {
+  opacity: 0.85;
+}
+
+/* Inside .lens-html-render the rendered output uses the same
+   markdown reader styles as view/split mode (.md). Cap width
+   so the rendered banner doesn't blow past the source column. */
+.lens-html-render.md {
+  /* inherit reader rules via the .md class */
+}
+
+/* The mode-toggle glyph for the Lens button */
+.mode-seg .mode-glyph {
+  display: inline-block;
+  font-size: 13px;
+  line-height: 1;
+  margin-right: 2px;
+  opacity: 0.75;
+}

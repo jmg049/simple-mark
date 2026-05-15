@@ -581,6 +581,171 @@ function renderMarkdown(src, filePath = null) {
   return { html: fmCard + html, headings };
 }
 
+// ---------- Lens: parse markdown into prose / raw-HTML segments ----------
+// Lens mode renders raw HTML blocks inline (as they'll look once rendered)
+// while leaving plain markdown source untouched. The parser splits source
+// into ordered segments tagged as either 'prose' (markdown source) or
+// 'html' (block-level raw HTML passthrough).
+const _LENS_VOID_HTML = new Set([
+  "area","base","br","col","embed","hr","img","input","link","meta",
+  "param","source","track","wbr"
+]);
+
+function parseLensSegments(src) {
+  const lines = (src || "").split("\n");
+  const segs = [];
+  let proseStart = 0;
+  let i = 0;
+  while (i < lines.length) {
+    const ln = lines[i];
+    if (/^<\/?[a-zA-Z][a-zA-Z0-9-]*/.test(ln) || /^<!--/.test(ln)) {
+      if (proseStart < i) {
+        segs.push({ type: "prose", startLine: proseStart, endLine: i - 1,
+                    text: lines.slice(proseStart, i).join("\n") });
+      }
+      const end = _scanLensBlockHtmlEnd(lines, i);
+      segs.push({ type: "html", startLine: i, endLine: end,
+                  text: lines.slice(i, end + 1).join("\n") });
+      i = end + 1;
+      proseStart = i;
+    } else {
+      i++;
+    }
+  }
+  if (proseStart < lines.length) {
+    segs.push({ type: "prose", startLine: proseStart, endLine: lines.length - 1,
+                text: lines.slice(proseStart).join("\n") });
+  }
+  return segs;
+}
+
+function _scanLensBlockHtmlEnd(lines, start) {
+  let depth = 0;
+  let inComment = /^<!--/.test(lines[start]);
+  const tagRe = /<!--|-->|<\/?([a-zA-Z][a-zA-Z0-9-]*)([^>]*?)(\/?)>/g;
+  for (let i = start; i < lines.length; i++) {
+    const ln = lines[i];
+    tagRe.lastIndex = 0;
+    let m;
+    while ((m = tagRe.exec(ln))) {
+      if (m[0] === "<!--") { inComment = true; continue; }
+      if (m[0] === "-->") { inComment = false; continue; }
+      if (inComment) continue;
+      const tag = (m[1] || "").toLowerCase();
+      const isClose = m[0].startsWith("</");
+      const selfClose = m[3] === "/";
+      if (_LENS_VOID_HTML.has(tag) || selfClose) continue;
+      if (isClose) depth = Math.max(0, depth - 1);
+      else depth++;
+    }
+    if (!inComment && depth === 0) return i;
+  }
+  return lines.length - 1;
+}
+
+// Build the Lens-mode DOM. Each html segment carries its original source as
+// JSON in data-source so we can round-trip cleanly when serializing back.
+function renderLensDom(content) {
+  const segs = parseLensSegments(content || "");
+  const parts = segs.map(seg => {
+    const srcAttr = escapeHtml(JSON.stringify(seg.text));
+    const range = `data-start="${seg.startLine}" data-end="${seg.endLine}"`;
+    if (seg.type === "prose") {
+      return `<pre class="lens-seg lens-prose" data-kind="prose" ${range} data-source="${srcAttr}" contenteditable="true" spellcheck="true">${escapeHtmlBasic(seg.text)}</pre>`;
+    }
+    const rendered = sanitizePreviewHtml(marked.parse(seg.text));
+    return `<div class="lens-seg lens-html" data-kind="html" ${range} data-source="${srcAttr}" contenteditable="false"><span class="lens-glyph" aria-hidden="true">&#9676;</span><div class="lens-html-render md">${rendered}</div></div>`;
+  });
+  return `<div class="lens" id="lens-area" role="textbox" aria-multiline="true">${parts.join("")}</div>`;
+}
+
+// Read the Lens DOM back into a single markdown string. Prose segments
+// contribute their current edited text; HTML segments contribute either
+// the live peeled source (if currently editing as raw HTML) or the
+// preserved data-source from when the segment was rendered.
+function serializeLensDom() {
+  const lens = document.getElementById("lens-area");
+  if (!lens) return null;
+  const parts = [];
+  for (const seg of lens.children) {
+    const kind = seg.dataset.kind;
+    if (kind === "prose") {
+      parts.push(seg.innerText.replace(/\r\n/g, "\n").replace(/\n$/, ""));
+    } else if (kind === "html") {
+      const peel = seg.querySelector(".lens-peel-source");
+      if (peel) {
+        parts.push(peel.innerText.replace(/\r\n/g, "\n").replace(/\n$/, ""));
+      } else {
+        try { parts.push(JSON.parse(seg.dataset.source)); }
+        catch { parts.push(""); }
+      }
+    }
+  }
+  return parts.join("\n");
+}
+
+// ---------- Lens: peel-back (rendered ⇄ source) ----------
+// HTML segments are rendered at rest. Three forces shift to source:
+//   1. proximity — click into the rendered region (caret enters)
+//   2. alt-click — peek without moving caret
+//   3. pin       — Cmd-. while inside a peeled segment locks it open
+// Leaving a transient (non-pinned) peeled segment re-renders it.
+
+function _lensGlyph(state) {
+  // ◌ rendered · ◐ transient peel · ● pinned peel · ⚠ broken
+  return state === "pin" ? "&#9679;"
+       : state === "broken" ? "&#9888;"
+       : state ? "&#9680;"
+       : "&#9676;";
+}
+
+function peelSegment(seg, opts = {}) {
+  if (!seg || seg.dataset.kind !== "html") return;
+  if (seg.dataset.peeled === "pin") return;
+  const pinned = opts.pin === true;
+  const moveCaret = opts.moveCaret !== false;
+  let src;
+  try { src = JSON.parse(seg.dataset.source); } catch { src = ""; }
+  seg.contentEditable = "true";
+  seg.dataset.peeled = pinned ? "pin" : "1";
+  seg.innerHTML = `<span class="lens-glyph" aria-hidden="true">${_lensGlyph(pinned ? "pin" : "1")}</span><pre class="lens-peel-source" spellcheck="false">${escapeHtmlBasic(src)}</pre>`;
+  if (moveCaret) {
+    const pre = seg.querySelector(".lens-peel-source");
+    if (pre) {
+      const r = document.createRange();
+      r.selectNodeContents(pre);
+      r.collapse(true);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+    }
+  }
+}
+
+function refoldSegment(seg, opts = {}) {
+  if (!seg || seg.dataset.kind !== "html") return;
+  if (!seg.dataset.peeled) return;
+  const force = opts.force === true;
+  if (seg.dataset.peeled === "pin" && !force) return;
+  const pre = seg.querySelector(".lens-peel-source");
+  const currentSrc = pre ? pre.innerText.replace(/\r\n/g, "\n").replace(/\n$/, "") : null;
+  if (currentSrc != null) seg.dataset.source = JSON.stringify(currentSrc);
+  const src = currentSrc != null ? currentSrc : (() => {
+    try { return JSON.parse(seg.dataset.source); } catch { return ""; }
+  })();
+  let rendered;
+  try { rendered = sanitizePreviewHtml(marked.parse(src)); }
+  catch {
+    seg.dataset.peeled = "broken";
+    const g = seg.querySelector(".lens-glyph");
+    if (g) g.innerHTML = _lensGlyph("broken");
+    return;
+  }
+  seg.contentEditable = "false";
+  delete seg.dataset.peeled;
+  seg.innerHTML = `<span class="lens-glyph" aria-hidden="true">${_lensGlyph(null)}</span><div class="lens-html-render md">${rendered}</div>`;
+}
+
 // Block raw <script> tags and clip <style> so a stray `body{display:none}`
 // in user markdown can't blank the editor chrome. We allow the rest of HTML
 // passthrough — this isn't a security boundary (it's the user's own doc),
@@ -885,6 +1050,7 @@ root.innerHTML = `
       <button class="mode-seg" data-mode="view">${icon("eye")} View</button>
       <button class="mode-seg" data-mode="split">${icon("columns")} Split</button>
       <button class="mode-seg" data-mode="edit">${icon("edit")} Edit</button>
+      <button class="mode-seg" data-mode="lens" title="Lens (Ctrl+4) — render rich blocks inline"><span class="mode-glyph">&#9676;</span> Lens</button>
     </div>
     <div class="tb-right-toolbar">
       <button class="icon-btn" id="btn-open" title="Open file (Ctrl+O)">${icon("folder-open")}</button>
@@ -2975,6 +3141,16 @@ function renderContent() {
     ta.style.whiteSpace = state.settings.wordWrap !== false ? "pre-wrap" : "pre";
     updateHighlight();
     ta.focus();
+  } else if (state.mode === "lens") {
+    els.content.innerHTML = `
+      <div class="single">
+        <div class="lens-host" data-density="${t.density}">
+          ${renderLensDom(a.content)}
+        </div>
+      </div>
+    `;
+    const lens = document.getElementById("lens-area");
+    if (lens) lens.focus();
   } else {
     // split
     const _sr = Math.min(0.8, Math.max(0.2, t.splitRatio || 0.5));
@@ -4408,7 +4584,7 @@ els.app.addEventListener("drop", (e) => {
   if (fromIdx === -1 || toIdx === -1) return;
   state.openTabs.splice(fromIdx, 1);
   state.openTabs.splice(toIdx, 0, _dragTabId);
-  saveSession();
+  saveSessionThrottled();
   renderTabs();
   document.querySelectorAll(".tab.drag-over").forEach(t => t.classList.remove("drag-over"));
 });
@@ -4829,6 +5005,111 @@ els.content.addEventListener("input", (e) => {
   scheduleHighlight(); // rAF-coalesced: at most one highlight pass per frame
   onAfterEdit();
   fmAcRefresh();
+});
+
+// Lens-mode input — debounced re-serialization of the segmented DOM back
+// to a single markdown string. Fires for prose edits and for in-place
+// edits inside peeled HTML segments. Also rescans peeled segments so the
+// gutter glyph reflects mid-edit health: ◐ healthy, ⚠ broken.
+let _lensSaveTimer = null;
+els.content.addEventListener("input", (e) => {
+  if (!e.target.closest || !e.target.closest("#lens-area")) return;
+  const a = activeFile();
+  if (!a) return;
+  const peeledSeg = e.target.closest(".lens-html[data-peeled]");
+  if (peeledSeg) _lensRescanPeeled(peeledSeg);
+  clearTimeout(_lensSaveTimer);
+  _lensSaveTimer = setTimeout(() => {
+    const serialized = serializeLensDom();
+    if (serialized != null && serialized !== a.content) {
+      a.content = serialized;
+      a.dirty = true;
+      onAfterEdit();
+    }
+  }, 100);
+});
+
+// Inspect a peeled segment's current text. If it still parses as a single
+// block of raw HTML, state stays healthy (◐). Otherwise (mid-tag, broken
+// nesting, or content drifted into prose) mark broken (⚠) so the
+// selectionchange auto-refold won't fire on this segment.
+function _lensRescanPeeled(seg) {
+  if (!seg) return;
+  const state = seg.dataset.peeled;
+  if (!state || state === "pin") return;
+  const pre = seg.querySelector(".lens-peel-source");
+  if (!pre) return;
+  const src = pre.innerText.replace(/\r\n/g, "\n").replace(/\n$/, "");
+  const segs = parseLensSegments(src);
+  const ok = segs.length === 1 && segs[0].type === "html";
+  const next = ok ? "1" : "broken";
+  if (state !== next) {
+    seg.dataset.peeled = next;
+    const g = seg.querySelector(".lens-glyph");
+    if (g) g.innerHTML = _lensGlyph(next);
+  }
+  seg.dataset.source = JSON.stringify(src);
+}
+
+// Lens-mode click: peel an inert html segment so the user can edit raw
+// HTML. Alt-click peeks without moving the caret. Capture phase so we
+// beat anchor navigation inside the rendered HTML — this is a source
+// editor, not a runtime preview.
+els.content.addEventListener("click", (e) => {
+  if (state.mode !== "lens") return;
+  const seg = e.target.closest("#lens-area .lens-html");
+  if (!seg) return;
+  if (e.altKey) {
+    e.preventDefault();
+    if (seg.dataset.peeled) refoldSegment(seg, { force: true });
+    else peelSegment(seg, { moveCaret: false });
+    return;
+  }
+  if (!seg.dataset.peeled) {
+    e.preventDefault();
+    peelSegment(seg);
+  }
+}, true);
+
+// Cmd-. while caret is inside a peeled html segment → pin / unpin it.
+// Pinned segments stay peeled even when the caret leaves.
+document.addEventListener("keydown", (e) => {
+  if (state.mode !== "lens") return;
+  const isPin = (e.metaKey || e.ctrlKey) && e.key === ".";
+  if (!isPin) return;
+  const sel = window.getSelection();
+  if (!sel || !sel.anchorNode) return;
+  const node = sel.anchorNode;
+  const seg = (node.nodeType === 1 ? node : node.parentElement)?.closest?.(".lens-html");
+  if (!seg) return;
+  e.preventDefault();
+  const g = seg.querySelector(".lens-glyph");
+  if (seg.dataset.peeled === "pin") {
+    seg.dataset.peeled = "1";
+    if (g) g.innerHTML = _lensGlyph("1");
+  } else if (seg.dataset.peeled) {
+    seg.dataset.peeled = "pin";
+    if (g) g.innerHTML = _lensGlyph("pin");
+  } else {
+    peelSegment(seg, { pin: true });
+  }
+});
+
+// Caret moved → re-fold any transient-peeled segments the caret has left.
+// Pinned segments stay peeled. Cheap because we only touch peeled segs.
+document.addEventListener("selectionchange", () => {
+  if (state.mode !== "lens") return;
+  const lens = document.getElementById("lens-area");
+  if (!lens) return;
+  const sel = window.getSelection();
+  let currentSeg = null;
+  if (sel && sel.anchorNode) {
+    const n = sel.anchorNode;
+    currentSeg = (n.nodeType === 1 ? n : n.parentElement)?.closest?.(".lens-html");
+  }
+  for (const seg of lens.querySelectorAll('.lens-html[data-peeled="1"]')) {
+    if (seg !== currentSeg) refoldSegment(seg);
+  }
 });
 // Frontmatter autocomplete keys must run before list-continuation so Tab/Enter
 // commit the suggestion.
@@ -5873,6 +6154,7 @@ const SHORTCUTS = [
   { combo: "Mod+1",         cmdId: "view",           label: "Mode: View",             run: () => setMode("view") },
   { combo: "Mod+2",         cmdId: "split",          label: "Mode: Split",            run: () => setMode("split") },
   { combo: "Mod+3",         cmdId: "edit",           label: "Mode: Edit",             run: () => setMode("edit") },
+  { combo: "Mod+4",         cmdId: "lens",           label: "Mode: Lens",             run: () => setMode("lens") },
   { combo: "Mod+B",         cmdId: "tog-sidebar",    label: "Toggle sidebar",         run: () => setTweak("showSidebar", !state.settings.showSidebar) },
   { combo: "Mod+\\",        cmdId: "tog-outline",    label: "Toggle outline",         run: () => setTweak("showOutline", !state.settings.showOutline) },
   { combo: "Mod+/",         cmdId: "tog-chrome",     label: "Toggle chrome",          run: () => setTweak("showChrome",  !state.settings.showChrome) },
@@ -6100,7 +6382,6 @@ async function closeTab(id) {
   if (f && !state.openTabs.includes(id) && !f.path) {
     state.files = state.files.filter(x => x.id !== id);
   }
-  saveSession();
   renderAll();
   saveSessionThrottled();
 }
@@ -6544,6 +6825,7 @@ const _STATIC_CMDS = [
   { id: "view",   label: "Mode: View (Ctrl+1)",   kw: "view read reader", run: () => setMode("view") },
   { id: "split",  label: "Mode: Split (Ctrl+2)",  kw: "split side", run: () => setMode("split") },
   { id: "edit",   label: "Mode: Edit (Ctrl+3)",   kw: "edit write", run: () => setMode("edit") },
+  { id: "lens",   label: "Mode: Lens (Ctrl+4)",   kw: "lens inline rendered html", run: () => setMode("lens") },
 
   // Panels
   { id: "tog-sidebar",   label: "Toggle: Sidebar (Ctrl+B)", kw: "sidebar files", run: () => setTweak("showSidebar", !state.settings.showSidebar) },
