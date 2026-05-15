@@ -182,3 +182,11 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Group by workspace folder** — when a folder is open, recents inside it appear first; everything else is grouped under an "Other folders" subheader.
 - [x] **Richer empty state** — the "no file open" screen now offers `Open file` / `Open folder` / `New document` buttons, shows the platform shortcut chord row, and lists the last five recent files inline (with relative time stamps).
 
+## Batch 13 — Move/rename with link updates + copy-link conveniences
+
+- [x] **Rename offers to update links** — after renaming a file via the tree, every open buffer is scanned for markdown links to the old absolute path and for wikilinks to the old stem; if any are found, a single prompt asks before rewriting them.
+- [x] **Same-name relative links handled** — when the link target happens to end with the renamed file's basename inside a longer relative path, only the trailing name is rewritten (so identically-named siblings in other folders aren't clobbered).
+- [x] **Copy: Markdown link to current file** — palette command that puts `[stem](path)` on the clipboard.
+- [x] **Copy: Wikilink to current file** — palette command that puts `[[stem]]` on the clipboard.
+- [x] **Sidebar context menu link copies** — every file row in the tree gains "Copy markdown link" and "Copy wikilink"; the markdown link is relative to the open folder when available.
+

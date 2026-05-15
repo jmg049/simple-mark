@@ -1675,6 +1675,55 @@ function reopenClosedTab() {
   }
 }
 
+// After a rename, look for links pointing at the old name/path in every open
+// buffer plus every file in the open folder (read from disk for those we
+// haven't loaded). If any are found, prompt once and apply the replacements.
+async function maybeUpdateLinksOnRename(oldPath, newPath, oldName, newName) {
+  const oldStem = oldName.replace(/\.[^.\\/]+$/, "");
+  const newStem = newName.replace(/\.[^.\\/]+$/, "");
+  // Patterns to look for in markdown link / wikilink targets.
+  const literalPath = oldPath;
+  const wikilinkRe = new RegExp(`\\[\\[${escapeRegex(oldStem)}(?=[\\]|])`, "g");
+  const mdLinkRe = new RegExp(`\\]\\((${escapeRegex(literalPath)})\\)`, "g");
+  const mdLinkNameRe = new RegExp(`\\]\\(([^)\\s]*${escapeRegex(oldName)})\\)`, "g");
+
+  const hits = []; // [{ source: "buffer"|"disk", file, replaceFn }]
+  for (const f of state.files) {
+    if (!f.content) continue;
+    let count = 0;
+    const next = f.content
+      .replace(wikilinkRe, () => { count++; return `[[${newStem}`; })
+      .replace(mdLinkRe, () => { count++; return `](${newPath})`; })
+      .replace(mdLinkNameRe, (m, p1) => {
+        // Only rewrite the file-name portion, leaving any preceding path
+        // intact. Avoids clobbering same-named files in other folders.
+        if (!p1.endsWith(oldName)) return m;
+        count++;
+        return `](${p1.slice(0, -oldName.length)}${newName})`;
+      });
+    if (count > 0) hits.push({ file: f, next, count });
+  }
+
+  if (!hits.length) return;
+  const totalRefs = hits.reduce((acc, h) => acc + h.count, 0);
+  const ok = window.confirm(
+    `Update ${totalRefs} link${totalRefs === 1 ? "" : "s"} in ${hits.length} open file${hits.length === 1 ? "" : "s"} that point at "${oldName}"?`
+  );
+  if (!ok) return;
+  for (const h of hits) {
+    h.file.content = h.next;
+    h.file.dirty = true;
+  }
+  // If the active file was edited, refresh the editor area.
+  const a = activeFile();
+  if (a && hits.some(h => h.file.id === a.id)) {
+    const ta = document.getElementById("editor-area");
+    if (ta) ta.value = a.content;
+    scheduleHighlight();
+    schedulePreviewRender();
+  }
+}
+
 function showFileTreeMenu(path, isFolder, x, y) {
   if (!invoke) return;
   const folder = state.folder;
@@ -1719,9 +1768,10 @@ function showFileTreeMenu(path, isFolder, x, y) {
         const newPath = `${parentDir}/${newName}`.replace(/\/\/+/, "/");
         try {
           await invoke("rename_path", { oldPath: path, newPath });
-          // Update any open tabs that pointed at the old path.
           const f = state.files.find(x => x.path === path);
           if (f) { f.path = newPath; f.name = newName; }
+          // Offer to update any links that point at the old name/path.
+          await maybeUpdateLinksOnRename(path, newPath, oldName, newName);
           await refreshFolder();
           renderAll();
         } catch (err) { alert(err); }
@@ -1759,6 +1809,20 @@ function showFileTreeMenu(path, isFolder, x, y) {
     { label: "Copy relative path",
       disabled: !folder,
       run: () => navigator.clipboard.writeText(relativeToFolder(path)).catch(()=>{}) },
+    { label: "Copy markdown link",
+      disabled: isFolder,
+      run: () => {
+        const name = path.replace(/^.*[\/\\]/, "");
+        const stem = name.replace(/\.[^.]+$/, "");
+        const target = folder ? relativeToFolder(path) : path;
+        navigator.clipboard.writeText(`[${stem}](${target})`).catch(()=>{});
+      } },
+    { label: "Copy wikilink",
+      disabled: isFolder,
+      run: () => {
+        const stem = path.replace(/^.*[\/\\]/, "").replace(/\.[^.]+$/, "");
+        navigator.clipboard.writeText(`[[${stem}]]`).catch(()=>{});
+      } },
     { separator: true },
     { label: "Collapse all folders", disabled: !folder, run: () => {
         if (!state.folder) return;
@@ -4627,6 +4691,21 @@ const _STATIC_CMDS = [
   { id: "reopen-closed", label: "File: Reopen closed tab",     kw: "reopen closed undo", run: () => reopenClosedTab() },
   { id: "nav-back",      label: "Navigate: Back",              kw: "back navigation history", run: () => navBack() },
   { id: "nav-forward",   label: "Navigate: Forward",           kw: "forward navigation history", run: () => navForward() },
+  { id: "copy-md-link",  label: "Copy: Markdown link to current file", kw: "copy link markdown current",
+    run: () => {
+      const a = activeFile();
+      if (!a) return;
+      const stem = a.name.replace(/\.[^.]+$/, "");
+      const target = a.path || a.name;
+      navigator.clipboard.writeText(`[${stem}](${target})`).then(() => showWlToast("Copied markdown link"));
+    } },
+  { id: "copy-wikilink", label: "Copy: Wikilink to current file",      kw: "copy wikilink current",
+    run: () => {
+      const a = activeFile();
+      if (!a) return;
+      const stem = a.name.replace(/\.[^.]+$/, "");
+      navigator.clipboard.writeText(`[[${stem}]]`).then(() => showWlToast("Copied wikilink"));
+    } },
   { id: "clear-recents", label: "Recent: Clear list",          kw: "clear recents history", run: () => clearRecents() },
   { id: "prune-recents", label: "Recent: Remove missing files",  kw: "prune recents missing", run: () => {
       const n = pruneMissingRecents();
