@@ -141,3 +141,10 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Esc keeps editor version** — safer default; never silently discards work.
 - [x] **Save editor version as copy** — picks a new path (suggested `…-copy.md`), writes the editor buffer there, and re-points the tab so the original file is free to be reloaded later if desired.
 
+## Batch 9 — Resilient rendering
+
+- [x] **Mermaid errors render the source + message** — one bad diagram no longer blanks the block; the failure block shows the parser error, with the original source available behind a `<details>` toggle. Other diagrams in the same document still render.
+- [x] **KaTeX errors visible** — `throwOnError: false` was already in place; added a `.katex-error` style so the user can actually see when a math block didn't parse.
+- [x] **`<script>` blocks stripped** — raw `<script>` tags (paired or unclosed) are removed from rendered preview to prevent accidental code execution from copy-pasted markdown.
+- [x] **`<style>` blocks scoped out** — raw `<style>` is replaced with a foldable `<details>` placeholder so a stray `body { display: none }` can't blank the chrome.
+

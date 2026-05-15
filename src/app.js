@@ -412,10 +412,29 @@ function scheduleHighlight() {
 }
 async function runMermaid() {
   if (!window.mermaid) return;
-  const nodes = document.querySelectorAll("pre.mermaid:not([data-processed])");
+  const nodes = document.querySelectorAll("pre.mermaid:not([data-processed]):not([data-mermaid-failed])");
   if (!nodes.length) return;
-  try { await mermaid.run({ nodes: Array.from(nodes) }); }
-  catch (err) { console.warn("mermaid render error", err); }
+  // Render each node individually so a single bad diagram doesn't fail the
+  // whole batch and leave the rest unrendered.
+  for (const node of nodes) {
+    const source = node.textContent || "";
+    try {
+      await mermaid.run({ nodes: [node] });
+    } catch (err) {
+      const msg = String((err && err.message) || err);
+      node.removeAttribute("data-processed");
+      node.setAttribute("data-mermaid-failed", "1");
+      node.classList.add("mermaid-failed");
+      // Replace the node's content with a readable error + the source so the
+      // user can still see what they wrote and fix it.
+      node.innerHTML = `
+        <div class="mermaid-error">
+          <div class="mermaid-error-title">Mermaid failed to render</div>
+          <pre class="mermaid-error-msg">${escapeHtmlBasic(msg)}</pre>
+          <details><summary>Show source</summary><pre class="mermaid-error-src">${escapeHtmlBasic(source)}</pre></details>
+        </div>`;
+    }
+  }
 }
 
 function renderMarkdown(src) {
@@ -473,8 +492,25 @@ function renderMarkdown(src) {
     html += `<section class="footnotes" aria-label="Footnotes"><hr class="footnote-sep"><ol>${lis}</ol></section>`;
   }
 
+  html = sanitizePreviewHtml(html);
+
   const headings = extractHeadings(src || "");
   return { html: fmCard + html, headings };
+}
+
+// Block raw <script> tags and clip <style> so a stray `body{display:none}`
+// in user markdown can't blank the editor chrome. We allow the rest of HTML
+// passthrough — this isn't a security boundary (it's the user's own doc),
+// just guardrails against accidental damage.
+function sanitizePreviewHtml(html) {
+  // Drop <script>…</script> wholesale, including malformed unclosed ones.
+  html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "");
+  html = html.replace(/<script\b[^>]*>[\s\S]*$/i, "");
+  // Wrap any <style> blocks in a non-rendering placeholder + visible note.
+  html = html.replace(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi, (_, css) => {
+    return `<details class="md-style-block"><summary>&lt;style&gt; block (scoped out)</summary><pre>${escapeHtmlBasic(css)}</pre></details>`;
+  });
+  return html;
 }
 
 function slug(text) {
