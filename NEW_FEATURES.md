@@ -25,3 +25,18 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Closed-tab stack** — closing a tab pushes its path onto a 20-deep stack ready for "Reopen Closed Tab" (wired up in batch 4).
 - [x] **Pre-unload flush** — beforeunload writes session and tab-state immediately so nothing is lost on a hard quit.
 
+## Batch 2 — Editor typing intelligence
+
+- [x] **Enter continues lists** — `-`, `*`, `+`, and numbered (`1.`, `2.`, …) lists carry their marker (with incrementing numbers) to the next line.
+- [x] **Enter continues task lists** — `- [ ]` and `- [x]` items add a new unchecked `- [ ]` on the next line.
+- [x] **Enter exits an empty list / task / blockquote** — pressing Enter on an empty marker strips the marker (keeps indent), so a single Enter ends the list.
+- [x] **Enter continues blockquotes** — lines starting with `>` keep the `>` prefix on the next line, including nested `> >` levels.
+- [x] **Enter preserves leading indent** — plain indented lines (tabs / spaces) keep the same indentation on the next line.
+- [x] **Fenced code blocks bypass continuation** — Enter inside ` ``` … ``` ` falls back to plain newline.
+- [x] **Triple-backtick at line-start auto-expands** — typing ` ``` ` at the start of a line opens a fenced block with the caret on the body line, ready for content.
+- [x] **Auto-pair `{}`, `"`, `'`** — added to the existing autopair set (`[`, `(`, `` ` ``, `*`, `_`, `~`).
+- [x] **Smarter quote/brace suppression** — apostrophes inside / next to words no longer auto-pair (so `don't`, `Jack's` type correctly); quotes and braces don't pair when butting straight against a word; `_` inside `snake_case` isn't paired either.
+- [x] **Type-through close characters** — typing the same closing char that's already next to the caret skips past it instead of duplicating, now for `)`, `` ` ``, `}`, `]`, `"`, `'`.
+- [x] **Backspace deletes the pair** — pressing Backspace between any of the autopaired delimiters removes both.
+- [x] **Whitespace-aware wrap commands** — Bold / Italic / Code / Strike (and any `wrapSelection` consumer) now: trim leading/trailing whitespace before wrapping, place the caret between markers on an empty selection, and unwrap when the same command runs over already-wrapped text (inside or just outside the selection).
+

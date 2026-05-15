@@ -2531,6 +2531,88 @@ els.content.addEventListener("input", (e) => {
   scheduleHighlight(); // rAF-coalesced: at most one highlight pass per frame
   onAfterEdit();
 });
+// Enter key: continue lists / task lists / blockquotes / numbered lists.
+// Runs before the autopair keydown so it can short-circuit when applicable.
+els.content.addEventListener("keydown", (e) => {
+  if (e.target.id !== "editor-area") return;
+  if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+  const ta = e.target;
+  if (ta.selectionStart !== ta.selectionEnd) return; // selection — fall through
+
+  const value = ta.value;
+  const pos = ta.selectionStart;
+  const lineStart = value.lastIndexOf("\n", pos - 1) + 1;
+  const line = value.slice(lineStart, pos);
+
+  // Don't auto-continue inside a fenced code block — preserve plain Enter.
+  let fenceDepth = 0;
+  for (const ln of value.slice(0, lineStart).split("\n")) {
+    if (/^\s*```/.test(ln)) fenceDepth++;
+  }
+  if (fenceDepth % 2 === 1) return;
+
+  // Match: leading indent, optional `>` blockquote prefix, optional list marker.
+  // Captures: (1) indent, (2) blockquote+space, (3) bullet or number marker, (4) task box, (5) trailing space, (6) rest.
+  const m = line.match(/^([ \t]*)((?:>\s?)*)(?:([-*+])|(\d+)\.)\s+(\[[ xX]\]\s+)?(.*)$/);
+  const bq = line.match(/^([ \t]*)((?:>\s?)+)(.*)$/);
+
+  if (m) {
+    const indent = m[1];
+    const quote  = m[2] || "";
+    const bullet = m[3];
+    const number = m[4];
+    const task   = m[5] || "";
+    const rest   = m[6];
+    const isEmpty = rest.length === 0;
+
+    if (isEmpty) {
+      // Empty list item → exit the list (delete the marker, keep indent).
+      e.preventDefault();
+      const lineEnd = lineStart + line.length;
+      ta.setSelectionRange(lineStart, lineEnd);
+      document.execCommand("insertText", false, indent);
+      flushEdit(ta);
+      return;
+    }
+
+    const nextMarker = bullet
+      ? bullet + " "
+      : (parseInt(number, 10) + 1) + ". ";
+    const nextTask = task ? "[ ] " : "";
+    e.preventDefault();
+    document.execCommand("insertText", false, "\n" + indent + quote + nextMarker + nextTask);
+    flushEdit(ta);
+    return;
+  }
+
+  if (bq) {
+    const indent = bq[1];
+    const quote  = bq[2];
+    const rest   = bq[3];
+    if (!rest.length) {
+      // Empty blockquote line → exit the quote.
+      e.preventDefault();
+      const lineEnd = lineStart + line.length;
+      ta.setSelectionRange(lineStart, lineEnd);
+      document.execCommand("insertText", false, indent);
+      flushEdit(ta);
+      return;
+    }
+    e.preventDefault();
+    document.execCommand("insertText", false, "\n" + indent + quote);
+    flushEdit(ta);
+    return;
+  }
+
+  // Plain line: preserve leading indent so continuation lines line up.
+  const indentMatch = line.match(/^([ \t]+)/);
+  if (indentMatch) {
+    e.preventDefault();
+    document.execCommand("insertText", false, "\n" + indentMatch[1]);
+    flushEdit(ta);
+  }
+});
+
 els.content.addEventListener("keydown", (e) => {
   if (e.target.id !== "editor-area") return;
   if (!state.settings.autopair) return;
@@ -2539,15 +2621,15 @@ els.content.addEventListener("keydown", (e) => {
   const end = ta.selectionEnd;
   const hasSelection = start !== end;
   const after = ta.value[end] || "";
+  const before = ta.value[start - 1] || "";
 
-  const PAIRS = { "[": "]", "(": ")", "`": "`", "*": "*", "_": "_", "~": "~" };
-  const CLOSE_SKIP = new Set([")", "`"]);
+  const PAIRS = { "[": "]", "(": ")", "{": "}", "`": "`", "*": "*", "_": "_", "~": "~", '"': '"', "'": "'" };
+  const CLOSE_SKIP = new Set([")", "`", "}", "]", '"', "'"]);
 
   if (e.key === "Backspace" && !hasSelection) {
     const ch = ta.value[start - 1];
     const nxt = ta.value[start];
-    const pairs2 = { "[": "]", "(": ")", "`": "`", "*": "*", "_": "_" };
-    if (ch && pairs2[ch] && nxt === pairs2[ch]) {
+    if (ch && PAIRS[ch] && nxt === PAIRS[ch]) {
       e.preventDefault();
       ta.setSelectionRange(start - 1, start + 1);
       document.execCommand("insertText", false, "");
@@ -2564,13 +2646,48 @@ els.content.addEventListener("keydown", (e) => {
     return;
   }
 
+  // Triple-backtick at line start: expand to fenced code block with caret on
+  // the language line. Triggered only when the previous two chars are already
+  // backticks (so this fires on the *third* backtick keystroke).
+  if (e.key === "`" && !hasSelection &&
+      ta.value[start - 1] === "`" && ta.value[start - 2] === "`") {
+    const lineStart = ta.value.lastIndexOf("\n", start - 3) + 1;
+    if (lineStart === start - 2) {
+      e.preventDefault();
+      ta.setSelectionRange(start - 2, start);
+      document.execCommand("insertText", false, "```\n\n```");
+      // Caret on the empty body line.
+      const caret = lineStart + 4; // "```\n" then position 0 on body line
+      ta.setSelectionRange(caret, caret);
+      flushEdit(ta);
+      return;
+    }
+  }
+
   const close = PAIRS[e.key];
   if (!close) return;
 
+  // Type-through: if the next char already matches the same closer, skip past it.
   if (CLOSE_SKIP.has(e.key) && !hasSelection && after === e.key) {
     e.preventDefault();
     ta.setSelectionRange(end + 1, end + 1);
     return;
+  }
+
+  // Suppress autopair where it's almost always wrong:
+  // - Apostrophes inside or right after a word ("don't", "Jack's").
+  // - Quotes/braces when the next char is alphanumeric (would orphan the closer).
+  // - `_` between word chars (most snake_case typing breaks otherwise).
+  if (!hasSelection) {
+    const isWordL = /[A-Za-z0-9]/.test(before);
+    const isWordR = /[A-Za-z0-9]/.test(after);
+    if (e.key === "'" && (isWordL || isWordR)) return;
+    if (e.key === '"' && isWordR) return;
+    if (e.key === "_" && isWordL && isWordR) return;
+    if ((e.key === "{" || e.key === "[" || e.key === "(") && isWordR && !/[\s\.,;:!?]/.test(after)) {
+      // Allow pairing before whitespace / punctuation; suppress when butting against text.
+      return;
+    }
   }
 
   e.preventDefault();
@@ -3399,10 +3516,53 @@ function insertAtCursor(textRaw) {
 function wrapSelection(prefix, suffix) {
   const ta = ensureEditorFocus();
   if (!ta) return;
-  const start = ta.selectionStart, end = ta.selectionEnd;
-  const sel = ta.value.slice(start, end);
+  let start = ta.selectionStart, end = ta.selectionEnd;
+  const value = ta.value;
+
+  // 1. Toggle: if the selection is already wrapped on the inside, unwrap.
+  if (end - start >= prefix.length + suffix.length) {
+    const head = value.slice(start, start + prefix.length);
+    const tail = value.slice(end - suffix.length, end);
+    if (head === prefix && tail === suffix) {
+      const inner = value.slice(start + prefix.length, end - suffix.length);
+      ta.value = value.slice(0, start) + inner + value.slice(end);
+      ta.setSelectionRange(start, start + inner.length);
+      flushEdit(ta);
+      return;
+    }
+  }
+  // 2. Toggle: if the selection is wrapped on the outside (markers just outside).
+  if (start >= prefix.length && end + suffix.length <= value.length) {
+    const head = value.slice(start - prefix.length, start);
+    const tail = value.slice(end, end + suffix.length);
+    if (head === prefix && tail === suffix) {
+      ta.value = value.slice(0, start - prefix.length) + value.slice(start, end) + value.slice(end + suffix.length);
+      ta.setSelectionRange(start - prefix.length, end - prefix.length);
+      flushEdit(ta);
+      return;
+    }
+  }
+
+  // 3. Don't swallow surrounding whitespace — push markers inwards.
+  let sel = value.slice(start, end);
+  const leading = sel.match(/^\s+/);
+  const trailing = sel.match(/\s+$/);
+  if (leading) { start += leading[0].length; }
+  if (trailing) { end -= trailing[0].length; }
+  sel = value.slice(start, end);
+
+  // 4. Empty selection: insert markers and place caret between them.
+  if (start === end) {
+    const insert = prefix + suffix;
+    ta.value = value.slice(0, start) + insert + value.slice(end);
+    const caret = start + prefix.length;
+    ta.setSelectionRange(caret, caret);
+    flushEdit(ta);
+    return;
+  }
+
   const out = prefix + sel + suffix;
-  ta.value = ta.value.slice(0, start) + out + ta.value.slice(end);
+  ta.value = value.slice(0, start) + out + value.slice(end);
   ta.setSelectionRange(start + prefix.length, start + prefix.length + sel.length);
   flushEdit(ta);
 }
