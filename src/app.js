@@ -441,24 +441,18 @@ function renderMarkdown(src) {
   src = src || "";
 
   let fmCard = "";
-  const fmMatch = src.match(/^---\r?\n([\s\S]*?)\n---(?:\r?\n|$)/);
-  if (fmMatch) {
-    src = src.slice(fmMatch[0].length);
-    const fields = new Map();
-    for (const line of fmMatch[1].split("\n")) {
-      if (!line.trim() || line.trim().startsWith("#")) continue;
-      const colon = line.indexOf(":");
-      if (colon < 1) continue;
-      const k = line.slice(0, colon).trim();
-      const v = line.slice(colon + 1).trim();
-      if (k && !fields.has(k)) fields.set(k, v);
-    }
-    if (fields.size) {
-      const title = fields.get("title");
-      const titleHtml = title ? `<div class="fm-title">${escapeHtmlBasic(title)}</div>` : "";
-      const otherEntries = [...fields.entries()].filter(([k]) => k !== "title");
+  const fm = parseFrontmatter(src);
+  if (fm.matched) {
+    src = src.slice(fm.consumed);
+    if (fm.fields.length) {
+      const title = fm.byKey.title;
+      const titleHtml = title != null ? `<div class="fm-title">${escapeHtmlBasic(title)}</div>` : "";
+      const otherEntries = fm.fields.filter(([k]) => k !== "title");
+      const renderVal = (v) => Array.isArray(v)
+        ? v.map(x => `<span class="fm-tag">${escapeHtmlBasic(String(x))}</span>`).join(" ")
+        : escapeHtmlBasic(String(v));
       const dlHtml = otherEntries.length
-        ? `<dl class="fm-fields">${otherEntries.map(([k, v]) => `<dt>${escapeHtmlBasic(k)}</dt><dd>${escapeHtmlBasic(v)}</dd>`).join("")}</dl>`
+        ? `<dl class="fm-fields">${otherEntries.map(([k, v]) => `<dt>${escapeHtmlBasic(k)}</dt><dd>${renderVal(v)}</dd>`).join("")}</dl>`
         : "";
       fmCard = `<div class="frontmatter-card">${titleHtml}${dlHtml}</div>`;
     }
@@ -515,6 +509,194 @@ function sanitizePreviewHtml(html) {
 
 function slug(text) {
   return text.toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-");
+}
+
+// ---------- Frontmatter ----------
+// Hand-rolled tolerant parser. NOT a full YAML spec implementation — covers
+// the keys 95% of markdown documents actually use: scalars, inline lists
+// (`tags: [a, b]`), block lists (subsequent lines prefixed with `- `), and
+// quoted strings. Surfaces structural issues for the linter.
+const FM_KNOWN_KEYS = [
+  "title", "subtitle", "description", "summary", "abstract",
+  "tags", "categories", "keywords",
+  "author", "authors",
+  "date", "created", "updated", "published",
+  "draft", "private", "status",
+  "slug", "permalink", "url", "aliases",
+  "layout", "template", "type",
+  "image", "cover", "thumbnail",
+  "lang", "language", "license",
+  "weight", "order",
+];
+
+function parseFrontmatter(src) {
+  const out = { matched: false, consumed: 0, fields: [], byKey: {}, issues: [], lineOffset: 0 };
+  if (!src.startsWith("---")) return out;
+  // First three chars must end with a newline immediately.
+  const headerEnd = src.indexOf("\n");
+  if (headerEnd === -1 || src.slice(0, headerEnd).trim() !== "---") return out;
+  // Find closing fence at line start.
+  const after = src.slice(headerEnd + 1);
+  const closeMatch = after.match(/(^|\n)---(\r?\n|$)/);
+  if (!closeMatch) {
+    out.matched = true;
+    out.issues.push({ line: 0, severity: "error", msg: "Frontmatter is missing its closing ---" });
+    out.consumed = src.length;
+    return out;
+  }
+  const closeStart = headerEnd + 1 + closeMatch.index + (closeMatch[1] ? 1 : 0);
+  const closeEnd = closeStart + 3 + (closeMatch[2] ? closeMatch[2].length : 0);
+  const body = src.slice(headerEnd + 1, closeStart - (closeMatch[1] ? 1 : 0));
+  out.matched = true;
+  out.consumed = closeEnd;
+
+  const lines = body.split("\n");
+  let i = 0;
+  const seen = new Set();
+  while (i < lines.length) {
+    const raw = lines[i];
+    const line = raw.replace(/\r$/, "");
+    if (!line.trim() || line.trim().startsWith("#")) { i++; continue; }
+    const indent = line.match(/^\s*/)[0].length;
+    if (indent > 0) { i++; continue; }
+    const colon = line.indexOf(":");
+    if (colon < 1) {
+      out.issues.push({ line: i + 1, severity: "warning", msg: `Frontmatter line ${i + 1} has no key: \`${line.trim()}\`` });
+      i++;
+      continue;
+    }
+    const key = line.slice(0, colon).trim();
+    let rest = line.slice(colon + 1).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_\-]*$/.test(key)) {
+      out.issues.push({ line: i + 1, severity: "warning", msg: `Suspicious frontmatter key \`${key}\`` });
+    }
+    if (seen.has(key)) {
+      out.issues.push({ line: i + 1, severity: "warning", msg: `Duplicate frontmatter key \`${key}\`` });
+    }
+    seen.add(key);
+
+    let value;
+    // Inline list: [a, b, c]
+    if (rest.startsWith("[") && rest.endsWith("]")) {
+      const inner = rest.slice(1, -1).trim();
+      value = inner ? inner.split(",").map(s => stripQuotes(s.trim())) : [];
+    } else if (rest === "" && lines[i + 1] && /^\s*-\s+/.test(lines[i + 1])) {
+      // Block list
+      value = [];
+      i++;
+      while (i < lines.length && /^\s*-\s+/.test(lines[i])) {
+        value.push(stripQuotes(lines[i].replace(/^\s*-\s+/, "").trim()));
+        i++;
+      }
+      out.fields.push([key, value]);
+      out.byKey[key] = value;
+      continue;
+    } else {
+      value = stripQuotes(rest);
+    }
+    // Validate well-known keys.
+    if (key === "date" || key === "published" || key === "updated" || key === "created") {
+      const d = String(value);
+      if (d && !/^\d{4}-\d{2}-\d{2}(T.*)?$/.test(d) && !/^\d{4}\/\d{2}\/\d{2}/.test(d) && isNaN(Date.parse(d))) {
+        out.issues.push({ line: i + 1, severity: "warning", msg: `\`${key}\` value \`${d}\` is not an ISO date` });
+      }
+    }
+    if (key === "draft" || key === "private") {
+      const v = String(value).toLowerCase();
+      if (!["true", "false", "yes", "no", "1", "0", ""].includes(v)) {
+        out.issues.push({ line: i + 1, severity: "info", msg: `\`${key}\` should be true / false` });
+      }
+    }
+    out.fields.push([key, value]);
+    out.byKey[key] = value;
+    i++;
+  }
+  return out;
+}
+
+function stripQuotes(s) {
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1);
+  }
+  return s;
+}
+
+// Return the frontmatter context for a caret position, or null if the caret
+// is outside the leading --- block.
+function fmContextAt(value, caret) {
+  if (!value.startsWith("---")) return null;
+  const headerEnd = value.indexOf("\n");
+  if (headerEnd === -1 || caret <= headerEnd) return null;
+  const closeAt = value.indexOf("\n---", headerEnd);
+  if (closeAt === -1 || caret > closeAt) {
+    // Either no closing fence yet OR caret is past it → not in frontmatter.
+    if (closeAt !== -1 && caret > closeAt) return null;
+  }
+  // Inside the block. Identify current line + leading whitespace.
+  const lineStart = value.lastIndexOf("\n", caret - 1) + 1;
+  const line = value.slice(lineStart, caret);
+  return { lineStart, line };
+}
+
+// ---------- Frontmatter autocomplete ----------
+let __fmAcEl = null;
+let __fmAcItems = [];
+let __fmAcIdx = 0;
+
+function fmAcHide() {
+  if (__fmAcEl) { __fmAcEl.remove(); __fmAcEl = null; }
+  __fmAcItems = [];
+}
+
+function fmAcEnsure() {
+  if (__fmAcEl && document.body.contains(__fmAcEl)) return __fmAcEl;
+  const el = document.createElement("div");
+  el.className = "fm-autocomplete";
+  document.body.append(el);
+  __fmAcEl = el;
+  return el;
+}
+
+function fmAcRefresh() {
+  const ta = document.getElementById("editor-area");
+  if (!ta) { fmAcHide(); return; }
+  const ctx = fmContextAt(ta.value, ta.selectionStart);
+  if (!ctx) { fmAcHide(); return; }
+  // Only autocomplete when the caret is part-way through a key (no colon yet
+  // and no leading indent — block lists are handled differently).
+  if (/[:\-]/.test(ctx.line) || /^\s/.test(ctx.line)) { fmAcHide(); return; }
+  const partial = ctx.line.trim();
+  if (!partial.length) { fmAcHide(); return; }
+  const matches = FM_KNOWN_KEYS.filter(k => k.startsWith(partial.toLowerCase()) && k !== partial.toLowerCase()).slice(0, 6);
+  if (!matches.length) { fmAcHide(); return; }
+  __fmAcItems = matches;
+  __fmAcIdx = Math.min(__fmAcIdx, matches.length - 1);
+  const el = fmAcEnsure();
+  el.innerHTML = matches.map((m, i) => `<div class="fm-ac-row${i === __fmAcIdx ? " active" : ""}" data-fm-ac="${i}">${m}<span class="fm-ac-hint">${i === __fmAcIdx ? "⏎" : ""}</span></div>`).join("");
+
+  // Position near the caret line. Compute Y from caret line index × line
+  // height; X from a measured offset using a hidden mirror.
+  const rect = ta.getBoundingClientRect();
+  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+  const lineIdx = ta.value.slice(0, ta.selectionStart).split("\n").length - 1;
+  const top = rect.top + (lineIdx + 1) * lh - ta.scrollTop + 2;
+  const left = rect.left + 24 + (ctx.line.length * 7.5); // 7.5 ≈ average char width for the body font
+  el.style.top = Math.min(window.innerHeight - 200, Math.max(40, top)) + "px";
+  el.style.left = Math.min(window.innerWidth - 220, Math.max(8, left)) + "px";
+}
+
+function fmAcAccept() {
+  const ta = document.getElementById("editor-area");
+  if (!ta || !__fmAcItems.length) return false;
+  const ctx = fmContextAt(ta.value, ta.selectionStart);
+  if (!ctx) { fmAcHide(); return false; }
+  const replacement = __fmAcItems[__fmAcIdx] + ": ";
+  const lineEnd = ctx.lineStart + ctx.line.length;
+  ta.setSelectionRange(ctx.lineStart, lineEnd);
+  document.execCommand("insertText", false, replacement);
+  flushEdit(ta);
+  fmAcHide();
+  return true;
 }
 
 function extractHeadings(src) {
@@ -2283,22 +2465,39 @@ function fmtSession(ms) {
 // ---------- Markdown linting ----------
 function lintMarkdown(content) {
   const issues = [];
-  const lines = content.split("\n");
+
+  // 0. Frontmatter — surface parser problems as info/warning.
+  const fm = parseFrontmatter(content);
+  if (fm.matched) {
+    for (const it of fm.issues) {
+      issues.push({ line: it.line, msg: it.msg, severity: it.severity });
+    }
+  }
+  const fmConsumed = fm.matched ? fm.consumed : 0;
+  const fmLineOffset = fm.matched ? content.slice(0, fmConsumed).split("\n").length - 1 : 0;
+  const body = content.slice(fmConsumed);
+
+  const lines = body.split("\n");
   let fenceDepth = 0;
   let blankRun = 0;
   const headingSeen = new Map();
+  let prevHeadingLevel = 0;
+  const linkDefIds = new Set();
+
+  // Collect reference-link definitions to validate references later.
+  for (const ln of lines) {
+    const m = ln.match(/^\[([^\]]+)\]:\s+\S/);
+    if (m) linkDefIds.add(m[1]);
+  }
 
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
-    const lineNo = i + 1;
+    const lineNo = i + 1 + fmLineOffset;
 
     const fenceM = ln.match(/^(`{3,}|~{3,})/);
     if (fenceM) {
-      if (fenceDepth === 0) {
-        fenceDepth = fenceM[1].length;
-      } else if (fenceM[1].length >= fenceDepth) {
-        fenceDepth = 0;
-      }
+      if (fenceDepth === 0) fenceDepth = fenceM[1].length;
+      else if (fenceM[1].length >= fenceDepth) fenceDepth = 0;
       blankRun = 0;
       continue;
     }
@@ -2306,17 +2505,54 @@ function lintMarkdown(content) {
 
     // ATX heading without space after #
     if (/^#{1,6}[^#\s]/.test(ln)) {
-      issues.push({ line: lineNo, msg: "Heading missing space after #" });
+      issues.push({ line: lineNo, msg: "Heading missing space after #", severity: "warning" });
     }
 
-    // Duplicate headings
-    const hM = ln.match(/^#{1,6}\s+(.*)/);
+    // Headings + inconsistent increments
+    const hM = ln.match(/^(#{1,6})\s+(.*)/);
     if (hM) {
-      const key = hM[1].trim().toLowerCase();
+      const level = hM[1].length;
+      const key = hM[2].trim().toLowerCase();
       if (headingSeen.has(key)) {
-        issues.push({ line: lineNo, msg: `Duplicate heading "${hM[1].trim()}"` });
+        issues.push({ line: lineNo, msg: `Duplicate heading "${hM[2].trim()}"`, severity: "warning" });
       } else {
         headingSeen.set(key, lineNo);
+      }
+      if (prevHeadingLevel && level > prevHeadingLevel + 1) {
+        issues.push({ line: lineNo, msg: `Heading level jumps from h${prevHeadingLevel} to h${level} (skips h${prevHeadingLevel + 1})`, severity: "info" });
+      }
+      prevHeadingLevel = level;
+    }
+
+    // Image without alt text
+    const imgs = ln.match(/!\[([^\]]*)\]\(([^)]+)\)/g) || [];
+    for (const tag of imgs) {
+      const m = tag.match(/!\[([^\]]*)\]\(([^)]+)\)/);
+      if (m && !m[1].trim()) {
+        issues.push({ line: lineNo, msg: `Image missing alt text: ${m[2]}`, severity: "info" });
+      }
+    }
+
+    // Reference link with no definition
+    const refs = ln.match(/\[[^\]]+\]\[([^\]]+)\]/g) || [];
+    for (const tag of refs) {
+      const m = tag.match(/\[[^\]]+\]\[([^\]]+)\]/);
+      if (m && !linkDefIds.has(m[1])) {
+        issues.push({ line: lineNo, msg: `Reference link to undefined id [${m[1]}]`, severity: "warning" });
+      }
+    }
+
+    // Trailing whitespace creating a hard break (silent surprise)
+    if (/  +$/.test(ln) && ln.trim() !== "") {
+      issues.push({ line: lineNo, msg: "Trailing spaces form a hard line break — use `\\n` or an explicit `<br>` instead", severity: "info" });
+    }
+
+    // Table sanity: header / separator must have the same column count.
+    if (/^\s*\|.*\|\s*$/.test(ln) && /^\s*\|[\s\-:|]+\|\s*$/.test(lines[i + 1] || "")) {
+      const head = ln.split("|").slice(1, -1).length;
+      const sep = lines[i + 1].split("|").slice(1, -1).length;
+      if (head !== sep) {
+        issues.push({ line: lineNo + 1, msg: `Table header/separator mismatch (${head} vs ${sep} columns)`, severity: "warning" });
       }
     }
 
@@ -2324,7 +2560,7 @@ function lintMarkdown(content) {
     if (ln.trim() === "") {
       blankRun++;
       if (blankRun === 3) {
-        issues.push({ line: lineNo, msg: "More than two consecutive blank lines" });
+        issues.push({ line: lineNo, msg: "More than two consecutive blank lines", severity: "info" });
       }
     } else {
       blankRun = 0;
@@ -2332,7 +2568,7 @@ function lintMarkdown(content) {
   }
 
   if (fenceDepth > 0) {
-    issues.push({ line: lines.length, msg: "Unclosed code fence" });
+    issues.push({ line: lines.length + fmLineOffset, msg: "Unclosed code fence", severity: "error" });
   }
 
   return issues;
@@ -2363,15 +2599,26 @@ function renderLintPanel() {
   panel.classList.toggle("open", __lintPanelOpen);
   if (!__lintPanelOpen) return;
 
-  const rows = _lintIssues.map(iss => `
-    <div class="lint-row" data-lint-line="${iss.line}">
-      <span class="lint-loc">L${iss.line}</span>
-      <span class="lint-msg">${escapeHtml(iss.msg)}</span>
-    </div>
-  `).join("");
+  const rows = _lintIssues.map(iss => {
+    const sev = iss.severity || "warning";
+    return `
+      <div class="lint-row sev-${sev}" data-lint-line="${iss.line}">
+        <span class="lint-sev sev-${sev}" title="${sev}">${sev === "error" ? "✕" : sev === "warning" ? "!" : "·"}</span>
+        <span class="lint-loc">L${iss.line}</span>
+        <span class="lint-msg">${escapeHtml(iss.msg)}</span>
+      </div>`;
+  }).join("");
+  const counts = _lintIssues.reduce((acc, x) => {
+    const s = x.severity || "warning";
+    acc[s] = (acc[s] || 0) + 1;
+    return acc;
+  }, {});
+  const summary = _lintIssues.length
+    ? `${_lintIssues.length} issue${_lintIssues.length !== 1 ? "s" : ""} (${counts.error || 0} err, ${counts.warning || 0} warn, ${counts.info || 0} info)`
+    : "no issues";
   panel.innerHTML = `
     <div class="lint-head">
-      <span>Lint — ${_lintIssues.length ? _lintIssues.length + " issue" + (_lintIssues.length !== 1 ? "s" : "") : "no issues"}</span>
+      <span>Lint — ${summary}</span>
       <button class="icon-btn" data-lint-close>${icon("x", 13)}</button>
     </div>
     ${rows ? `<div class="lint-body">${rows}</div>` : ""}
@@ -3472,7 +3719,28 @@ els.content.addEventListener("input", (e) => {
   a.dirty = true;
   scheduleHighlight(); // rAF-coalesced: at most one highlight pass per frame
   onAfterEdit();
+  fmAcRefresh();
 });
+// Frontmatter autocomplete keys must run before list-continuation so Tab/Enter
+// commit the suggestion.
+els.content.addEventListener("keydown", (e) => {
+  if (e.target.id !== "editor-area") return;
+  if (!__fmAcEl || !__fmAcItems.length) return;
+  if (e.key === "ArrowDown") { __fmAcIdx = (__fmAcIdx + 1) % __fmAcItems.length; fmAcRefresh(); e.preventDefault(); return; }
+  if (e.key === "ArrowUp")   { __fmAcIdx = (__fmAcIdx - 1 + __fmAcItems.length) % __fmAcItems.length; fmAcRefresh(); e.preventDefault(); return; }
+  if (e.key === "Enter" || e.key === "Tab") { if (fmAcAccept()) e.preventDefault(); return; }
+  if (e.key === "Escape") { fmAcHide(); e.preventDefault(); return; }
+});
+
+// Clicking on a row in the popover should also accept it.
+document.addEventListener("mousedown", (e) => {
+  const row = e.target.closest && e.target.closest(".fm-ac-row");
+  if (!row || !__fmAcEl) return;
+  __fmAcIdx = +row.dataset.fmAc;
+  e.preventDefault(); // don't blur the editor
+  fmAcAccept();
+});
+
 // Enter key: continue lists / task lists / blockquotes / numbered lists.
 // Runs before the autopair keydown so it can short-circuit when applicable.
 els.content.addEventListener("keydown", (e) => {

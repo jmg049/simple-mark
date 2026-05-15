@@ -190,3 +190,10 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Copy: Wikilink to current file** — palette command that puts `[[stem]]` on the clipboard.
 - [x] **Sidebar context menu link copies** — every file row in the tree gains "Copy markdown link" and "Copy wikilink"; the markdown link is relative to the open folder when available.
 
+## Batch 14 — Frontmatter parse + validate + autocomplete
+
+- [x] **Proper frontmatter parser** — replaces the old `Map(line→value)` with an ordered, tolerant parser that handles scalars, quoted strings, inline lists (`tags: [a, b]`), and block lists (`- a\n- b`). Key order is preserved through the render.
+- [x] **Frontmatter linting** — missing closing fence, duplicate keys, suspicious key names, non-ISO date values, non-boolean `draft`/`private`, and lines without a colon all surface as severity-tagged lint issues.
+- [x] **Key autocomplete** — typing a partial key on a bare line inside the `---` block pops a small dropdown with completions from a curated list (title, tags, date, author, slug, …). Arrow keys / Enter / Tab to accept; Esc to dismiss; click to commit. Inserts `key: ` ready for value entry.
+- [x] **Lint diagnostics now have severity** — error / warning / info badges in the lint panel, with coloured indicators. Frontmatter rules emit at the appropriate level so visual noise is dialed to actual risk.
+
