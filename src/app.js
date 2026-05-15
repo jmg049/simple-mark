@@ -1048,18 +1048,16 @@ async function watchActive() {
   }
 }
 
-async function onExternalChange(path) {
-  const f = state.files.find(x => x.path === path);
-  if (!f) return;
-  let reload = true;
-  if (f.dirty) {
-    reload = confirm(
-      `"${f.name}" was changed outside the editor, but you have unsaved changes here.\n\nDiscard your changes and reload from disk?`
-    );
-  }
-  if (!reload) return;
+// Suppress the external-change handler for one tick when we're the ones
+// who just wrote the file (watcher fires for our own writes too).
+let __externalChangeMuteUntil = 0;
+function muteExternalChange(ms = 600) {
+  __externalChangeMuteUntil = Date.now() + ms;
+}
+
+async function reloadFromDisk(f) {
   try {
-    const fresh = await invoke("open_file_at", { path });
+    const fresh = await invoke("open_file_at", { path: f.path });
     f.content = fresh.content;
     f.dirty = false;
     saveDraftsThrottled();
@@ -1073,6 +1071,141 @@ async function onExternalChange(path) {
   } catch (err) {
     console.warn("reload failed", err);
   }
+}
+
+async function onExternalChange(path) {
+  if (Date.now() < __externalChangeMuteUntil) return;
+  const f = state.files.find(x => x.path === path);
+  if (!f) return;
+
+  // No local changes — reload silently (no dialog spam during external edits).
+  if (!f.dirty) { await reloadFromDisk(f); return; }
+
+  // Avoid stacking dialogs: if one is already up for this path, do nothing.
+  if (document.querySelector(`.ext-change-overlay[data-path="${cssEscape(f.path)}"]`)) return;
+
+  showExternalChangeDialog(f);
+}
+
+async function showExternalChangeDialog(f) {
+  // Read the on-disk version up-front so the diff view doesn't lag the click.
+  let diskContent = "";
+  try {
+    const fresh = await invoke("open_file_at", { path: f.path });
+    diskContent = fresh.content;
+  } catch (err) {
+    console.warn("could not read external version", err);
+    return;
+  }
+
+  // If the disk content is identical to the buffer (e.g. an external tool
+  // touched the mtime without changing bytes), do nothing.
+  if (diskContent === f.content) return;
+
+  document.querySelector(".ext-change-overlay")?.remove();
+  const overlay = document.createElement("div");
+  overlay.className = "ext-change-overlay";
+  overlay.dataset.path = f.path;
+  const diff = summariseDiff(f.content, diskContent);
+
+  overlay.innerHTML = `
+    <div class="ext-change-box" role="alertdialog" aria-label="File changed on disk">
+      <div class="ext-change-head">
+        <h3>${escapeHtml(f.name)} changed on disk</h3>
+        <div class="ext-change-sub">You also have unsaved changes here — pick which version to keep.</div>
+      </div>
+      <div class="ext-change-stats">
+        <span class="ec-stat ec-add">+${diff.added}</span>
+        <span class="ec-stat ec-del">−${diff.removed}</span>
+        <span class="ec-stat ec-meta">Editor: ${f.content.length.toLocaleString()} chars · Disk: ${diskContent.length.toLocaleString()} chars</span>
+      </div>
+      <div class="ext-change-actions">
+        <button class="btn" data-act="reload">Reload from disk</button>
+        <button class="btn" data-act="keep">Keep editor version</button>
+        <button class="btn ghost" data-act="diff">Compare changes</button>
+        <button class="btn ghost" data-act="save-copy">Save editor version as copy…</button>
+      </div>
+      <div class="ext-change-diff" data-role="diff" hidden></div>
+    </div>`;
+  document.body.append(overlay);
+
+  const close = () => overlay.remove();
+  overlay.addEventListener("click", async (e) => {
+    const a = e.target.closest("[data-act]");
+    if (!a) return;
+    switch (a.dataset.act) {
+      case "reload":   close(); await reloadFromDisk(f); break;
+      case "keep":     close(); f.dirty = true; saveActive(); break;
+      case "diff":     toggleInlineDiff(overlay, f.content, diskContent); break;
+      case "save-copy":
+        close();
+        if (!invoke) break;
+        try {
+          const newPath = await invoke("pick_save_path", { defaultName: f.name.replace(/(\.\w+)?$/, "-copy$1") });
+          if (newPath) {
+            muteExternalChange();
+            await invoke("save_file", { path: newPath, content: f.content });
+            // Switch this tab over to the new path and reload original from disk.
+            const newName = newPath.split(/[\\/]/).pop();
+            f.path = newPath; f.name = newName; f.dirty = false;
+            pushRecent(newPath, newName);
+            renderTabs(); renderStatus(); renderTitle(); renderSidebar();
+          }
+        } catch (err) { alert("Save As copy failed: " + err); }
+        break;
+    }
+  });
+  // Esc keeps editor version (the safer default — never throws away work).
+  const onKey = (ev) => { if (ev.key === "Escape") { close(); f.dirty = true; document.removeEventListener("keydown", onKey); } };
+  document.addEventListener("keydown", onKey);
+}
+
+function toggleInlineDiff(overlay, mine, theirs) {
+  const slot = overlay.querySelector('[data-role="diff"]');
+  if (!slot) return;
+  if (!slot.hidden) { slot.hidden = true; slot.innerHTML = ""; return; }
+  slot.innerHTML = renderInlineDiff(mine, theirs);
+  slot.hidden = false;
+}
+
+// Cheap line-by-line diff via longest common subsequence. Good enough for
+// flagging which lines changed — not Myers-grade, but the doc is tiny.
+function diffLines(a, b) {
+  const A = a.split("\n");
+  const B = b.split("\n");
+  const m = A.length, n = B.length;
+  const dp = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1
+        : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const out = [];
+  let i = 0, j = 0;
+  while (i < m && j < n) {
+    if (A[i] === B[j]) { out.push({ op: " ", line: A[i] }); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { out.push({ op: "-", line: A[i] }); i++; }
+    else { out.push({ op: "+", line: B[j] }); j++; }
+  }
+  while (i < m) { out.push({ op: "-", line: A[i++] }); }
+  while (j < n) { out.push({ op: "+", line: B[j++] }); }
+  return out;
+}
+
+function summariseDiff(a, b) {
+  const ops = diffLines(a, b);
+  let added = 0, removed = 0;
+  for (const o of ops) { if (o.op === "+") added++; else if (o.op === "-") removed++; }
+  return { added, removed };
+}
+
+function renderInlineDiff(mine, theirs) {
+  const ops = diffLines(mine, theirs);
+  return ops.map(o => {
+    const cls = o.op === "+" ? "diff-add" : o.op === "-" ? "diff-del" : "diff-ctx";
+    return `<div class="${cls}"><span class="diff-op">${o.op}</span>${escapeHtml(o.line) || "&nbsp;"}</div>`;
+  }).join("");
 }
 
 // ---------- Auto-save + drafts ----------
@@ -4197,6 +4330,7 @@ async function saveActive(opts) {
       a.path = path;
       a.name = path.split(/[\\/]/).pop();
     }
+    muteExternalChange();
     await invoke("save_file", { path, content: a.content });
     a.dirty = false;
     a._saveState = "saved";

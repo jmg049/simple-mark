@@ -132,3 +132,12 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Save-failure classifier** — distinguishes permission, missing path, read-only mount, and disk-full conditions with an actionable explanation.
 - [x] **Save-error dialog** — Retry / Save As… / Reveal folder / Copy error / Cancel. Opens automatically on a non-silent save failure, and stays one click away through the red status pill afterwards.
 
+## Batch 8 — External-change 4-way dialog
+
+- [x] **Conflict-aware reload** — when a file changes on disk *and* the buffer is dirty, the editor no longer overwrites either side. Instead it pops a dialog with Reload from disk / Keep editor version / Compare changes / Save editor version as copy…
+- [x] **Self-write mute** — saves issued by the editor are tagged so the watcher's own callback doesn't reopen the dialog.
+- [x] **Identical content suppressed** — if the on-disk and in-memory contents match (mtime touched but bytes unchanged), nothing surfaces.
+- [x] **Inline diff** — Compare changes opens a line-level +/− diff inside the dialog without opening a separate view. Added/removed line counts shown in the header.
+- [x] **Esc keeps editor version** — safer default; never silently discards work.
+- [x] **Save editor version as copy** — picks a new path (suggested `…-copy.md`), writes the editor buffer there, and re-points the tab so the original file is free to be reloaded later if desired.
+
