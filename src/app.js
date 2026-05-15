@@ -1577,11 +1577,20 @@ function attachScrollSync() {
 
   let leader = null;
   let leaderTimer = null;
-  const setLeader = (side) => {
+  const setLeader = (side, hold = 220) => {
     leader = side;
     clearTimeout(leaderTimer);
-    leaderTimer = setTimeout(() => { leader = null; }, 220);
+    leaderTimer = setTimeout(() => { leader = null; }, hold);
   };
+  // Wheel + touch events explicitly extend the pause window — covers
+  // momentum scrolling on trackpads that fires scroll events long after the
+  // user has lifted their fingers.
+  const onWheelE = () => setLeader("editor", 700);
+  const onWheelR = () => setLeader("reader", 700);
+  editorPane.addEventListener("wheel", onWheelE, { passive: true });
+  readerPane.addEventListener("wheel", onWheelR, { passive: true });
+  editorPane.addEventListener("touchstart", onWheelE, { passive: true });
+  readerPane.addEventListener("touchstart", onWheelR, { passive: true });
 
   const headingsInSource = () => {
     const lines = ta.value.split("\n");
@@ -1652,6 +1661,10 @@ function attachScrollSync() {
   __scrollSyncCleanup = () => {
     editorPane.removeEventListener("scroll", syncEditorToReader);
     readerPane.removeEventListener("scroll", syncReaderToEditor);
+    editorPane.removeEventListener("wheel", onWheelE);
+    readerPane.removeEventListener("wheel", onWheelR);
+    editorPane.removeEventListener("touchstart", onWheelE);
+    readerPane.removeEventListener("touchstart", onWheelR);
     clearTimeout(leaderTimer);
   };
 }
@@ -4982,7 +4995,8 @@ function jumpToHeading(id) {
   const readerRect = reader.getBoundingClientRect();
   const elRect = el.getBoundingClientRect();
   const scrollTarget = reader.scrollTop + elRect.top - readerRect.top - 48;
-  reader.scrollTo({ top: Math.max(0, scrollTarget), behavior: "smooth" });
+  const prefersReduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  reader.scrollTo({ top: Math.max(0, scrollTarget), behavior: prefersReduced ? "auto" : "smooth" });
   state.activeHeading = id;
   renderOutline();
 }

@@ -559,6 +559,18 @@ body {
 }
 body.dragging-resizer, body.dragging-resizer * { cursor: ew-resize !important; }
 
+/* Reduced motion: honour the OS preference. Disables transitions and any
+   smooth-scroll behaviour; keeps state changes instantaneous while leaving
+   functionality intact. (batch 18) */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 /* Sidebar */
 .sidebar {
   width: var(--sidebar-width, 260px);

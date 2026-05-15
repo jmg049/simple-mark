@@ -217,3 +217,9 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Severity tiers** — every issue now ships with `error` / `warning` / `info`; lint panel rows show coloured severity badges, status-bar indicator shows per-severity counts.
 - [x] **Gutter markers** — when the editor's line-numbers gutter is enabled, lined-with-lint lines pick up a coloured dot in the gutter; updates incrementally so it doesn't steal editor focus.
 
+## Batch 18 — Motion, scroll sync, undo
+
+- [x] **`prefers-reduced-motion` respected** — global CSS short-circuits transitions and animations to ~0ms when the OS preference is set; smooth heading-jump scrolls fall back to instant.
+- [x] **Scroll-sync pause on active scroll** — wheel and touchstart events on either pane extend the leader-lock to ~700 ms so trackpad momentum scrolling doesn't ping-pong against the sync logic.
+- [x] **Undo grouping reviewed** — confirmed programmatic edits (wrap, insert, paste, list continuation) already push exactly one history snapshot per command; typing snapshots are still debounced at 600 ms. No additional change required.
+
