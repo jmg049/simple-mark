@@ -30,7 +30,12 @@ fn classify_contents(bytes: Vec<u8>) -> Result<(String, String, bool), String> {
     // Detect line endings by sampling the first 4 KB: if any CRLF is present,
     // call the file CRLF; otherwise LF (we normalise CR-only to LF on read).
     let sample = &content[..content.len().min(4096)];
-    let eol = if sample.contains("\r\n") { "crlf" } else { "lf" }.to_string();
+    let eol = if sample.contains("\r\n") {
+        "crlf"
+    } else {
+        "lf"
+    }
+    .to_string();
     Ok((content.replace("\r\n", "\n"), eol, bom))
 }
 
@@ -463,7 +468,10 @@ async fn search_folder(
 /// boolean array. Used by the recent-files list to dim missing entries.
 #[tauri::command]
 async fn paths_exist(paths: Vec<String>) -> Result<Vec<bool>, String> {
-    Ok(paths.into_iter().map(|p| PathBuf::from(&p).exists()).collect())
+    Ok(paths
+        .into_iter()
+        .map(|p| PathBuf::from(&p).exists())
+        .collect())
 }
 
 /// Create an empty file at `path`. Errors if it already exists.
@@ -514,10 +522,7 @@ async fn duplicate_path(path: String) -> Result<String, String> {
     let parent = src
         .parent()
         .ok_or_else(|| "path has no parent directory".to_string())?;
-    let stem = src
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("copy");
+    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("copy");
     let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("");
 
     let mut target = if ext.is_empty() {
@@ -647,7 +652,12 @@ fn collect_bib_dir(root: &Path, out: &mut Vec<BibEntry>, depth: usize) {
             collect_bib_dir(&path, out, depth + 1);
             continue;
         }
-        if path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()) != Some("bib".into()) {
+        if path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            != Some("bib".into())
+        {
             continue;
         }
         let content = match std::fs::read_to_string(&path) {
@@ -665,23 +675,34 @@ fn parse_bib(src: &str, file: &str, out: &mut Vec<BibEntry>) {
     let bytes = src.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] != b'@' { i += 1; continue; }
+        if bytes[i] != b'@' {
+            i += 1;
+            continue;
+        }
         let start = i + 1;
         // type up to '{'
         let mut j = start;
-        while j < bytes.len() && bytes[j] != b'{' && bytes[j] != b'(' && !bytes[j].is_ascii_whitespace() {
+        while j < bytes.len()
+            && bytes[j] != b'{'
+            && bytes[j] != b'('
+            && !bytes[j].is_ascii_whitespace()
+        {
             j += 1;
         }
-        if j >= bytes.len() { break; }
+        if j >= bytes.len() {
+            break;
+        }
         let kind = src[start..j].trim().to_string();
         // skip optional whitespace
-        while j < bytes.len() && bytes[j].is_ascii_whitespace() { j += 1; }
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
         if j >= bytes.len() || (bytes[j] != b'{' && bytes[j] != b'(') {
             i = j;
             continue;
         }
         j += 1; // past '{'
-        // key up to ','
+                // key up to ','
         let key_start = j;
         while j < bytes.len() && bytes[j] != b',' && bytes[j] != b'}' && bytes[j] != b')' {
             j += 1;
@@ -699,7 +720,7 @@ fn parse_bib(src: &str, file: &str, out: &mut Vec<BibEntry>) {
             match bytes[k] {
                 b'{' => depth += 1,
                 b'}' => depth -= 1,
-                b'(' => {/* loose mode */}
+                b'(' => { /* loose mode */ }
                 b')' if depth == 1 => depth = 0,
                 _ => {}
             }
@@ -711,9 +732,9 @@ fn parse_bib(src: &str, file: &str, out: &mut Vec<BibEntry>) {
         let year = field(body, "year");
         let label = match (author.as_ref(), title.as_ref()) {
             (Some(a), Some(t)) => format!("{} — {}", short_author(a), shorten(t, 80)),
-            (None, Some(t))    => shorten(t, 100),
-            (Some(a), None)    => short_author(a),
-            (None, None)       => key.clone(),
+            (None, Some(t)) => shorten(t, 100),
+            (Some(a), None) => short_author(a),
+            (None, None) => key.clone(),
         };
         out.push(BibEntry {
             key,
@@ -733,16 +754,27 @@ fn field(body: &str, name: &str) -> Option<String> {
     while let Some(pos) = lower[idx..].find(&lname) {
         let at = idx + pos;
         // must be a word boundary on the left
-        let prev = if at == 0 { b' ' } else { body.as_bytes()[at - 1] };
-        if prev.is_ascii_alphanumeric() || prev == b'_' { idx = at + lname.len(); continue; }
+        let prev = if at == 0 {
+            b' '
+        } else {
+            body.as_bytes()[at - 1]
+        };
+        if prev.is_ascii_alphanumeric() || prev == b'_' {
+            idx = at + lname.len();
+            continue;
+        }
         let rest = &body[at + lname.len()..];
         let rest_trimmed = rest.trim_start();
-        if !rest_trimmed.starts_with('=') { idx = at + lname.len(); continue; }
+        if !rest_trimmed.starts_with('=') {
+            idx = at + lname.len();
+            continue;
+        }
         let after_eq = rest_trimmed[1..].trim_start();
         if after_eq.starts_with('{') {
             // balanced
             let bytes = after_eq.as_bytes();
-            let mut depth = 1usize; let mut k = 1;
+            let mut depth = 1usize;
+            let mut k = 1;
             while k < bytes.len() && depth > 0 {
                 match bytes[k] {
                     b'{' => depth += 1,
@@ -752,13 +784,15 @@ fn field(body: &str, name: &str) -> Option<String> {
                 k += 1;
             }
             return Some(after_eq[1..k.saturating_sub(1)].trim().to_string());
-        } else if after_eq.starts_with('"') {
-            if let Some(end) = after_eq[1..].find('"') {
-                return Some(after_eq[1..1 + end].trim().to_string());
+        } else if let Some(rest) = after_eq.strip_prefix('"') {
+            if let Some(end) = rest.find('"') {
+                return Some(rest[..end].trim().to_string());
             }
         } else {
             // unquoted token
-            let end = after_eq.find(|c: char| c == ',' || c == '\n' || c == '}').unwrap_or(after_eq.len());
+            let end = after_eq
+                .find([',', '\n', '}'])
+                .unwrap_or(after_eq.len());
             return Some(after_eq[..end].trim().to_string());
         }
         idx = at + lname.len();
@@ -772,7 +806,11 @@ fn short_author(a: &str) -> String {
     if let Some(comma) = trimmed.find(',') {
         trimmed[..comma].trim().to_string()
     } else {
-        trimmed.split_whitespace().last().unwrap_or(trimmed).to_string()
+        trimmed
+            .split_whitespace()
+            .last()
+            .unwrap_or(trimmed)
+            .to_string()
     }
 }
 
