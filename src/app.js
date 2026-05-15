@@ -2741,6 +2741,11 @@ function renderStatus() {
   const eolLabel = (a.eol || "lf").toUpperCase();
   const bomLabel = a.bom ? " (BOM)" : "";
 
+  const tasks = countTasks(a.content);
+  const taskSpan = tasks.total > 0
+    ? `<span class="group status-tasks${tasks.total - tasks.done === 0 ? " complete" : ""}" data-status="tasks" title="${tasks.done}/${tasks.total} tasks done">☑ ${tasks.done}/${tasks.total}</span>`
+    : "";
+
   els.statusbar.innerHTML = `
     <span class="group status-path" data-status="path" title="Reveal in file manager">${icon("file-text", 12)} ${escapeHtml(a.path || a.name)}</span>
     ${saveState ? `<span class="sep"></span>${saveState}` : ""}
@@ -2752,6 +2757,7 @@ function renderStatus() {
     ${posLabel ? `<span class="sep"></span>${posLabel}` : ""}
     <span class="right">
       ${selLabel}
+      ${taskSpan}
       <span class="group status-words" data-status="words" title="Document statistics">${words.toLocaleString()} words</span>
       ${sessionSpan}
       ${lintSpan}
@@ -2770,6 +2776,10 @@ function handleStatusClick(target) {
       a.eol = a.eol === "crlf" ? "lf" : "crlf";
       a.dirty = true;
       renderStatus(); renderTabs();
+      return;
+    }
+    case "tasks": {
+      moveCompletedTasksToBottom();
       return;
     }
     case "bom": {
@@ -4266,6 +4276,81 @@ els.content.addEventListener("click", (e) => {
   }
 });
 
+// Toggle the task-list status of the source line under the caret. Works both
+// on already-task lines (flips `[ ]` ↔ `[x]`) and on bullet items (turns the
+// `- foo` into `- [ ] foo`). Bound to Ctrl+Enter from the SHORTCUTS table.
+function toggleTaskOnCurrentLine() {
+  const ta = document.getElementById("editor-area");
+  if (!ta) return;
+  const a = activeFile();
+  if (!a) return;
+  const value = ta.value;
+  const lineStart = value.lastIndexOf("\n", ta.selectionStart - 1) + 1;
+  const lineEndRaw = value.indexOf("\n", ta.selectionStart);
+  const lineEnd = lineEndRaw === -1 ? value.length : lineEndRaw;
+  const line = value.slice(lineStart, lineEnd);
+  // Already a task → flip.
+  const m1 = line.match(/^(\s*[-*+]\s+)\[([ xX])\](\s+.*)$/);
+  if (m1) {
+    const next = m1[1] + "[" + (m1[2] === " " ? "x" : " ") + "]" + m1[3];
+    ta.setSelectionRange(lineStart, lineEnd);
+    document.execCommand("insertText", false, next);
+    flushEdit(ta);
+    return;
+  }
+  // Plain bullet → promote to task.
+  const m2 = line.match(/^(\s*[-*+]\s+)(.*)$/);
+  if (m2) {
+    const next = m2[1] + "[ ] " + m2[2];
+    ta.setSelectionRange(lineStart, lineEnd);
+    document.execCommand("insertText", false, next);
+    flushEdit(ta);
+    return;
+  }
+  // Otherwise prepend a fresh task at the line's indent.
+  const indent = (line.match(/^\s*/) || [""])[0];
+  ta.setSelectionRange(lineStart, lineEnd);
+  document.execCommand("insertText", false, indent + "- [ ] " + line.slice(indent.length));
+  flushEdit(ta);
+}
+
+function moveCompletedTasksToBottom() {
+  const a = activeFile();
+  if (!a) return;
+  const lines = a.content.split("\n");
+  const completed = [];
+  const remaining = [];
+  let inFence = false;
+  for (const ln of lines) {
+    if (/^```/.test(ln)) { inFence = !inFence; remaining.push(ln); continue; }
+    if (!inFence && /^\s*[-*+]\s+\[[xX]\]\s/.test(ln)) completed.push(ln);
+    else remaining.push(ln);
+  }
+  if (!completed.length) { showWlToast("No completed tasks."); return; }
+  const sep = remaining[remaining.length - 1] === "" ? "" : "\n";
+  a.content = remaining.join("\n") + sep + "\n## Done\n\n" + completed.join("\n") + "\n";
+  a.dirty = true;
+  const ta = document.getElementById("editor-area");
+  if (ta) ta.value = a.content;
+  scheduleHighlight();
+  schedulePreviewRender();
+  showWlToast(`Moved ${completed.length} completed task${completed.length === 1 ? "" : "s"} to "## Done".`);
+}
+
+function countTasks(src) {
+  let total = 0, done = 0;
+  let inFence = false;
+  for (const ln of src.split("\n")) {
+    if (/^```/.test(ln)) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    const m = ln.match(/^\s*[-*+]\s+\[([ xX])\]/);
+    if (!m) continue;
+    total++;
+    if (m[1].toLowerCase() === "x") done++;
+  }
+  return { total, done };
+}
+
 // Toggle a preview-rendered task-list checkbox by editing the matching source line.
 function handleTaskCheckboxClick(cb) {
   const a = activeFile();
@@ -4390,6 +4475,7 @@ const SHORTCUTS = [
   { combo: "Mod+Shift+T",   cmdId: "reopen-closed",  label: "Reopen closed tab",      run: () => reopenClosedTab() },
   { combo: "Alt+Left",      cmdId: "nav-back",       label: "Navigate back",          run: () => navBack() },
   { combo: "Alt+Right",     cmdId: "nav-forward",    label: "Navigate forward",       run: () => navForward() },
+  { combo: "Mod+Enter",     cmdId: "toggle-task",    label: "Toggle task on current line", run: () => toggleTaskOnCurrentLine() },
   { combo: "Mod+,",         cmdId: "settings",         label: "Settings panel",           run: () => toggleSettings() },
   { combo: "Mod+P",         cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
   { combo: "Mod+Shift+P",   cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
@@ -4989,6 +5075,8 @@ const _STATIC_CMDS = [
   { id: "reopen-closed", label: "File: Reopen closed tab",     kw: "reopen closed undo", run: () => reopenClosedTab() },
   { id: "nav-back",      label: "Navigate: Back",              kw: "back navigation history", run: () => navBack() },
   { id: "nav-forward",   label: "Navigate: Forward",           kw: "forward navigation history", run: () => navForward() },
+  { id: "toggle-task",   label: "Tasks: Toggle on current line", kw: "task toggle check checkbox", run: () => toggleTaskOnCurrentLine() },
+  { id: "move-done",     label: "Tasks: Move completed to bottom", kw: "tasks completed done move sort", run: () => moveCompletedTasksToBottom() },
   { id: "copy-md-link",  label: "Copy: Markdown link to current file", kw: "copy link markdown current",
     run: () => {
       const a = activeFile();

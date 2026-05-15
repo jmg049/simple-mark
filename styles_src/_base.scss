@@ -488,6 +488,10 @@ body {
 .lint-row .lint-sev.sev-warning { background: rgba(255, 193, 7,  0.20); color: #8a6500; }
 .lint-row .lint-sev.sev-info    { background: rgba(13, 110, 253, 0.18); color: #235091; }
 
+/* Task pill in the status bar (batch 16) */
+.statusbar .status-tasks { font-variant-numeric: tabular-nums; }
+.statusbar .status-tasks.complete { color: var(--t-accent); }
+
 /* Mode toggle */
 .mode-toggle {
   display: inline-flex;

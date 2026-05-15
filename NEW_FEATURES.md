@@ -205,3 +205,9 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Editor line height** — independent of preview / export line height; `0` follows the global body line height.
 - [x] **Code ligatures toggle** — switches `font-variant-ligatures: contextual` for code spans, fenced blocks, and the editor textarea.
 
+## Batch 16 — Task list conveniences
+
+- [x] **`Ctrl+Enter` toggles a task** on the current line. Flips `[ ]` ↔ `[x]` on an existing task, promotes a plain bullet to `- [ ]`, or prepends a fresh task if the line has no bullet.
+- [x] **`Tasks: Move completed to bottom`** palette command groups every checked-off task under a `## Done` heading at the end of the document, in original order.
+- [x] **Task counter in the status bar** — `☑ done / total` pill (turns accented when all tasks are done). Clicking it runs the "move completed" command.
+
