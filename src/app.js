@@ -365,7 +365,7 @@ function schedulePreviewRender() {
     if (!a) return;
     const preview = document.getElementById("preview-inner");
     if (preview) {
-      preview.innerHTML = renderMarkdown(a.content).html;
+      preview.innerHTML = renderMarkdown(a.content, a.path).html;
       scheduleMermaid();
     }
     renderOutline();
@@ -388,7 +388,7 @@ async function runMermaid() {
   catch (err) { console.warn("mermaid render error", err); }
 }
 
-function renderMarkdown(src) {
+function renderMarkdown(src, filePath = null) {
   src = src || "";
 
   let fmCard = "";
@@ -862,7 +862,7 @@ function rerunMermaidOnExisting() {
     document.querySelector(".single .reader-inner"),
   ].filter(Boolean);
   for (const t of targets) {
-    t.innerHTML = renderMarkdown(a.content).html;
+    t.innerHTML = renderMarkdown(a.content, a.path).html;
   }
   scheduleMermaid();
 }
@@ -1368,7 +1368,7 @@ async function exportHtml() {
     const path = await invoke("pick_save_html", { defaultName: baseName + ".html" });
     if (!path) return;
 
-    const { html: bodyHtml } = renderMarkdown(a.content);
+    const { html: bodyHtml } = renderMarkdown(a.content, a.path);
 
     // Fetch the compiled stylesheet so the export is truly self-contained.
     let css = "";
@@ -1778,7 +1778,7 @@ function renderContent() {
   }
 
   const t = state.settings;
-  const rendered = renderMarkdown(a.content);
+  const rendered = renderMarkdown(a.content, a.path);
   const _rwc = a.content.trim() ? a.content.trim().split(/\s+/).filter(Boolean).length : 0;
   const _rmins = Math.max(1, Math.ceil(_rwc / 200));
   const _rtBar = _rwc > 0
@@ -2264,7 +2264,7 @@ function showDocStats() {
 async function copyAsRichText() {
   const a = activeFile();
   if (!a) return;
-  const rendered = renderMarkdown(a.content);
+  const rendered = renderMarkdown(a.content, a.path);
   const htmlDoc = `<!DOCTYPE html><html><body>${rendered.html}</body></html>`;
   try {
     await navigator.clipboard.write([
@@ -4524,10 +4524,10 @@ function applySnapshot(file, snap) {
   }
   // Re-render the preview / reader.
   const preview = document.getElementById("preview-inner");
-  if (preview) preview.innerHTML = renderMarkdown(snap.content).html;
+  if (preview) preview.innerHTML = renderMarkdown(snap.content, file.path).html;
   if (state.mode === "view") {
     const inner = document.querySelector(".single .reader-inner");
-    if (inner) inner.innerHTML = renderMarkdown(snap.content).html;
+    if (inner) inner.innerHTML = renderMarkdown(snap.content, file.path).html;
   }
   updateHighlight();
   renderTitle(); renderTabs(); renderOutline(); renderStatus();
@@ -5528,6 +5528,48 @@ function ensureVimBar() {
   }
   renderVimStatus();
 }
+
+// ---------- Local image loader ----------
+// Images in markdown files use paths relative to the document. The Tauri
+// webview resolves relative URLs against the app origin (tauri://localhost),
+// not the file's directory, so they arrive as broken img elements.
+// We watch the DOM for newly added <img> elements and replace any local src
+// with a base64 data URL loaded via Rust so the webview can display them.
+(function setupLocalImageLoader() {
+  if (!invoke) return;
+  const IMG_MIME = {
+    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
+    gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
+    bmp: 'image/bmp', ico: 'image/x-icon', tif: 'image/tiff', tiff: 'image/tiff',
+  };
+  function isLocalSrc(src) {
+    return src && !/^(?:https?:|data:|blob:|tauri:|asset:|\/\/)/.test(src);
+  }
+  function loadImg(img, baseDir, sep) {
+    const src = img.getAttribute('src');
+    if (!isLocalSrc(src)) return;
+    const abs = src.startsWith('/') ? src : baseDir + sep + src;
+    invoke('read_file_as_base64', { path: abs })
+      .then(b64 => {
+        const ext = abs.split('.').pop().toLowerCase();
+        img.src = `data:${IMG_MIME[ext] || 'image/png'};base64,${b64}`;
+      })
+      .catch(() => {});
+  }
+  new MutationObserver(mutations => {
+    const a = activeFile();
+    if (!a?.path) return;
+    const sep = a.path.includes('/') ? '/' : '\\';
+    const baseDir = a.path.substring(0, a.path.lastIndexOf(sep));
+    for (const m of mutations) {
+      for (const node of m.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.tagName === 'IMG') loadImg(node, baseDir, sep);
+        node.querySelectorAll?.('img').forEach(img => loadImg(img, baseDir, sep));
+      }
+    }
+  }).observe(document.body, { childList: true, subtree: true });
+})();
 
 // ---------- Boot ----------
 restoreDrafts();

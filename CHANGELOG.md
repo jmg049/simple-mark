@@ -40,6 +40,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Preview and reader now display images referenced with relative paths; previously the Tauri webview resolved them against the app origin and they rendered as broken
 - Format bar no longer appears on the welcome screen when no file is open
 - Layout no longer shows a large blank gap above the reader in view mode (app grid row mismatch)
 - App failed to load (blank window) due to raw backticks in the code block button label breaking the HTML template literal

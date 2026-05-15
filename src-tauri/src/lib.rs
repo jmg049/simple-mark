@@ -98,6 +98,12 @@ async fn read_text_file(path: String) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn read_file_as_base64(path: String) -> Result<String, String> {
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
 /// Settings-export dialog: same shape as `pick_save_path` but with a JSON
 /// extension filter.
 #[tauri::command]
@@ -472,6 +478,7 @@ pub fn run() {
             save_file,
             pick_save_path,
             read_text_file,
+            read_file_as_base64,
             pick_save_json,
             pick_save_html,
             pick_open_json,
