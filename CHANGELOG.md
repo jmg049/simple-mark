@@ -37,6 +37,7 @@ All notable changes to this project will be documented in this file.
 - Auto-save timestamp: the status bar shows "saved Xs ago" after each successful save and refreshes every 20 seconds
 - Drag image from file sidebar into editor textarea to insert a Markdown image reference
 - Edit: Renumber ordered list re-sequences the numbered list at the cursor from 1, 2, 3 …
+- Session restore: open tabs and active file are remembered across launches; files that were open when the app closed reopen automatically on next start
 
 ### Fixed
 

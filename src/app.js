@@ -908,6 +908,7 @@ function adoptOpenedFile(file) {
   pushRecent(file.path, file.name);
   watchActive();
   renderAll();
+  saveSession();
 }
 
 // ---------- Folder mode ----------
@@ -1075,6 +1076,48 @@ function restoreDrafts() {
       f.dirty = true;
       state.files.push(f);
       state.openTabs.push(f.id);
+    }
+  } catch (_) {}
+}
+
+function saveSession() {
+  try {
+    const paths = state.openTabs
+      .map(id => state.files.find(f => f.id === id))
+      .filter(f => f && f.path)
+      .map(f => f.path);
+    const active = state.files.find(f => f.id === state.activeId);
+    const activePath = (active && active.path) || null;
+    localStorage.setItem("jmg.session", JSON.stringify({ paths, activePath }));
+  } catch (err) { console.warn("session save failed", err); }
+}
+
+async function restoreSession() {
+  if (!invoke) return;
+  try {
+    const raw = localStorage.getItem("jmg.session");
+    if (!raw) return;
+    const { paths, activePath } = JSON.parse(raw);
+    if (!paths || !paths.length) return;
+    for (const path of paths) {
+      try {
+        const file = await invoke("open_file_at", { path });
+        const existing = state.files.find(f => f.path === file.path);
+        if (existing) {
+          if (!state.openTabs.includes(existing.id)) state.openTabs.push(existing.id);
+        } else {
+          const f = newFile({ name: file.name, path: file.path, content: file.content });
+          if ((state.settings.pinnedPaths || []).includes(file.path)) f.pinned = true;
+          state.files.push(f);
+          state.openTabs.push(f.id);
+        }
+      } catch (err) {
+        console.warn("session restore: could not open", path, err);
+      }
+    }
+    if (activePath) {
+      const af = state.files.find(f => f.path === activePath);
+      if (af) state.activeId = af.id;
     }
   } catch (_) {}
 }
@@ -2840,6 +2883,7 @@ els.app.addEventListener("drop", (e) => {
   if (fromIdx === -1 || toIdx === -1) return;
   state.openTabs.splice(fromIdx, 1);
   state.openTabs.splice(toIdx, 0, _dragTabId);
+  saveSession();
   renderTabs();
   document.querySelectorAll(".tab.drag-over").forEach(t => t.classList.remove("drag-over"));
 });
@@ -3821,6 +3865,7 @@ function setActive(id) {
   watchActive();
   attachScrollSync();
   restoreScrollPos();
+  saveSession();
 }
 
 async function closeTab(id) {
@@ -3846,6 +3891,7 @@ async function closeTab(id) {
   if (f && !state.openTabs.includes(id) && !f.path) {
     state.files = state.files.filter(x => x.id !== id);
   }
+  saveSession();
   renderAll();
 }
 
@@ -4101,6 +4147,7 @@ async function saveActive(opts) {
     _lastSaveTime = Date.now();
     pushRecent(a.path, a.name);
     watchActive();
+    saveSession();
     renderTitle(); renderTabs(); renderStatus(); renderSidebar();
   } catch (err) {
     console.error("save failed", err);
@@ -5573,24 +5620,21 @@ function ensureVimBar() {
 
 // ---------- Boot ----------
 restoreDrafts();
-openWelcome();
-initMermaid();
-renderAll();
-watchActive();
-attachScrollSync();
-scheduleMermaid();
-// Refresh "saved X ago" every 20 seconds without triggering heavy re-renders.
-setInterval(() => { if (_lastSaveTime) renderStatus(); }, 20000);
-// Custom fonts are stored as base64 in localStorage. Load them async so the
-// initial paint isn't blocked, then re-apply once they're ready.
-loadCustomFonts().then(() => {
-  applySettings();
-  if (state.settingsOpen) renderSettings();
+restoreSession().then(() => {
+  openWelcome();
+  initMermaid();
+  renderAll();
+  watchActive();
+  attachScrollSync();
+  scheduleMermaid();
+  setInterval(() => { if (_lastSaveTime) renderStatus(); }, 20000);
+  loadCustomFonts().then(() => {
+    applySettings();
+    if (state.settingsOpen) renderSettings();
+  });
+  if (state.settings.folderRoot) {
+    loadFolder(state.settings.folderRoot).catch(err =>
+      console.warn("could not restore folder", state.settings.folderRoot, err)
+    );
+  }
 });
-// Restore last-opened folder if any. We do this after the first paint so
-// the sidebar isn't blocked on the filesystem call.
-if (state.settings.folderRoot) {
-  loadFolder(state.settings.folderRoot).catch(err =>
-    console.warn("could not restore folder", state.settings.folderRoot, err)
-  );
-}
