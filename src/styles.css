@@ -639,6 +639,141 @@ body {
   margin: 4px 6px;
 }
 
+/* Clickable status-bar groups (added in batch 5) */
+.statusbar [data-status] {
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 0 2px;
+  transition: background 100ms ease;
+}
+
+.statusbar [data-status]:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.statusbar .status-heading {
+  max-width: 38vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Document statistics modal */
+.stats-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.32);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9000;
+}
+
+.stats-box {
+  background: var(--t-panel-solid);
+  border: 1px solid var(--t-hairline);
+  border-radius: 12px;
+  padding: 20px 22px 18px;
+  min-width: 420px;
+  max-width: 540px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.32);
+  font-family: var(--font-sans);
+  color: var(--t-fg-1);
+}
+
+.stats-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.stats-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px 24px;
+  margin-bottom: 14px;
+}
+
+.stats-cell {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  border-bottom: 1px dashed var(--t-hairline);
+  padding-bottom: 4px;
+}
+
+.stats-cell .k {
+  font-size: 12px;
+  color: var(--t-fg-2);
+}
+
+.stats-cell .v {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.stats-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--t-fg-2);
+}
+
+.stats-toggle input {
+  accent-color: var(--t-accent);
+}
+
+/* Settings search bar (batch 5) */
+.settings-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  margin: 0 0 14px;
+  border-radius: 8px;
+  background: var(--t-canvas);
+  border: 1px solid var(--t-hairline);
+}
+
+.settings-search svg {
+  color: var(--t-fg-3);
+  width: 14px;
+  height: 14px;
+}
+
+.settings-search input {
+  flex: 1;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  color: var(--t-fg-1);
+}
+
+.settings-search input::placeholder {
+  color: var(--t-fg-3);
+}
+
+/* Palette disabled rows */
+.palette-row.disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.palette-row.disabled:hover {
+  background: transparent;
+}
+
 /* Mode toggle */
 .mode-toggle {
   display: inline-flex;

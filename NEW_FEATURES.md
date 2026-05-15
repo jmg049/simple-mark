@@ -73,3 +73,24 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 
 - `create_file(path)`, `create_folder(path)`, `rename_path(old_path, new_path)`, `duplicate_path(path) -> String`, `delete_path(path)` (to-trash), `reveal_in_os(path)`.
 
+## Batch 5 — Status bar + command palette + settings polish
+
+### Status bar
+
+- [x] **Line / column indicator** — `Ln X, Col Y` for the editor caret (updates live on keyup / click).
+- [x] **Selected word count** — shown alongside the document word count whenever there's a selection.
+- [x] **Current heading path** — breadcrumb-style trail of the ancestor headings up to the caret (e.g. `Section › Subsection`). Clamps to 38vw with ellipsis.
+- [x] **Clickable status items** — file-path opens the containing folder in the OS file manager; word-count opens the new document statistics modal; theme name opens the palette prefilled with `theme`.
+- [x] **Document statistics modal** — words / characters / chars-no-spaces / paragraphs / sentences / headings / reading-time / code-blocks. Optional **writing-stats mode** excludes frontmatter, code blocks, and reference definitions for academic-style counts.
+
+### Command palette
+
+- [x] **Recent commands rank higher** — palette tracks the last 12 commands you ran. With an empty query they're listed first (MRU); with a query they get a score bonus.
+- [x] **Synonym expansion** — `zen` → distraction-free, `toc` → table of contents, `rename` → save as, `pref` / `config` → settings, `wrap` → bold/italic, `trash` → delete/close, `explorer` → sidebar, etc.
+- [x] **Shortcuts visible alongside** — already rendered via the `SHORTCUTS` table; preserved.
+- [x] **Context-aware availability** — `Save`, `Save As`, `Close tab`, `Reopen closed tab`, and `Reload from disk` render dimmed and non-executable when they wouldn't make sense (no active file, no closed-tab history, etc.).
+
+### Settings
+
+- [x] **Settings search bar** — live filter across every settings row; sections with zero matches collapse out. Inline clear button when the query is non-empty.
+

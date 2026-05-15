@@ -115,6 +115,7 @@ const TWEAK_DEFAULTS = {
   findReplaceText: "",       // last replace string
   paletteRecentQuery: "",    // last command-palette query
   paletteRecent: [],         // recent command ids in MRU order
+  writingStatsMode: false,   // exclude code / frontmatter / refs from stats
 };
 
 const TOOLTIPS = {
@@ -629,6 +630,8 @@ const els = {
   gsearch:          $("gsearch-overlay"),
   gsearchInput:     $("gsearch-input"),
   gsearchResults:   $("gsearch-results"),
+  paletteInput:     $("palette-input"),
+  paletteList:      $("palette-list"),
 };
 
 // ---------- Window controls + geometry persistence ----------
@@ -1915,26 +1918,162 @@ function renderStatus() {
   const text = a.content.replace(/[`*#>_~\-]/g, "").trim();
   const words = text ? text.split(/\s+/).length : 0;
   const minutes = Math.max(1, Math.ceil(words / 220));
+
+  // Line/column + selected word count (from the live textarea when present).
+  const ta = document.getElementById("editor-area");
+  let posLabel = "";
+  let selLabel = "";
+  if (ta) {
+    const pos = ta.selectionStart;
+    const before = ta.value.slice(0, pos);
+    const line = before.split("\n").length;
+    const col  = pos - (before.lastIndexOf("\n") + 1) + 1;
+    posLabel = `<span class="group" data-status="pos" title="Line ${line}, column ${col}">Ln ${line}, Col ${col}</span>`;
+    if (ta.selectionEnd > ta.selectionStart) {
+      const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+      const cleaned = sel.replace(/[`*#>_~\-]/g, "").trim();
+      const selWords = cleaned ? cleaned.split(/\s+/).length : 0;
+      selLabel = `<span class="group" data-status="sel" title="Selection: ${sel.length} chars">${selWords.toLocaleString()} sel</span>`;
+    }
+  }
+
+  // Current heading path (chain of ancestor headings up to the caret line).
+  let headingPath = "";
+  if (ta) {
+    const caretLine = ta.value.slice(0, ta.selectionStart).split("\n").length;
+    const lines = a.content.split("\n");
+    const stack = [];
+    let inFence = false;
+    for (let i = 0; i < Math.min(caretLine, lines.length); i++) {
+      const ln = lines[i];
+      if (/^```/.test(ln)) { inFence = !inFence; continue; }
+      if (inFence) continue;
+      const m = ln.match(/^(#{1,6})\s+(.*)$/);
+      if (m) {
+        const lvl = m[1].length;
+        while (stack.length && stack[stack.length - 1].lvl >= lvl) stack.pop();
+        stack.push({ lvl, text: m[2].trim() });
+      }
+    }
+    if (stack.length) {
+      const trail = stack.map(s => escapeHtml(s.text)).join(" › ");
+      headingPath = `<span class="group status-heading" data-status="heading" title="Current heading path">${icon("list", 11)} ${trail}</span>`;
+    }
+  }
+
   const sessionSpan = (_sessionStart !== null)
     ? `<span class="group">↑ ${fmtSession(Date.now() - _sessionStart)}</span>`
     : "";
   const lintSpan = _lintIssues.length
     ? `<span class="group lint-indicator" id="lint-indicator" title="${_lintIssues.length} lint issue${_lintIssues.length !== 1 ? "s" : ""}">● ${_lintIssues.length}</span>`
     : "";
+
   els.statusbar.innerHTML = `
-    <span class="group">${icon("file-text", 12)} ${escapeHtml(a.path || a.name)}</span>
+    <span class="group status-path" data-status="path" title="Reveal in file manager">${icon("file-text", 12)} ${escapeHtml(a.path || a.name)}</span>
     <span class="sep"></span>
     <span class="group">Markdown</span>
     <span class="sep"></span>
     <span class="group">UTF-8</span>
+    ${headingPath ? `<span class="sep"></span>${headingPath}` : ""}
+    ${posLabel ? `<span class="sep"></span>${posLabel}` : ""}
     <span class="right">
-      <span class="group">${words.toLocaleString()} words</span>
+      ${selLabel}
+      <span class="group status-words" data-status="words" title="Document statistics">${words.toLocaleString()} words</span>
       ${sessionSpan}
       ${lintSpan}
       <span class="group">${icon("clock", 11)} ${minutes} min read</span>
-      <span class="group">${THEMES.find(x => x.id === t.theme)?.label || ""}</span>
+      <span class="group status-theme" data-status="theme" title="Click to change theme">${THEMES.find(x => x.id === t.theme)?.label || ""}</span>
     </span>
   `;
+}
+
+// Status-bar click handlers (delegated through els.app's existing click listener).
+function handleStatusClick(target) {
+  const a = activeFile();
+  switch (target) {
+    case "path": {
+      if (a && a.path && invoke) {
+        invoke("reveal_in_os", { path: a.path }).catch(()=>{});
+      }
+      return;
+    }
+    case "theme":
+      togglePalette(true);
+      els.paletteInput && (els.paletteInput.value = "theme");
+      els.paletteInput && els.paletteInput.dispatchEvent(new Event("input"));
+      return;
+    case "words":
+      openStatsModal();
+      return;
+    case "heading":
+    case "pos":
+    case "sel":
+      return;
+  }
+}
+
+// ---------- Document statistics modal (also opened from word-count click). ----------
+function openStatsModal() {
+  const a = activeFile();
+  if (!a) return;
+  const writingMode = !!state.settings.writingStatsMode;
+  const stats = computeDocStats(a.content, writingMode);
+  document.querySelector(".stats-overlay")?.remove();
+  const overlay = document.createElement("div");
+  overlay.className = "stats-overlay";
+  overlay.innerHTML = `
+    <div class="stats-box" role="dialog" aria-label="Document statistics">
+      <div class="stats-head">
+        <h3>Document statistics</h3>
+        <button class="icon-btn" data-close="1">${icon("x")}</button>
+      </div>
+      <div class="stats-grid">
+        <div class="stats-cell"><div class="k">Words</div><div class="v">${stats.words.toLocaleString()}</div></div>
+        <div class="stats-cell"><div class="k">Characters</div><div class="v">${stats.chars.toLocaleString()}</div></div>
+        <div class="stats-cell"><div class="k">No spaces</div><div class="v">${stats.charsNoSpaces.toLocaleString()}</div></div>
+        <div class="stats-cell"><div class="k">Paragraphs</div><div class="v">${stats.paragraphs.toLocaleString()}</div></div>
+        <div class="stats-cell"><div class="k">Sentences</div><div class="v">${stats.sentences.toLocaleString()}</div></div>
+        <div class="stats-cell"><div class="k">Headings</div><div class="v">${stats.headings.toLocaleString()}</div></div>
+        <div class="stats-cell"><div class="k">Reading time</div><div class="v">${stats.readingMin} min</div></div>
+        <div class="stats-cell"><div class="k">Code blocks</div><div class="v">${stats.codeBlocks.toLocaleString()}</div></div>
+      </div>
+      <label class="stats-toggle">
+        <input type="checkbox" id="stats-writing-mode" ${writingMode ? "checked" : ""}/>
+        <span>Writing-stats mode (exclude code blocks, frontmatter, Mermaid, references)</span>
+      </label>
+    </div>`;
+  document.body.append(overlay);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay || e.target.closest("[data-close]")) overlay.remove();
+  });
+  document.getElementById("stats-writing-mode").addEventListener("change", (e) => {
+    state.settings.writingStatsMode = e.target.checked;
+    saveSettings();
+    overlay.remove();
+    openStatsModal();
+  });
+  const onKey = (ev) => { if (ev.key === "Escape") { overlay.remove(); document.removeEventListener("keydown", onKey); } };
+  document.addEventListener("keydown", onKey);
+}
+
+function computeDocStats(src, writingMode) {
+  let text = src;
+  if (writingMode) {
+    text = text.replace(/^---\n[\s\S]*?\n---\n?/m, "");           // frontmatter
+    text = text.replace(/```[\s\S]*?```/g, "");                   // fenced code
+    text = text.replace(/^\s*\[[^\]]+\]:\s*\S.*$/gm, "");         // ref definitions
+    text = text.replace(/^@?\[?\^[^\]]+\]:\s*.*$/gm, "");         // footnote defs
+  }
+  const headings = (text.match(/^#{1,6}\s+.+$/gm) || []).length;
+  const codeBlocks = (src.match(/^```/gm) || []).length / 2 | 0;
+  const paragraphs = text.split(/\n\s*\n/).filter(p => p.trim()).length;
+  const sentences = (text.match(/[.!?]+(?=\s|$)/g) || []).length;
+  const stripped = text.replace(/[`*#>_~\-\[\]\(\)\!]+/g, "");
+  const chars = stripped.length;
+  const charsNoSpaces = stripped.replace(/\s+/g, "").length;
+  const words = stripped.trim() ? stripped.trim().split(/\s+/).length : 0;
+  const readingMin = Math.max(1, Math.ceil(words / 220));
+  return { words, chars, charsNoSpaces, paragraphs, sentences, headings, readingMin, codeBlocks };
 }
 
 function renderSettings() {
@@ -1958,6 +2097,11 @@ function renderSettings() {
   ];
 
   els.settingsBody.innerHTML = `
+    <div class="settings-search">
+      ${icon("search", 13)}
+      <input id="settings-search-input" type="text" placeholder="Search settings…" autocomplete="off" spellcheck="false" value="${esc(state.__settingsQuery || "")}"/>
+      ${state.__settingsQuery ? `<button class="icon-btn" id="settings-search-clear" title="Clear">${icon("x", 12)}</button>` : ""}
+    </div>
     <div class="tweak-section">
       <div class="tweak-section-title">Appearance</div>
       ${row("Theme", TOOLTIPS.theme, `
@@ -2115,6 +2259,67 @@ function renderSettings() {
       </div>
     </div>
   `;
+  applySettingsFilter();
+  wireSettingsSearchInput();
+}
+
+function wireSettingsSearchInput() {
+  const inp = document.getElementById("settings-search-input");
+  if (!inp) return;
+  inp.addEventListener("input", () => {
+    state.__settingsQuery = inp.value;
+    applySettingsFilter();
+    // Toggle the clear button visibility without re-rendering the whole panel.
+    const wrap = inp.parentElement;
+    let clr = document.getElementById("settings-search-clear");
+    if (inp.value && !clr) {
+      clr = document.createElement("button");
+      clr.id = "settings-search-clear";
+      clr.className = "icon-btn";
+      clr.title = "Clear";
+      clr.innerHTML = icon("x", 12);
+      wrap.appendChild(clr);
+      clr.addEventListener("click", () => {
+        inp.value = ""; state.__settingsQuery = "";
+        applySettingsFilter(); clr.remove();
+        inp.focus();
+      });
+    } else if (!inp.value && clr) {
+      clr.remove();
+    }
+  });
+  const clr0 = document.getElementById("settings-search-clear");
+  if (clr0) clr0.addEventListener("click", () => {
+    inp.value = ""; state.__settingsQuery = "";
+    applySettingsFilter(); clr0.remove();
+    inp.focus();
+  });
+}
+
+function applySettingsFilter() {
+  const q = (state.__settingsQuery || "").trim().toLowerCase();
+  const body = els.settingsBody;
+  if (!body) return;
+  if (!q) {
+    body.querySelectorAll(".tweak-row, .tweak-section, .tweak-section-title").forEach(el => {
+      el.style.display = "";
+    });
+    return;
+  }
+  // Filter row-level matches inside each section, then hide sections with no hits.
+  body.querySelectorAll(".tweak-section").forEach(section => {
+    const titleEl = section.querySelector(".tweak-section-title");
+    const title = titleEl ? titleEl.textContent.toLowerCase() : "";
+    const titleMatch = title.includes(q);
+    let anyVisible = titleMatch;
+    section.querySelectorAll(".tweak-row").forEach(row => {
+      const text = row.textContent.toLowerCase();
+      const match = titleMatch || text.includes(q);
+      row.style.display = match ? "" : "none";
+      if (match) anyVisible = true;
+    });
+    section.style.display = anyVisible ? "" : "none";
+  });
 }
 
 // ---------- Custom commands UI ----------
@@ -2322,6 +2527,10 @@ els.app.addEventListener("click", (e) => {
 
   // lint indicator in statusbar
   if (e.target.closest("#lint-indicator")) { toggleLintPanel(); return; }
+
+  // generic status-bar items
+  const stat = e.target.closest("[data-status]");
+  if (stat && els.statusbar.contains(stat)) { handleStatusClick(stat.dataset.status); return; }
 });
 
 els.app.addEventListener("contextmenu", (e) => {
@@ -3088,14 +3297,23 @@ function htmlToMarkdown(html) {
     .trim();
 }
 
-// Typewriter scroll on caret movement.
+// Typewriter scroll + status-bar caret update on caret movement.
+let __statusRafPending = false;
+function refreshStatusSoon() {
+  if (__statusRafPending) return;
+  __statusRafPending = true;
+  requestAnimationFrame(() => {
+    __statusRafPending = false;
+    renderStatus();
+  });
+}
 els.content.addEventListener("keyup", (e) => {
   if (e.target.id === "editor-area" && state.settings.typewriter) applyTypewriter();
-  if (e.target.id === "editor-area") applyFocusMode();
+  if (e.target.id === "editor-area") { applyFocusMode(); refreshStatusSoon(); }
 });
 els.content.addEventListener("click", (e) => {
   if (e.target.id === "editor-area" && state.settings.typewriter) applyTypewriter();
-  if (e.target.id === "editor-area") applyFocusMode();
+  if (e.target.id === "editor-area") { applyFocusMode(); refreshStatusSoon(); }
 
   // Wikilink navigation in preview
   const wl = e.target.closest(".wikilink");
@@ -3268,8 +3486,9 @@ window.addEventListener("keydown", (e) => {
     else if (e.key === "Enter") {
       e.preventDefault();
       const cmd = __palFiltered[__palIndex];
+      if (!cmd || cmd._disabled) return;
       togglePalette(false);
-      if (cmd) cmd.run();
+      runPaletteCommand(cmd);
     } else if (e.key === "Escape") {
       togglePalette(false);
     }
@@ -3278,10 +3497,23 @@ window.addEventListener("keydown", (e) => {
     const row = e.target.closest("[data-pal]");
     if (!row) return;
     const cmd = __palFiltered[+row.dataset.pal];
+    if (!cmd || cmd._disabled) return;
     togglePalette(false);
-    if (cmd) cmd.run();
+    runPaletteCommand(cmd);
   });
 })();
+
+function runPaletteCommand(cmd) {
+  try { cmd.run(); }
+  finally {
+    // Track MRU: move to front, cap to 12.
+    const r = (state.settings.paletteRecent || []).filter(id => id !== cmd.id);
+    r.unshift(cmd.id);
+    state.settings.paletteRecent = r.slice(0, 12);
+    state.settings.paletteRecentQuery = (els.paletteInput && els.paletteInput.value) || "";
+    saveSettings();
+  }
+}
 
 // ---------- Actions ----------
 function setMode(m) {
@@ -4260,7 +4492,7 @@ function renderPalette(query) {
   list.innerHTML = __palFiltered.map((c, i) => {
     const sc = c.shortcut || shortcutFor(c.id);
     return `
-      <div class="palette-row${i === __palIndex ? " active" : ""}" data-pal="${i}">
+      <div class="palette-row${i === __palIndex ? " active" : ""}${c._disabled ? " disabled" : ""}" data-pal="${i}">
         <span class="palette-row-label">${escapeHtml(c.label)}</span>
         ${c.custom ? `<span class="palette-row-tag">custom</span>` : ""}
         ${sc ? `<span class="palette-row-kbd">${escapeHtml(sc)}</span>` : ""}
@@ -4272,15 +4504,78 @@ function renderPalette(query) {
   if (active) active.scrollIntoView({ block: "nearest" });
 }
 
+// Command synonyms — alternative search terms that pull related commands to
+// the top. The text gets stitched into each match's haystack so fuzzyScore
+// can hit them. Map key = a phrase (or word) the user might type, value = an
+// array of substrings to match against command label/keywords.
+const COMMAND_SYNONYMS = {
+  "zen":         ["distraction", "chrome"],
+  "focus":       ["distraction", "focus mode"],
+  "toc":         ["table of contents"],
+  "rename":      ["save as"],
+  "preferences": ["settings"],
+  "pref":        ["settings"],
+  "config":      ["settings"],
+  "format":      ["bold", "italic", "code", "strike"],
+  "files":       ["sidebar", "folder"],
+  "explorer":    ["sidebar"],
+  "shortcut":    ["palette"],
+  "wrap":        ["bold", "italic"],
+  "trash":       ["delete", "close"],
+  "indent":      ["gutter"],
+};
+
+function applySynonyms(needle) {
+  const extras = [];
+  for (const [k, vs] of Object.entries(COMMAND_SYNONYMS)) {
+    if (needle.includes(k)) extras.push(...vs);
+  }
+  return extras;
+}
+
+function commandAvailable(c) {
+  const a = activeFile();
+  const hasPath = !!(a && a.path);
+  switch (c.id) {
+    case "save":          return !!a && (!!a.path || (a && a.dirty));
+    case "save-as":       return !!a;
+    case "close":
+    case "close-others":
+    case "close-right":   return !!a;
+    case "reopen-closed": return state.closedTabStack.length > 0;
+    case "reload":        return hasPath;
+    case "open-folder":   return true;
+    default:              return true;
+  }
+}
+
 function filterCommands(q) {
   const all = allCommands();
   const needle = q.trim().toLowerCase();
-  if (!needle) return all;
+  const recent = state.settings.paletteRecent || [];
+  const recentIdx = new Map(recent.map((id, i) => [id, recent.length - i])); // higher = more recent
+
+  if (!needle) {
+    // Empty query: surface recents first (in MRU order), then the static list.
+    const recentCmds = recent
+      .map(id => all.find(c => c.id === id))
+      .filter(Boolean);
+    const rest = all.filter(c => !recentIdx.has(c.id));
+    return [...recentCmds, ...rest].map(c => ({ ...c, _disabled: !commandAvailable(c) }));
+  }
+
+  const synExtras = applySynonyms(needle).join(" ");
   return all
-    .map(c => ({ cmd: c, score: fuzzyScore(needle, (c.label + " " + (c.kw || "")).toLowerCase()) }))
+    .map(c => {
+      const hay = (c.label + " " + (c.kw || "") + " " + synExtras).toLowerCase();
+      let score = fuzzyScore(needle, hay);
+      // Recent bonus: give recently-run commands a leg up when they're tied.
+      if (score !== -Infinity && recentIdx.has(c.id)) score += 5 + recentIdx.get(c.id);
+      return { cmd: c, score };
+    })
     .filter(x => x.score !== -Infinity)
     .sort((a, b) => b.score - a.score)
-    .map(x => x.cmd);
+    .map(x => ({ ...x.cmd, _disabled: !commandAvailable(x.cmd) }));
 }
 
 // Subsequence fuzzy match: every char in `needle` must appear in `hay` in
