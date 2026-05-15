@@ -116,3 +116,19 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Back / forward stack** — `Alt+Left` / `Alt+Right` (and palette entries) move through a 50-deep jump history populated when you click an outline entry, in-document anchor, or wikilink.
 - [x] **Reveal current file in sidebar** — palette command that expands all parent folders for the active file and scrolls the sidebar to it.
 
+## Batch 7 — Find polish + save UX
+
+### Find
+
+- [x] **Case-sensitive toggle** — `Aa` button next to regex; state persists across sessions.
+- [x] **Whole-word toggle** — `ab|` button; under the hood, wraps the pattern in `\b…\b` (literal mode only — leaves regex queries untouched).
+- [x] **Regex toggle persisted** — already added in batch 1; called out here for completeness.
+- [x] **Prefill from selection** — already added in batch 1.
+- [x] **Esc returns focus to editor** — already added in batch 1.
+
+### Save state & errors
+
+- [x] **Save state pill in the status bar** — shows `Saving…`, `Saved <relative time>`, or red `Save failed` next to the file path. The last-saved timestamp is exposed in the tooltip (absolute clock time).
+- [x] **Save-failure classifier** — distinguishes permission, missing path, read-only mount, and disk-full conditions with an actionable explanation.
+- [x] **Save-error dialog** — Retry / Save As… / Reveal folder / Copy error / Cancel. Opens automatically on a non-silent save failure, and stays one click away through the red status pill afterwards.
+

@@ -535,6 +535,8 @@ root.innerHTML = `
           ${icon("search", 13)}
           <input id="find-input" placeholder="Find in document…"/>
           <span class="count" id="find-count">—</span>
+          <button class="icon-btn" id="btn-find-case" title="Match case">Aa</button>
+          <button class="icon-btn" id="btn-find-whole" title="Whole word">ab|</button>
           <button class="icon-btn" id="btn-find-regex" title="Use regular expression (Alt+R)">${icon("regex", 13)}</button>
           <button class="icon-btn" id="btn-find-prev" title="Previous match (Shift+Enter)">${icon("chevron-up", 13)}</button>
           <button class="icon-btn" id="btn-find-next" title="Next match (Enter)">${icon("chevron-down", 13)}</button>
@@ -2123,8 +2125,14 @@ function renderStatus() {
     ? `<span class="group lint-indicator" id="lint-indicator" title="${_lintIssues.length} lint issue${_lintIssues.length !== 1 ? "s" : ""}">● ${_lintIssues.length}</span>`
     : "";
 
+  let saveState = "";
+  if (a._saveState === "saving") saveState = `<span class="group save-state saving">Saving…</span>`;
+  else if (a._saveState === "failed") saveState = `<span class="group save-state failed" data-status="save-failed" title="Click for details">Save failed</span>`;
+  else if (a._saveState === "saved" || a._savedAt) saveState = `<span class="group save-state saved" title="Last saved ${new Date(a._savedAt || Date.now()).toLocaleTimeString()}">Saved ${relativeTime(a._savedAt || Date.now())}</span>`;
+
   els.statusbar.innerHTML = `
     <span class="group status-path" data-status="path" title="Reveal in file manager">${icon("file-text", 12)} ${escapeHtml(a.path || a.name)}</span>
+    ${saveState ? `<span class="sep"></span>${saveState}` : ""}
     <span class="sep"></span>
     <span class="group">Markdown</span>
     <span class="sep"></span>
@@ -2146,6 +2154,10 @@ function renderStatus() {
 function handleStatusClick(target) {
   const a = activeFile();
   switch (target) {
+    case "save-failed": {
+      if (a && a._saveState === "failed") showSaveErrorDialog(a, a._saveError || "Save failed");
+      return;
+    }
     case "path": {
       if (a && a.path && invoke) {
         invoke("reveal_in_os", { path: a.path }).catch(()=>{});
@@ -2736,6 +2748,20 @@ document.getElementById("btn-find-regex").onclick = () => {
   state.settings.__findRegex = state.findRegex;
   saveSettings();
   document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
+  highlightFind();
+};
+document.getElementById("btn-find-case").onclick = () => {
+  state.findCase = !state.findCase;
+  state.settings.findCase = state.findCase;
+  saveSettings();
+  document.getElementById("btn-find-case").classList.toggle("active", state.findCase);
+  highlightFind();
+};
+document.getElementById("btn-find-whole").onclick = () => {
+  state.findWhole = !state.findWhole;
+  state.settings.findWhole = state.findWhole;
+  saveSettings();
+  document.getElementById("btn-find-whole").classList.toggle("active", state.findWhole);
   highlightFind();
 };
 document.getElementById("btn-replace").onclick = () => replaceOnce();
@@ -3930,6 +3956,8 @@ function toggleFind(force) {
     els.findInput.focus();
     els.findInput.select();
     document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
+    document.getElementById("btn-find-case").classList.toggle("active", state.findCase);
+    document.getElementById("btn-find-whole").classList.toggle("active", state.findWhole);
     if (state.findText) highlightFind();
   }
   else {
@@ -3949,10 +3977,12 @@ function buildFindRegex() {
   const needle = state.findText;
   if (!needle) return null;
   try {
-    const pattern = state.findRegex
+    let pattern = state.findRegex
       ? needle
       : needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return new RegExp(pattern, "gi");
+    if (state.findWhole && !state.findRegex) pattern = "\\b" + pattern + "\\b";
+    const flags = state.findCase ? "g" : "gi";
+    return new RegExp(pattern, flags);
   } catch (_) {
     return null; // invalid regex — silently ignore
   }
@@ -4155,23 +4185,89 @@ async function saveActive(opts) {
   const silent = opts && opts.silent;
   const a = activeFile();
   if (!a || !invoke) return;
+  a._saveState = "saving";
+  a._saveError = null;
+  renderStatus();
   try {
     let path = a.path;
     if (!path) {
-      if (silent) return; // never pop dialogs from autosave
+      if (silent) { a._saveState = "idle"; renderStatus(); return; }
       path = await invoke("pick_save_path", { defaultName: a.name });
-      if (!path) return;
+      if (!path) { a._saveState = "idle"; renderStatus(); return; }
       a.path = path;
       a.name = path.split(/[\\/]/).pop();
     }
     await invoke("save_file", { path, content: a.content });
     a.dirty = false;
+    a._saveState = "saved";
+    a._savedAt = Date.now();
     pushRecent(a.path, a.name);
     watchActive();
     renderTitle(); renderTabs(); renderStatus(); renderSidebar();
   } catch (err) {
     console.error("save failed", err);
+    a._saveState = "failed";
+    a._saveError = classifySaveError(err);
+    renderTitle(); renderTabs(); renderStatus();
+    if (!silent) showSaveErrorDialog(a, err);
   }
+}
+
+function classifySaveError(err) {
+  const msg = String(err && err.message ? err.message : err).toLowerCase();
+  if (msg.includes("permission denied") || msg.includes("eacces")) return "permission";
+  if (msg.includes("no such file") || msg.includes("not found") || msg.includes("enoent")) return "missing";
+  if (msg.includes("read-only") || msg.includes("erofs")) return "readonly";
+  if (msg.includes("no space") || msg.includes("enospc")) return "disk-full";
+  return "other";
+}
+
+function showSaveErrorDialog(file, err) {
+  const reason = file._saveError || "other";
+  const help = {
+    "permission": "The OS denied write access. Check that the file isn't read-only and you own the directory.",
+    "missing":    "The file or its parent directory no longer exists — it may have been moved or deleted.",
+    "readonly":   "The file system is mounted read-only.",
+    "disk-full":  "There's no free disk space on this volume.",
+    "other":      "An unexpected error occurred while saving.",
+  }[reason];
+  const details = String(err && err.message ? err.message : err);
+  document.querySelector(".save-error-overlay")?.remove();
+  const ov = document.createElement("div");
+  ov.className = "save-error-overlay";
+  ov.innerHTML = `
+    <div class="save-error-box" role="alertdialog" aria-label="Save failed">
+      <div class="save-error-head">
+        <h3>Save failed</h3>
+      </div>
+      <div class="save-error-msg">${escapeHtml(help)}</div>
+      <pre class="save-error-details">${escapeHtml(details)}</pre>
+      <div class="save-error-actions">
+        <button class="btn" data-act="retry">Retry</button>
+        <button class="btn ghost" data-act="save-as">Save As…</button>
+        <button class="btn ghost" data-act="reveal">Reveal folder</button>
+        <button class="btn ghost" data-act="copy">Copy error</button>
+        <button class="btn ghost" data-act="cancel">Cancel</button>
+      </div>
+    </div>`;
+  document.body.append(ov);
+  const close = () => ov.remove();
+  ov.addEventListener("click", async (e) => {
+    if (e.target === ov) return close();
+    const a = e.target.closest("[data-act]");
+    if (!a) return;
+    switch (a.dataset.act) {
+      case "retry":    close(); saveActive(); break;
+      case "save-as":  close(); saveAs(); break;
+      case "reveal":
+        if (invoke && file.path) await invoke("reveal_in_os", { path: file.path }).catch(()=>{});
+        close(); break;
+      case "copy":     navigator.clipboard.writeText(details).catch(()=>{}); close(); break;
+      case "cancel":   close(); break;
+    }
+  });
+  const onKey = (e) => { if (e.key === "Escape") { close(); document.removeEventListener("keydown", onKey); } };
+  document.addEventListener("keydown", onKey);
 }
 
 // ---------- Helpers ----------
@@ -5619,8 +5715,10 @@ restoreSession().finally(() => {
 
   if (state.findText) {
     els.findInput.value = state.findText;
-    document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
   }
+  document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
+  document.getElementById("btn-find-case").classList.toggle("active", state.findCase);
+  document.getElementById("btn-find-whole").classList.toggle("active", state.findWhole);
 
   loadCustomFonts().then(() => {
     applySettings();
