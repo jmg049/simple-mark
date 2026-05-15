@@ -197,3 +197,11 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Key autocomplete** — typing a partial key on a bare line inside the `---` block pops a small dropdown with completions from a curated list (title, tags, date, author, slug, …). Arrow keys / Enter / Tab to accept; Esc to dismiss; click to commit. Inserts `key: ` ready for value entry.
 - [x] **Lint diagnostics now have severity** — error / warning / info badges in the lint panel, with coloured indicators. Frontmatter rules emit at the appropriate level so visual noise is dialed to actual risk.
 
+## Batch 15 — Per-context typography + ligatures
+
+- [x] **Editor font size override** — separate slider in Settings → Typography; `0` keeps the existing "follow body size" behaviour.
+- [x] **Preview font size override** — same, for the rendered reader pane.
+- [x] **Code-block font size override** — single knob for both inline `` `code` `` and fenced blocks; `0` falls back to the CSS default (`0.92em`).
+- [x] **Editor line height** — independent of preview / export line height; `0` follows the global body line height.
+- [x] **Code ligatures toggle** — switches `font-variant-ligatures: contextual` for code spans, fenced blocks, and the editor textarea.
+

@@ -116,6 +116,11 @@ const TWEAK_DEFAULTS = {
   paletteRecentQuery: "",    // last command-palette query
   paletteRecent: [],         // recent command ids in MRU order
   writingStatsMode: false,   // exclude code / frontmatter / refs from stats
+  editorSize: 0,             // 0 = follow bodySize; otherwise px override
+  previewSize: 0,            // 0 = follow bodySize; otherwise px override
+  codeSize: 0,               // 0 = follow CSS default; otherwise px
+  editorLineHeight: 0,       // 0 = follow lineHeight; otherwise number
+  codeLigatures: false,      // contextual ligatures in code/editor
 };
 
 const TOOLTIPS = {
@@ -960,6 +965,18 @@ function applySettings() {
   const sr = Math.max(0.15, Math.min(0.85, +t.splitRatio || 0.5));
   r.style.setProperty("--split-left",  sr.toFixed(4));
   r.style.setProperty("--split-right", (1 - sr).toFixed(4));
+
+  // Per-context typography overrides. Zero / blank values inherit from the
+  // global body size + line height (the existing knobs).
+  if (t.editorSize > 0)    r.style.setProperty("--editor-size",   t.editorSize + "px");
+  else                      r.style.removeProperty("--editor-size");
+  if (t.previewSize > 0)   r.style.setProperty("--preview-size",  t.previewSize + "px");
+  else                      r.style.removeProperty("--preview-size");
+  if (t.codeSize > 0)      r.style.setProperty("--code-size",     t.codeSize + "px");
+  else                      r.style.removeProperty("--code-size");
+  if (+t.editorLineHeight > 0) r.style.setProperty("--editor-line-height", String(+t.editorLineHeight));
+  else                          r.style.removeProperty("--editor-line-height");
+  r.style.setProperty("--code-ligatures", t.codeLigatures ? "contextual" : "normal");
   els.app.dataset.theme = t.theme;
   els.app.dataset.accent = t.accent;
   r.dataset.theme = t.theme;
@@ -2973,6 +2990,19 @@ function renderSettings() {
       ${row(`Line height <span class="val">${t.lineHeight.toFixed(2)}</span>`, TOOLTIPS.lineHeight, `
         <input class="tweak-slider" type="range" min="1.3" max="2" step="0.05" value="${t.lineHeight}" data-tk="lineHeight" title="${esc(TOOLTIPS.lineHeight)}"/>
       `)}
+      ${row(`Editor size <span class="val">${t.editorSize ? t.editorSize + "px" : "follow body"}</span>`, "Override the editor font size (0 = inherit from body size).", `
+        <input class="tweak-slider" type="range" min="0" max="24" step="1" value="${t.editorSize}" data-tk="editorSize" title="0 = follow body size"/>
+      `)}
+      ${row(`Preview size <span class="val">${t.previewSize ? t.previewSize + "px" : "follow body"}</span>`, "Override the reader font size (0 = inherit from body size).", `
+        <input class="tweak-slider" type="range" min="0" max="24" step="1" value="${t.previewSize}" data-tk="previewSize" title="0 = follow body size"/>
+      `)}
+      ${row(`Code size <span class="val">${t.codeSize ? t.codeSize + "px" : "default"}</span>`, "Font size for inline + fenced code (0 = the CSS default of 0.92em).", `
+        <input class="tweak-slider" type="range" min="0" max="22" step="1" value="${t.codeSize}" data-tk="codeSize" title="0 = default"/>
+      `)}
+      ${row(`Editor line height <span class="val">${+t.editorLineHeight > 0 ? (+t.editorLineHeight).toFixed(2) : "follow body"}</span>`, "Override the editor textarea line height (0 = inherit from body line height).", `
+        <input class="tweak-slider" type="range" min="0" max="2.2" step="0.05" value="${t.editorLineHeight}" data-tk="editorLineHeight" title="0 = follow body line height"/>
+      `)}
+      ${toggleRow("Code ligatures", "codeLigatures", t.codeLigatures, "Enable contextual ligatures (=>, ->, ==, !==) in code and the editor textarea — requires a code font that ships them.")}
     </div>
 
     <div class="tweak-section">
