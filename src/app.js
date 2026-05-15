@@ -692,6 +692,25 @@ const els = {
     if (e.target.closest(".tb-wincontrols")) return;
     win.startDragging();
   });
+  // Double-click on the titlebar background toggles maximise (mirrors the
+  // native chrome behavior the decoration-less window otherwise lacks).
+  $("titlebar").addEventListener("dblclick", (e) => {
+    if (e.target.closest(".tb-wincontrols")) return;
+    try { win.toggleMaximize(); } catch (_) {}
+  });
+  // Right-click anywhere on the titlebar opens a small chrome menu so users
+  // can reach minimise/maximise/close without aiming at the tiny corner
+  // buttons (and so /move/snap-like actions are discoverable).
+  $("titlebar").addEventListener("contextmenu", (e) => {
+    if (e.target.closest(".tb-wincontrols")) return;
+    e.preventDefault();
+    buildCtxMenu(e.clientX, e.clientY, [
+      { label: "Minimize",         run: () => { try { win.minimize(); } catch (_) {} } },
+      { label: "Maximize / Restore", run: () => { try { win.toggleMaximize(); } catch (_) {} } },
+      { separator: true },
+      { label: "Close window",     run: () => { try { win.close(); } catch (_) {} } },
+    ]);
+  });
 
   // Restore last-known size/position; LogicalSize/LogicalPosition come from the
   // same window namespace under tauri 2 with `withGlobalTauri: true`.
@@ -954,6 +973,20 @@ async function openRecent(path) {
     const file = await invoke("open_file_at", { path });
     adoptOpenedFile(file);
   } catch (err) {
+    const msg = String(err);
+    if (msg.startsWith("LARGE_FILE:")) {
+      const size = Number(msg.split(":")[1] || 0);
+      const mb = (size / (1024 * 1024)).toFixed(1);
+      if (!confirm(`"${path}" is ${mb} MB.\n\nOpening files this large may be slow. Open anyway?`)) return;
+      try {
+        const file = await invoke("open_file_at", { path, allowLarge: true });
+        adoptOpenedFile(file);
+        return;
+      } catch (err2) {
+        alert(`Could not open ${path}: ${err2}`);
+        return;
+      }
+    }
     // File was moved/deleted — prune it.
     state.settings.recents = state.settings.recents.filter(r => r.path !== path);
     saveSettings();
@@ -967,11 +1000,17 @@ function adoptOpenedFile(file) {
   if (existing) {
     existing.content = file.content;
     existing.dirty = false;
+    existing.eol = file.eol || existing.eol || "lf";
+    existing.bom = !!file.bom;
+    existing.size = file.size;
     if (file.path && (state.settings.pinnedPaths || []).includes(file.path)) existing.pinned = true;
     if (!state.openTabs.includes(existing.id)) state.openTabs.push(existing.id);
     state.activeId = existing.id;
   } else {
     const f = newFile({ name: file.name, path: file.path, content: file.content });
+    f.eol = file.eol || "lf";
+    f.bom = !!file.bom;
+    f.size = file.size;
     if (file.path && (state.settings.pinnedPaths || []).includes(file.path)) f.pinned = true;
     state.files.push(f);
     state.openTabs.push(f.id);
@@ -2302,13 +2341,16 @@ function renderStatus() {
   else if (a._saveState === "failed") saveState = `<span class="group save-state failed" data-status="save-failed" title="Click for details">Save failed</span>`;
   else if (a._saveState === "saved" || a._savedAt) saveState = `<span class="group save-state saved" title="Last saved ${new Date(a._savedAt || Date.now()).toLocaleTimeString()}">Saved ${relativeTime(a._savedAt || Date.now())}</span>`;
 
+  const eolLabel = (a.eol || "lf").toUpperCase();
+  const bomLabel = a.bom ? " (BOM)" : "";
+
   els.statusbar.innerHTML = `
     <span class="group status-path" data-status="path" title="Reveal in file manager">${icon("file-text", 12)} ${escapeHtml(a.path || a.name)}</span>
     ${saveState ? `<span class="sep"></span>${saveState}` : ""}
     <span class="sep"></span>
-    <span class="group">Markdown</span>
+    <span class="group" data-status="eol" title="Toggle line endings (LF ↔ CRLF)">${eolLabel}</span>
     <span class="sep"></span>
-    <span class="group">UTF-8</span>
+    <span class="group" data-status="bom" title="UTF-8${bomLabel ? " with byte-order mark" : ""}">UTF-8${bomLabel}</span>
     ${headingPath ? `<span class="sep"></span>${headingPath}` : ""}
     ${posLabel ? `<span class="sep"></span>${posLabel}` : ""}
     <span class="right">
@@ -2326,6 +2368,20 @@ function renderStatus() {
 function handleStatusClick(target) {
   const a = activeFile();
   switch (target) {
+    case "eol": {
+      if (!a) return;
+      a.eol = a.eol === "crlf" ? "lf" : "crlf";
+      a.dirty = true;
+      renderStatus(); renderTabs();
+      return;
+    }
+    case "bom": {
+      if (!a) return;
+      a.bom = !a.bom;
+      a.dirty = true;
+      renderStatus(); renderTabs();
+      return;
+    }
     case "save-failed": {
       if (a && a._saveState === "failed") showSaveErrorDialog(a, a._saveError || "Save failed");
       return;
@@ -4394,7 +4450,7 @@ async function saveActive(opts) {
       a.name = path.split(/[\\/]/).pop();
     }
     muteExternalChange();
-    await invoke("save_file", { path, content: a.content });
+    await invoke("save_file", { path, content: a.content, eol: a.eol || "lf", bom: !!a.bom });
     a.dirty = false;
     a._saveState = "saved";
     a._savedAt = Date.now();

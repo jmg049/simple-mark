@@ -155,3 +155,22 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Quick switcher fix** — the open-files section had a `state.files[id]` lookup bug that left the "open" badge missing; now resolves IDs correctly, surfaces unsaved drafts, and shows a • next to dirty files.
 - [x] **Switcher activates correctly for open buffers and drafts** — picking an open file re-uses its tab instead of re-opening it; picking a path-less draft just switches to it.
 
+## Batch 11 — Line endings, encoding, file size + window-bar polish
+
+### File data fidelity (Rust)
+
+- [x] **Detect & preserve LF / CRLF** — `open_file_at` and `pick_and_open` now return the file's line ending; `save_file` writes it back unchanged. Editor buffer holds LF-only; conversion happens at the I/O boundary.
+- [x] **Detect & preserve UTF-8 BOM** — if the original file begins with `EF BB BF` the BOM survives a save round-trip.
+- [x] **Large-file warning** — files over 20 MB return `LARGE_FILE:<size>`; the JS layer surfaces a confirm dialog and retries with `allowLarge: true` if the user says yes.
+- [x] **UTF-8 validation surface** — non-UTF-8 files now fail with a readable message instead of silently using replacement characters.
+
+### Status bar
+
+- [x] **EOL indicator** — `LF` / `CRLF` shown in the status bar; click to toggle the buffer's EOL setting (marks file dirty so the next save persists the choice).
+- [x] **BOM indicator** — `UTF-8` becomes `UTF-8 (BOM)` when the source has one; click to toggle.
+
+### Window bar
+
+- [x] **Double-click titlebar to maximise / restore** — the decoration-less window now mirrors the native gesture.
+- [x] **Right-click titlebar menu** — Minimize / Maximize-Restore / Close, so users don't have to aim at the tiny corner controls.
+

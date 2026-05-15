@@ -13,6 +13,43 @@ pub struct OpenedFile {
     path: String,
     name: String,
     content: String,
+    eol: String, // "lf" | "crlf"
+    bom: bool,
+    size: u64,
+}
+
+const DEFAULT_LARGE_FILE_LIMIT: u64 = 20 * 1024 * 1024; // 20 MB
+
+fn classify_contents(bytes: Vec<u8>) -> Result<(String, String, bool), String> {
+    let mut bytes = bytes;
+    let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+    if bom {
+        bytes.drain(0..3);
+    }
+    let content = String::from_utf8(bytes).map_err(|e| format!("File is not valid UTF-8: {e}"))?;
+    // Detect line endings by sampling the first 4 KB: if any CRLF is present,
+    // call the file CRLF; otherwise LF (we normalise CR-only to LF on read).
+    let sample = &content[..content.len().min(4096)];
+    let eol = if sample.contains("\r\n") { "crlf" } else { "lf" }.to_string();
+    Ok((content.replace("\r\n", "\n"), eol, bom))
+}
+
+fn read_opened_file(p: &Path, allow_large: bool) -> Result<OpenedFile, String> {
+    let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
+    let size = meta.len();
+    if size > DEFAULT_LARGE_FILE_LIMIT && !allow_large {
+        return Err(format!("LARGE_FILE:{size}"));
+    }
+    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+    let (content, eol, bom) = classify_contents(bytes)?;
+    Ok(OpenedFile {
+        path: p.to_string_lossy().to_string(),
+        name: file_name(p),
+        content,
+        eol,
+        bom,
+        size,
+    })
 }
 
 #[derive(Default)]
@@ -30,14 +67,9 @@ fn file_name(p: &Path) -> String {
 }
 
 #[tauri::command]
-async fn open_file_at(path: String) -> Result<OpenedFile, String> {
+async fn open_file_at(path: String, allow_large: Option<bool>) -> Result<OpenedFile, String> {
     let p = PathBuf::from(&path);
-    let content = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-    Ok(OpenedFile {
-        path: p.to_string_lossy().to_string(),
-        name: file_name(&p),
-        content,
-    })
+    read_opened_file(&p, allow_large.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -54,20 +86,28 @@ async fn pick_and_open(app: AppHandle) -> Result<Option<OpenedFile>, String> {
     let path = rx.recv().map_err(|e| e.to_string())?;
     match path {
         None => Ok(None),
-        Some(p) => {
-            let content = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-            Ok(Some(OpenedFile {
-                path: p.to_string_lossy().to_string(),
-                name: file_name(&p),
-                content,
-            }))
-        }
+        Some(p) => Ok(Some(read_opened_file(&p, false)?)),
     }
 }
 
 #[tauri::command]
-async fn save_file(path: String, content: String) -> Result<(), String> {
-    std::fs::write(&path, content).map_err(|e| e.to_string())
+async fn save_file(
+    path: String,
+    content: String,
+    eol: Option<String>,
+    bom: Option<bool>,
+) -> Result<(), String> {
+    let mut body = content;
+    if eol.as_deref() == Some("crlf") {
+        // Normalise just in case the JS side mixed endings.
+        body = body.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    let mut bytes: Vec<u8> = Vec::with_capacity(body.len() + 3);
+    if bom.unwrap_or(false) {
+        bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    bytes.extend_from_slice(body.as_bytes());
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
