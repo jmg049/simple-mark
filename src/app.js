@@ -959,12 +959,51 @@ function rerunMermaidOnExisting() {
 }
 
 // ---------- Recent files ----------
+// Paths known to no longer exist on disk; populated once on boot.
+const __missingRecents = new Set();
+
+async function probeRecents() {
+  if (!invoke) return;
+  const paths = (state.settings.recents || []).map(r => r.path);
+  if (!paths.length) return;
+  try {
+    const flags = await invoke("paths_exist", { paths });
+    __missingRecents.clear();
+    for (let i = 0; i < paths.length; i++) {
+      if (flags[i] === false) __missingRecents.add(paths[i]);
+    }
+    renderSidebar();
+    // If the empty state is currently showing recents, refresh that too.
+    if (!activeFile()) renderContent();
+  } catch (_) {}
+}
+
 function pushRecent(path, name) {
   if (!path) return;
   const list = state.settings.recents.filter(r => r.path !== path);
   list.unshift({ path, name, lastOpened: Date.now() });
   state.settings.recents = list.slice(0, 12);
   saveSettings();
+  __missingRecents.delete(path);
+}
+
+function clearRecents() {
+  state.settings.recents = [];
+  saveSettings();
+  __missingRecents.clear();
+  renderSidebar();
+  if (!activeFile()) renderContent();
+}
+
+function pruneMissingRecents() {
+  if (!__missingRecents.size) return 0;
+  const before = state.settings.recents.length;
+  state.settings.recents = state.settings.recents.filter(r => !__missingRecents.has(r.path));
+  __missingRecents.clear();
+  saveSettings();
+  renderSidebar();
+  if (!activeFile()) renderContent();
+  return before - state.settings.recents.length;
 }
 
 async function openRecent(path) {
@@ -1800,13 +1839,27 @@ function renderSidebar() {
   const recents = state.settings.recents
     .filter(r => !openPaths.has(r.path))
     .slice(0, 10);
-  const recentItems = recents.map(r => `
-    <div class="sb-row file" data-recent="${escapeHtml(r.path)}" title="${escapeHtml(r.path)}">
+  // Group recents: those inside the open folder appear first, then "others".
+  const folderRoot = state.folder ? state.folder.path.replace(/[\/\\]+$/, "") : null;
+  const isInFolder = (p) => folderRoot && (p === folderRoot || p.startsWith(folderRoot + "/") || p.startsWith(folderRoot + "\\"));
+  const recentRow = (r) => {
+    const missing = __missingRecents.has(r.path);
+    return `
+    <div class="sb-row file${missing ? " missing" : ""}" data-recent="${escapeHtml(r.path)}" title="${escapeHtml(r.path)}${missing ? " — missing" : ""}">
       <span class="sb-icon">${icon("file-text", 13)}</span>
       <span class="sb-name">${escapeHtml(r.name)}</span>
-      <span class="sb-meta">${relativeTime(r.lastOpened)}</span>
-    </div>
-  `).join("");
+      <span class="sb-meta">${missing ? "missing" : relativeTime(r.lastOpened)}</span>
+    </div>`;
+  };
+  let recentItems = "";
+  if (folderRoot) {
+    const inFolder = recents.filter(r => isInFolder(r.path));
+    const others = recents.filter(r => !isInFolder(r.path));
+    if (inFolder.length) recentItems += inFolder.map(recentRow).join("");
+    if (others.length) recentItems += `<div class="sb-recent-sep">Other folders</div>` + others.map(recentRow).join("");
+  } else {
+    recentItems = recents.map(recentRow).join("");
+  }
 
   const folder = state.folder;
   const folderSection = folder ? `
@@ -2045,6 +2098,20 @@ function renderContent() {
   scheduleMermaid(); // queued for after the new HTML lands
   const a = activeFile();
   if (!a) {
+    const recents = (state.settings.recents || []).slice(0, 5);
+    const recentList = recents.length
+      ? `
+        <div class="empty-recents">
+          <div class="empty-recents-title">Recent files</div>
+          ${recents.map(r => `
+            <button class="empty-recent-row" data-recent="${escapeHtml(r.path)}" title="${escapeHtml(r.path)}">
+              ${icon("file-text", 12)}
+              <span class="empty-recent-name">${escapeHtml(r.name)}</span>
+              <span class="empty-recent-time">${relativeTime(r.lastOpened)}</span>
+            </button>
+          `).join("")}
+        </div>`
+      : "";
     els.content.innerHTML = `
       <div class="empty">
         <img class="empty-logo" src="logo-hash.svg" alt=""/>
@@ -2052,9 +2119,11 @@ function renderContent() {
         <p>Pick a markdown file from disk, drop one onto this window, or start a new draft.</p>
         <div class="actions">
           <button class="btn" id="empty-open">Open file</button>
+          <button class="btn ghost" id="empty-open-folder">Open folder</button>
           <button class="btn ghost" id="empty-new">New document</button>
         </div>
-        <p style="margin-top:12px;">or press <kbd>${MOD_LABEL}</kbd>+<kbd>O</kbd></p>
+        <p style="margin-top:12px;">or press <kbd>${MOD_LABEL}</kbd>+<kbd>O</kbd> · <kbd>${MOD_LABEL}</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> · <kbd>${MOD_LABEL}</kbd>+<kbd>N</kbd></p>
+        ${recentList}
       </div>
     `;
     return;
@@ -3326,6 +3395,7 @@ els.settingsBody.addEventListener("change", async (e) => {
 // Empty state buttons (re-bound on each renderContent)
 els.content.addEventListener("click", (e) => {
   if (e.target.closest("#empty-open")) openFileDialog();
+  if (e.target.closest("#empty-open-folder")) openFolderDialog();
   if (e.target.closest("#empty-new")) createBlank();
 });
 
@@ -4557,6 +4627,11 @@ const _STATIC_CMDS = [
   { id: "reopen-closed", label: "File: Reopen closed tab",     kw: "reopen closed undo", run: () => reopenClosedTab() },
   { id: "nav-back",      label: "Navigate: Back",              kw: "back navigation history", run: () => navBack() },
   { id: "nav-forward",   label: "Navigate: Forward",           kw: "forward navigation history", run: () => navForward() },
+  { id: "clear-recents", label: "Recent: Clear list",          kw: "clear recents history", run: () => clearRecents() },
+  { id: "prune-recents", label: "Recent: Remove missing files",  kw: "prune recents missing", run: () => {
+      const n = pruneMissingRecents();
+      showWlToast(n ? `Removed ${n} missing file${n === 1 ? "" : "s"}.` : "No missing files in recents.");
+    } },
   { id: "reveal-current",label: "File: Reveal current in sidebar", kw: "reveal sidebar locate", run: () => {
       const a = activeFile();
       if (!a || !a.path || !state.folder) return;
@@ -5999,6 +6074,8 @@ restoreSession().finally(() => {
       console.warn("could not restore folder", state.settings.folderRoot, err)
     );
   }
+  // Background: detect missing recent files and dim them.
+  probeRecents();
 });
 
 // Save session opportunistically before unload as a final flush.

@@ -174,3 +174,11 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Double-click titlebar to maximise / restore** — the decoration-less window now mirrors the native gesture.
 - [x] **Right-click titlebar menu** — Minimize / Maximize-Restore / Close, so users don't have to aim at the tiny corner controls.
 
+## Batch 12 — Recent files polish + onboarding
+
+- [x] **Detect missing recents** — at boot, a `paths_exist` batch check probes every recent entry; missing files are dimmed in the sidebar with a "missing" tag.
+- [x] **`Recent: Clear list`** — palette command that empties the recents.
+- [x] **`Recent: Remove missing files`** — palette command that prunes only the missing ones, with a toast reporting how many were removed.
+- [x] **Group by workspace folder** — when a folder is open, recents inside it appear first; everything else is grouped under an "Other folders" subheader.
+- [x] **Richer empty state** — the "no file open" screen now offers `Open file` / `Open folder` / `New document` buttons, shows the platform shortcut chord row, and lists the last five recent files inline (with relative time stamps).
+

@@ -459,6 +459,13 @@ async fn search_folder(
     Ok(hits)
 }
 
+/// Check whether each `path` still exists on disk. Returns a parallel
+/// boolean array. Used by the recent-files list to dim missing entries.
+#[tauri::command]
+async fn paths_exist(paths: Vec<String>) -> Result<Vec<bool>, String> {
+    Ok(paths.into_iter().map(|p| PathBuf::from(&p).exists()).collect())
+}
+
 /// Create an empty file at `path`. Errors if it already exists.
 #[tauri::command]
 async fn create_file(path: String) -> Result<(), String> {
@@ -625,6 +632,7 @@ pub fn run() {
             list_dir,
             pick_folder,
             search_folder,
+            paths_exist,
             create_file,
             create_folder,
             rename_path,
