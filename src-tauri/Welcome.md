@@ -118,13 +118,18 @@ Footnotes work the standard way[^reader] and so do keyboard chords like <kbd>Ctr
 
 ## Code, with all the trimmings
 
-Fenced blocks pick up a language label and full highlight.js colouring:
+Fenced blocks pick up a language label and full highlight.js colouring. The Rust and Python snippets below use [`audio_samples`](https://crates.io/crates/audio_samples) — my own audio buffer + DSP crate (also on [PyPI](https://pypi.org/project/audio_samples/) with matching Python bindings):
 
 ```rust
-// File-watcher loop. Tauri command wired to the frontend
-fn reading_time(text: &str) -> u32 {
-    let words = text.split_whitespace().count();
-    (words as u32 + 219) / 220   // round up at 220 wpm
+// Cargo.toml:  audio_samples = "0.5"
+use audio_samples::{AudioSamples, io};
+
+fn rms(path: &str) -> anyhow::Result<f32> {
+    let buf: AudioSamples<f32> = io::read(path)?;
+    let mean_sq = buf.iter_channel(0)
+        .map(|s| s * s)
+        .sum::<f32>() / buf.len_samples() as f32;
+    Ok(mean_sq.sqrt())
 }
 ```
 
@@ -137,12 +142,12 @@ const debounce = <T extends unknown[]>(fn: (...a: T) => void, ms: number) => {
 ```
 
 ```python
-# Same idea in three lines of Python, for the academic crowd
-from functools import lru_cache
+# pip install audio_samples
+from audio_samples import AudioSamples
 
-@lru_cache(maxsize=None)
-def fib(n: int) -> int:
-    return n if n < 2 else fib(n - 1) + fib(n - 2)
+buf = AudioSamples.read("clip.wav")
+rms = (buf.channel(0) ** 2).mean() ** 0.5
+print(f"{rms:.4f} ({buf.sample_rate} Hz, {buf.num_channels} ch)")
 ```
 
 Inline code like `useMemo` or `Result<T, E>` keeps its own little chip, and chord hints like <kbd>⌘</kbd>+<kbd>K</kbd> look like physical keys.
