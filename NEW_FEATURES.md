@@ -223,3 +223,11 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Scroll-sync pause on active scroll** — wheel and touchstart events on either pane extend the leader-lock to ~700 ms so trackpad momentum scrolling doesn't ping-pong against the sync logic.
 - [x] **Undo grouping reviewed** — confirmed programmatic edits (wrap, insert, paste, list continuation) already push exactly one history snapshot per command; typing snapshots are still debounced at 600 ms. No additional change required.
 
+## Batch 19 — Citation conveniences
+
+- [x] **Auto-index `.bib` files in the open folder** — new Rust command `collect_bib_keys` walks the workspace (skipping the usual heavy dirs), parses every `.bib` for `@type{key, title=…, author=…, year=…}` records, and hands back a structured list. Refreshes on folder load and refresh.
+- [x] **`@key` autocomplete** — typing `@` followed by word chars in the editor (outside fenced code) opens the existing autocomplete popover with matching citation keys. Shows the key, a short label (`Author — Title`), and the year. Same Arrow / Enter / Tab / Esc keys as frontmatter autocomplete.
+- [x] **Citation status pill** — `@ N` in the status bar, with `· M?` appended (and a yellow accent) when M of those keys aren't in any indexed `.bib`.
+- [x] **Lint integration** — unknown `@key` references show up as warnings in the lint panel.
+- [x] **`Citations: Refresh from .bib`** palette command for re-indexing on demand (also fires automatically on folder refresh).
+

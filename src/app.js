@@ -643,6 +643,27 @@ function fmContextAt(value, caret) {
   return { lineStart, line };
 }
 
+// ---------- Citation autocomplete (@key) ----------
+// Shares the same popover UI as frontmatter autocomplete to keep things simple.
+function citationContextAt(value, caret) {
+  // Look backwards from caret for `@key-fragment`. Bail if separated by space
+  // or if we're inside a fenced code block.
+  let i = caret - 1;
+  while (i >= 0 && /[A-Za-z0-9_:\-]/.test(value[i])) i--;
+  if (i < 0 || value[i] !== "@") return null;
+  // The previous char before `@` should be punctuation / whitespace / open paren
+  // / open bracket; otherwise this is probably an email or git mention.
+  const prev = i > 0 ? value[i - 1] : "";
+  if (prev && /[A-Za-z0-9_]/.test(prev)) return null;
+  // Are we inside a fenced code block?
+  let inFence = false;
+  for (const ln of value.slice(0, i).split("\n")) {
+    if (/^```/.test(ln)) inFence = !inFence;
+  }
+  if (inFence) return null;
+  return { atIndex: i, partial: value.slice(i + 1, caret) };
+}
+
 // ---------- Frontmatter autocomplete ----------
 let __fmAcEl = null;
 let __fmAcItems = [];
@@ -662,43 +683,83 @@ function fmAcEnsure() {
   return el;
 }
 
+// Mode: "fm" for frontmatter keys, "cite" for citation keys. Tracks what the
+// current popover is showing so accept() can route correctly.
+let __acMode = null;
+
 function fmAcRefresh() {
   const ta = document.getElementById("editor-area");
   if (!ta) { fmAcHide(); return; }
-  const ctx = fmContextAt(ta.value, ta.selectionStart);
-  if (!ctx) { fmAcHide(); return; }
-  // Only autocomplete when the caret is part-way through a key (no colon yet
-  // and no leading indent — block lists are handled differently).
-  if (/[:\-]/.test(ctx.line) || /^\s/.test(ctx.line)) { fmAcHide(); return; }
-  const partial = ctx.line.trim();
-  if (!partial.length) { fmAcHide(); return; }
-  const matches = FM_KNOWN_KEYS.filter(k => k.startsWith(partial.toLowerCase()) && k !== partial.toLowerCase()).slice(0, 6);
-  if (!matches.length) { fmAcHide(); return; }
-  __fmAcItems = matches;
-  __fmAcIdx = Math.min(__fmAcIdx, matches.length - 1);
-  const el = fmAcEnsure();
-  el.innerHTML = matches.map((m, i) => `<div class="fm-ac-row${i === __fmAcIdx ? " active" : ""}" data-fm-ac="${i}">${m}<span class="fm-ac-hint">${i === __fmAcIdx ? "⏎" : ""}</span></div>`).join("");
+  // 1. Frontmatter context wins when applicable.
+  const fmCtx = fmContextAt(ta.value, ta.selectionStart);
+  if (fmCtx && !/[:\-]/.test(fmCtx.line) && !/^\s/.test(fmCtx.line)) {
+    const partial = fmCtx.line.trim();
+    if (partial.length) {
+      const matches = FM_KNOWN_KEYS.filter(k => k.startsWith(partial.toLowerCase()) && k !== partial.toLowerCase()).slice(0, 6);
+      if (matches.length) {
+        __acMode = "fm";
+        showAcPopover(ta, matches.map(m => ({ label: m, value: m })), fmCtx);
+        return;
+      }
+    }
+  }
+  // 2. Citation context (@key) when we have a bib index.
+  if (__bibIndex.length) {
+    const citeCtx = citationContextAt(ta.value, ta.selectionStart);
+    if (citeCtx) {
+      const q = citeCtx.partial.toLowerCase();
+      const matches = __bibIndex
+        .filter(e => e.key.toLowerCase().startsWith(q) || e.label.toLowerCase().includes(q))
+        .slice(0, 8);
+      if (matches.length) {
+        __acMode = "cite";
+        showAcPopover(ta, matches.map(e => ({
+          label: `@${e.key}`, sub: e.label + (e.year ? ` · ${e.year}` : ""), value: e.key, ctx: citeCtx,
+        })), citeCtx);
+        return;
+      }
+    }
+  }
+  fmAcHide();
+}
 
-  // Position near the caret line. Compute Y from caret line index × line
-  // height; X from a measured offset using a hidden mirror.
+function showAcPopover(ta, items, ctx) {
+  __fmAcItems = items;
+  __fmAcIdx = Math.min(__fmAcIdx, items.length - 1);
+  const el = fmAcEnsure();
+  el.innerHTML = items.map((m, i) => `
+    <div class="fm-ac-row${i === __fmAcIdx ? " active" : ""}" data-fm-ac="${i}">
+      <span class="fm-ac-label">${escapeHtml(m.label)}</span>
+      ${m.sub ? `<span class="fm-ac-sub">${escapeHtml(m.sub)}</span>` : ""}
+      <span class="fm-ac-hint">${i === __fmAcIdx ? "⏎" : ""}</span>
+    </div>`).join("");
+  // Position near the caret line.
   const rect = ta.getBoundingClientRect();
   const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
   const lineIdx = ta.value.slice(0, ta.selectionStart).split("\n").length - 1;
   const top = rect.top + (lineIdx + 1) * lh - ta.scrollTop + 2;
-  const left = rect.left + 24 + (ctx.line.length * 7.5); // 7.5 ≈ average char width for the body font
+  const partialLen = ctx.line ? ctx.line.length : (ctx.partial ? ctx.partial.length + 1 : 0);
+  const left = rect.left + 24 + (partialLen * 7.5);
   el.style.top = Math.min(window.innerHeight - 200, Math.max(40, top)) + "px";
-  el.style.left = Math.min(window.innerWidth - 220, Math.max(8, left)) + "px";
+  el.style.left = Math.min(window.innerWidth - 320, Math.max(8, left)) + "px";
 }
 
 function fmAcAccept() {
   const ta = document.getElementById("editor-area");
   if (!ta || !__fmAcItems.length) return false;
-  const ctx = fmContextAt(ta.value, ta.selectionStart);
-  if (!ctx) { fmAcHide(); return false; }
-  const replacement = __fmAcItems[__fmAcIdx] + ": ";
-  const lineEnd = ctx.lineStart + ctx.line.length;
-  ta.setSelectionRange(ctx.lineStart, lineEnd);
-  document.execCommand("insertText", false, replacement);
+  const item = __fmAcItems[__fmAcIdx];
+  if (__acMode === "fm") {
+    const ctx = fmContextAt(ta.value, ta.selectionStart);
+    if (!ctx) { fmAcHide(); return false; }
+    const lineEnd = ctx.lineStart + ctx.line.length;
+    ta.setSelectionRange(ctx.lineStart, lineEnd);
+    document.execCommand("insertText", false, item.value + ": ");
+  } else if (__acMode === "cite") {
+    const ctx = citationContextAt(ta.value, ta.selectionStart);
+    if (!ctx) { fmAcHide(); return false; }
+    ta.setSelectionRange(ctx.atIndex, ta.selectionStart);
+    document.execCommand("insertText", false, "@" + item.value);
+  }
   flushEdit(ta);
   fmAcHide();
   return true;
@@ -1158,6 +1219,22 @@ function rerunMermaidOnExisting() {
 }
 
 // ---------- Recent files ----------
+// ---------- Citation index (collected from .bib files in the open folder) ----------
+let __bibIndex = [];            // [{ key, type, file, label, year }]
+let __bibByKey = new Map();      // key → entry
+async function refreshBibIndex() {
+  if (!invoke || !state.folder) {
+    __bibIndex = []; __bibByKey = new Map();
+    return;
+  }
+  try {
+    const entries = await invoke("collect_bib_keys", { root: state.folder.path });
+    __bibIndex = entries || [];
+    __bibByKey = new Map(__bibIndex.map(e => [e.key, e]));
+    renderStatus();
+  } catch (err) { console.warn("bib index failed", err); }
+}
+
 // Paths known to no longer exist on disk; populated once on boot.
 const __missingRecents = new Set();
 
@@ -1287,6 +1364,7 @@ async function loadFolder(path) {
     saveSettings();
     if (!state.settings.showSidebar) setTweak("showSidebar", true);
     renderSidebar();
+    refreshBibIndex();
   } catch (err) {
     state.settings.folderRoot = "";
     saveSettings();
@@ -1307,6 +1385,7 @@ async function refreshFolder() {
     const tree = await invoke("list_dir", { path: state.folder.path });
     state.folder.tree = tree;
     renderSidebar();
+    refreshBibIndex();
   } catch (err) { console.warn("folder refresh failed", err); }
 }
 
@@ -2613,6 +2692,28 @@ function lintMarkdown(content) {
     issues.push({ line: lines.length + fmLineOffset, msg: "Unclosed code fence", severity: "error" });
   }
 
+  // Citation rules: report unknown @keys when a .bib index is loaded.
+  if (__bibIndex.length) {
+    const seen = new Set();
+    const fullLines = content.split("\n");
+    let fence = false;
+    for (let i = 0; i < fullLines.length; i++) {
+      const ln = fullLines[i];
+      if (/^```/.test(ln)) { fence = !fence; continue; }
+      if (fence) continue;
+      const re = /(^|[^A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_:\-]*)/g;
+      let m;
+      while ((m = re.exec(ln))) {
+        const key = m[2];
+        if (__bibByKey.has(key) || seen.has(key)) continue;
+        if (!__bibByKey.has(key)) {
+          issues.push({ line: i + 1, msg: `Unknown citation key @${key} (not in any .bib file)`, severity: "warning" });
+          seen.add(key);
+        }
+      }
+    }
+  }
+
   return issues;
 }
 
@@ -2807,6 +2908,12 @@ function renderStatus() {
     ? `<span class="group status-tasks${tasks.total - tasks.done === 0 ? " complete" : ""}" data-status="tasks" title="${tasks.done}/${tasks.total} tasks done">☑ ${tasks.done}/${tasks.total}</span>`
     : "";
 
+  // Citation pill — only when the doc has @key references.
+  const cites = countCitations(a.content);
+  const citeSpan = cites.total > 0
+    ? `<span class="group status-cites${cites.unknown ? " has-unknown" : ""}" title="${cites.total} citation${cites.total === 1 ? "" : "s"}${cites.unknown ? `, ${cites.unknown} unknown` : ""}">@ ${cites.total}${cites.unknown ? ` · ${cites.unknown}?` : ""}</span>`
+    : "";
+
   els.statusbar.innerHTML = `
     <span class="group status-path" data-status="path" title="Reveal in file manager">${icon("file-text", 12)} ${escapeHtml(a.path || a.name)}</span>
     ${saveState ? `<span class="sep"></span>${saveState}` : ""}
@@ -2818,6 +2925,7 @@ function renderStatus() {
     ${posLabel ? `<span class="sep"></span>${posLabel}` : ""}
     <span class="right">
       ${selLabel}
+      ${citeSpan}
       ${taskSpan}
       <span class="group status-words" data-status="words" title="Document statistics">${words.toLocaleString()} words</span>
       ${sessionSpan}
@@ -4398,6 +4506,38 @@ function moveCompletedTasksToBottom() {
   showWlToast(`Moved ${completed.length} completed task${completed.length === 1 ? "" : "s"} to "## Done".`);
 }
 
+// Find citation references in the source. Matches `@key`, `[@key]`, and
+// `[@key1; @key2]`. Skips fenced code, raw HTML, and email-like patterns.
+function citationReferencesIn(src) {
+  const out = [];
+  let inFence = false;
+  const lines = src.split("\n");
+  let offset = 0;
+  for (const ln of lines) {
+    if (/^```/.test(ln)) { inFence = !inFence; offset += ln.length + 1; continue; }
+    if (!inFence) {
+      const re = /(^|[^A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_:\-]*)/g;
+      let m;
+      while ((m = re.exec(ln))) {
+        out.push({ key: m[2], lineIdx: offset, lineNo: lines.indexOf(ln) + 1 /* approximate */ });
+      }
+    }
+    offset += ln.length + 1;
+  }
+  return out;
+}
+
+function countCitations(src) {
+  const refs = citationReferencesIn(src);
+  let unknown = 0;
+  const seen = new Set();
+  for (const r of refs) {
+    if (!__bibByKey.has(r.key)) unknown++;
+    seen.add(r.key);
+  }
+  return { total: refs.length, unique: seen.size, unknown };
+}
+
 function countTasks(src) {
   let total = 0, done = 0;
   let inFence = false;
@@ -5137,6 +5277,8 @@ const _STATIC_CMDS = [
   { id: "reopen-closed", label: "File: Reopen closed tab",     kw: "reopen closed undo", run: () => reopenClosedTab() },
   { id: "nav-back",      label: "Navigate: Back",              kw: "back navigation history", run: () => navBack() },
   { id: "nav-forward",   label: "Navigate: Forward",           kw: "forward navigation history", run: () => navForward() },
+  { id: "cite-refresh",  label: "Citations: Refresh from .bib", kw: "citation bib refresh keys",
+    run: () => refreshBibIndex().then(() => showWlToast(`Loaded ${__bibIndex.length} citation key${__bibIndex.length === 1 ? "" : "s"}.`)) },
   { id: "toggle-task",   label: "Tasks: Toggle on current line", kw: "task toggle check checkbox", run: () => toggleTaskOnCurrentLine() },
   { id: "move-done",     label: "Tasks: Move completed to bottom", kw: "tasks completed done move sort", run: () => moveCompletedTasksToBottom() },
   { id: "copy-md-link",  label: "Copy: Markdown link to current file", kw: "copy link markdown current",

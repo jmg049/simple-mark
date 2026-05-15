@@ -491,6 +491,12 @@ body {
 /* Task pill in the status bar (batch 16) */
 .statusbar .status-tasks { font-variant-numeric: tabular-nums; }
 .statusbar .status-tasks.complete { color: var(--t-accent); }
+.statusbar .status-cites { font-variant-numeric: tabular-nums; }
+.statusbar .status-cites.has-unknown { color: #ffd84d; }
+
+/* Autocomplete sub-label (used by citation rows) */
+.fm-ac-row .fm-ac-label { flex: 0 0 auto; font-weight: 600; }
+.fm-ac-row .fm-ac-sub { flex: 1; min-width: 0; margin-left: 8px; color: var(--t-fg-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Severity-aware lint indicator pills + gutter marks (batch 17) */
 .statusbar .lint-indicator { display: inline-flex; gap: 4px; }

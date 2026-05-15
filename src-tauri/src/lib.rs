@@ -600,6 +600,193 @@ async fn reveal_in_os(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Collect citation keys from every .bib file under `root`. Returns
+/// `{ key, type, file, label, year? }` entries for the JS autocomplete.
+#[tauri::command]
+async fn collect_bib_keys(root: String) -> Result<Vec<BibEntry>, String> {
+    let p = PathBuf::from(&root);
+    if !p.is_dir() {
+        return Ok(vec![]);
+    }
+    let mut out = Vec::new();
+    collect_bib_dir(&p, &mut out, 0);
+    Ok(out)
+}
+
+#[derive(Serialize)]
+pub struct BibEntry {
+    key: String,
+    #[serde(rename = "type")]
+    kind: String,
+    file: String,
+    label: String,
+    year: Option<String>,
+}
+
+fn collect_bib_dir(root: &Path, out: &mut Vec<BibEntry>, depth: usize) {
+    if depth > 6 {
+        return;
+    }
+    let entries = match std::fs::read_dir(root) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = match path.file_name().and_then(|s| s.to_str()) {
+            Some(n) => n.to_string(),
+            None => continue,
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            if SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            collect_bib_dir(&path, out, depth + 1);
+            continue;
+        }
+        if path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()) != Some("bib".into()) {
+            continue;
+        }
+        let content = match std::fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+        let file_str = path.to_string_lossy().to_string();
+        parse_bib(&content, &file_str, out);
+    }
+}
+
+fn parse_bib(src: &str, file: &str, out: &mut Vec<BibEntry>) {
+    // Hand-rolled scan: find `@type{key,` headers; pick up `title = …` and
+    // `year = …` from the same record using the simplest brace balancing.
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'@' { i += 1; continue; }
+        let start = i + 1;
+        // type up to '{'
+        let mut j = start;
+        while j < bytes.len() && bytes[j] != b'{' && bytes[j] != b'(' && !bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= bytes.len() { break; }
+        let kind = src[start..j].trim().to_string();
+        // skip optional whitespace
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() { j += 1; }
+        if j >= bytes.len() || (bytes[j] != b'{' && bytes[j] != b'(') {
+            i = j;
+            continue;
+        }
+        j += 1; // past '{'
+        // key up to ','
+        let key_start = j;
+        while j < bytes.len() && bytes[j] != b',' && bytes[j] != b'}' && bytes[j] != b')' {
+            j += 1;
+        }
+        let key = src[key_start..j].trim().to_string();
+        if key.is_empty() || key.contains(char::is_whitespace) {
+            i = j + 1;
+            continue;
+        }
+        // Body: balance braces to find record end.
+        let body_start = j;
+        let mut depth = 1usize;
+        let mut k = j;
+        while k < bytes.len() && depth > 0 {
+            match bytes[k] {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                b'(' => {/* loose mode */}
+                b')' if depth == 1 => depth = 0,
+                _ => {}
+            }
+            k += 1;
+        }
+        let body = &src[body_start..k.saturating_sub(1)];
+        let title = field(body, "title");
+        let author = field(body, "author");
+        let year = field(body, "year");
+        let label = match (author.as_ref(), title.as_ref()) {
+            (Some(a), Some(t)) => format!("{} — {}", short_author(a), shorten(t, 80)),
+            (None, Some(t))    => shorten(t, 100),
+            (Some(a), None)    => short_author(a),
+            (None, None)       => key.clone(),
+        };
+        out.push(BibEntry {
+            key,
+            kind: kind.to_lowercase(),
+            file: file.to_string(),
+            label,
+            year,
+        });
+        i = k;
+    }
+}
+
+fn field(body: &str, name: &str) -> Option<String> {
+    let lower = body.to_ascii_lowercase();
+    let lname = name.to_ascii_lowercase();
+    let mut idx = 0;
+    while let Some(pos) = lower[idx..].find(&lname) {
+        let at = idx + pos;
+        // must be a word boundary on the left
+        let prev = if at == 0 { b' ' } else { body.as_bytes()[at - 1] };
+        if prev.is_ascii_alphanumeric() || prev == b'_' { idx = at + lname.len(); continue; }
+        let rest = &body[at + lname.len()..];
+        let rest_trimmed = rest.trim_start();
+        if !rest_trimmed.starts_with('=') { idx = at + lname.len(); continue; }
+        let after_eq = rest_trimmed[1..].trim_start();
+        if after_eq.starts_with('{') {
+            // balanced
+            let bytes = after_eq.as_bytes();
+            let mut depth = 1usize; let mut k = 1;
+            while k < bytes.len() && depth > 0 {
+                match bytes[k] {
+                    b'{' => depth += 1,
+                    b'}' => depth -= 1,
+                    _ => {}
+                }
+                k += 1;
+            }
+            return Some(after_eq[1..k.saturating_sub(1)].trim().to_string());
+        } else if after_eq.starts_with('"') {
+            if let Some(end) = after_eq[1..].find('"') {
+                return Some(after_eq[1..1 + end].trim().to_string());
+            }
+        } else {
+            // unquoted token
+            let end = after_eq.find(|c: char| c == ',' || c == '\n' || c == '}').unwrap_or(after_eq.len());
+            return Some(after_eq[..end].trim().to_string());
+        }
+        idx = at + lname.len();
+    }
+    None
+}
+
+fn short_author(a: &str) -> String {
+    let first = a.split(" and ").next().unwrap_or(a);
+    let trimmed = first.trim();
+    if let Some(comma) = trimmed.find(',') {
+        trimmed[..comma].trim().to_string()
+    } else {
+        trimmed.split_whitespace().last().unwrap_or(trimmed).to_string()
+    }
+}
+
+fn shorten(s: &str, n: usize) -> String {
+    let s = s.replace('\n', " ");
+    if s.chars().count() <= n {
+        s
+    } else {
+        let mut out: String = s.chars().take(n).collect();
+        out.push('…');
+        out
+    }
+}
+
 #[tauri::command]
 async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     let (tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
@@ -633,6 +820,7 @@ pub fn run() {
             pick_folder,
             search_folder,
             paths_exist,
+            collect_bib_keys,
             create_file,
             create_folder,
             rename_path,
