@@ -211,3 +211,9 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **`Tasks: Move completed to bottom`** palette command groups every checked-off task under a `## Done` heading at the end of the document, in original order.
 - [x] **Task counter in the status bar** — `☑ done / total` pill (turns accented when all tasks are done). Clicking it runs the "move completed" command.
 
+## Batch 17 — Linter polish + new rules
+
+- [x] **More rules** — duplicate headings, heading-level skips (h2 → h4), images missing alt text, undefined reference-link IDs, trailing-spaces-as-hard-break, and table header/separator column mismatches join the existing fence + heading-space + blank-run checks. Frontmatter diagnostics (from batch 14) flow through too.
+- [x] **Severity tiers** — every issue now ships with `error` / `warning` / `info`; lint panel rows show coloured severity badges, status-bar indicator shows per-severity counts.
+- [x] **Gutter markers** — when the editor's line-numbers gutter is enabled, lined-with-lint lines pick up a coloured dot in the gutter; updates incrementally so it doesn't steal editor focus.
+

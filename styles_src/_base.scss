@@ -492,6 +492,28 @@ body {
 .statusbar .status-tasks { font-variant-numeric: tabular-nums; }
 .statusbar .status-tasks.complete { color: var(--t-accent); }
 
+/* Severity-aware lint indicator pills + gutter marks (batch 17) */
+.statusbar .lint-indicator { display: inline-flex; gap: 4px; }
+.statusbar .lint-indicator .lint-dot {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; height: 16px; padding: 0 5px;
+  border-radius: 4px; font-size: 10.5px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.statusbar .lint-indicator .lint-dot.sev-error   { background: rgba(220, 53, 69, 0.85); color: #fff; }
+.statusbar .lint-indicator .lint-dot.sev-warning { background: rgba(255, 193, 7,  0.85); color: #4a3500; }
+.statusbar .lint-indicator .lint-dot.sev-info    { background: rgba(13, 110, 253, 0.65); color: #fff; }
+
+.editor-gutter .lint-mark { position: relative; padding-right: 8px; }
+.editor-gutter .lint-mark::after {
+  content: "";
+  position: absolute; right: 0; top: 50%;
+  transform: translateY(-50%);
+  width: 4px; height: 4px; border-radius: 50%;
+}
+.editor-gutter .lint-mark.sev-error::after   { background: #c0392b; }
+.editor-gutter .lint-mark.sev-warning::after { background: #c79100; }
+.editor-gutter .lint-mark.sev-info::after    { background: #2563eb; }
+
 /* Mode toggle */
 .mode-toggle {
   display: inline-flex;

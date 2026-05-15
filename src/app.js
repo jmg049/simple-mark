@@ -2454,7 +2454,19 @@ function renderContent() {
 
 function renderGutter(content) {
   const n = content.split("\n").length;
-  const lines = Array.from({ length: n }, (_, i) => `<div>${i + 1}</div>`).join("");
+  // Build a per-line severity map from current lint issues (highest wins).
+  const sevByLine = new Map();
+  const sevRank = { error: 3, warning: 2, info: 1 };
+  for (const it of _lintIssues || []) {
+    const cur = sevByLine.get(it.line);
+    const sev = it.severity || "warning";
+    if (!cur || sevRank[sev] > sevRank[cur]) sevByLine.set(it.line, sev);
+  }
+  const lines = Array.from({ length: n }, (_, i) => {
+    const ln = i + 1;
+    const sev = sevByLine.get(ln);
+    return `<div${sev ? ` class="lint-mark sev-${sev}" title="Lint: ${sev}"` : ""}>${ln}</div>`;
+  }).join("");
   return `<div class="editor-gutter" aria-hidden="true">${lines}</div>`;
 }
 
@@ -2597,7 +2609,35 @@ function scheduleLint() {
     const a = activeFile();
     _lintIssues = a ? lintMarkdown(a.content) : [];
     renderStatus();
+    applyGutterLintMarks();
+    if (__lintPanelOpen) renderLintPanel();
   }, 800);
+}
+
+// Patch the existing gutter's per-line classes to match _lintIssues without
+// rebuilding the editor textarea (which would steal focus and reset the caret).
+function applyGutterLintMarks() {
+  const gutter = document.querySelector(".editor-gutter");
+  if (!gutter) return;
+  const sevByLine = new Map();
+  const sevRank = { error: 3, warning: 2, info: 1 };
+  for (const it of _lintIssues || []) {
+    const cur = sevByLine.get(it.line);
+    const sev = it.severity || "warning";
+    if (!cur || sevRank[sev] > sevRank[cur]) sevByLine.set(it.line, sev);
+  }
+  const rows = gutter.children;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    row.className = "";
+    const sev = sevByLine.get(i + 1);
+    if (sev) {
+      row.className = "lint-mark sev-" + sev;
+      row.title = `Lint: ${sev}`;
+    } else {
+      row.removeAttribute("title");
+    }
+  }
 }
 
 function toggleLintPanel(force) {
@@ -2729,8 +2769,16 @@ function renderStatus() {
   const sessionSpan = (_sessionStart !== null)
     ? `<span class="group">↑ ${fmtSession(Date.now() - _sessionStart)}</span>`
     : "";
+  const counts = _lintIssues.reduce((acc, x) => {
+    const s = x.severity || "warning";
+    acc[s] = (acc[s] || 0) + 1;
+    return acc;
+  }, {});
   const lintSpan = _lintIssues.length
-    ? `<span class="group lint-indicator" id="lint-indicator" title="${_lintIssues.length} lint issue${_lintIssues.length !== 1 ? "s" : ""}">● ${_lintIssues.length}</span>`
+    ? `<span class="group lint-indicator" id="lint-indicator" title="${counts.error || 0} errors, ${counts.warning || 0} warnings, ${counts.info || 0} info">${
+        counts.error ? `<span class="lint-dot sev-error">${counts.error}</span>` : ""}${
+        counts.warning ? `<span class="lint-dot sev-warning">${counts.warning}</span>` : ""}${
+        counts.info ? `<span class="lint-dot sev-info">${counts.info}</span>` : ""}</span>`
     : "";
 
   let saveState = "";
