@@ -231,3 +231,7 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Lint integration** — unknown `@key` references show up as warnings in the lint panel.
 - [x] **`Citations: Refresh from .bib`** palette command for re-indexing on demand (also fires automatically on folder refresh).
 
+## Batch 20 — Theme preview + token coverage
+
+- [x] **Theme preview block** — Settings → Appearance now hosts a self-contained sample showing headings, body text, links, bold/italic/code, blockquote, fenced code block (with language label + copy button), table, task list, and a callout — all rendered through the active theme + accent. Selection (`--t-selection`) and search-highlight colour previews live alongside the body text so custom themes can be checked against every surface in one glance.
+

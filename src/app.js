@@ -3099,6 +3099,30 @@ function renderSettings() {
     </div>
 
     <div class="tweak-section">
+      <div class="tweak-section-title">Theme preview</div>
+      <div class="hint">Live sample of every surface affected by the active theme + accent. Anything that looks wrong here will look wrong in real documents.</div>
+      <div class="theme-preview md reader-inner">
+        <h2>Heading 2 — section</h2>
+        <h3>Heading 3</h3>
+        <p>Body text with an <a href="#">accent-coloured link</a>, <strong>bold</strong> emphasis, <em>italic</em>, and <code>inline code</code>. Selection look: <mark class="theme-preview-sel">selected text</mark>; search highlight: <mark class="theme-preview-find">match</mark>.</p>
+        <blockquote>Blockquote with a left rule and muted body colour.</blockquote>
+        <pre><span class="lang-label">js</span><button class="code-copy" tabindex="-1">⧉</button><code class="hljs language-js">function <span class="hljs-title">demo</span>() {
+  return <span class="hljs-string">"hello"</span>;
+}</code></pre>
+        <table><thead><tr><th>Col A</th><th>Col B</th></tr></thead>
+          <tbody><tr><td>cell</td><td>cell</td></tr><tr><td>cell</td><td>cell</td></tr></tbody></table>
+        <ul class="contains-task-list">
+          <li class="task-list-item"><input type="checkbox" disabled/> incomplete</li>
+          <li class="task-list-item"><input type="checkbox" checked disabled/> complete</li>
+        </ul>
+        <div class="callout callout-note" style="--callout-hue:210">
+          <div class="callout-header">ℹ️ NOTE</div>
+          <div class="callout-body"><p>Callouts carry their hue through the active theme.</p></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tweak-section">
       <div class="tweak-section-title">Saved themes</div>
       <div class="hint">Save the current theme + accent combination under a name so you can recall it instantly.</div>
       ${(t.savedThemes || []).length > 0 ? `
