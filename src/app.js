@@ -160,7 +160,9 @@ function loadSettings() {
     const raw = localStorage.getItem("jmg.settings");
     if (raw) return { ...TWEAK_DEFAULTS, ...JSON.parse(raw) };
   } catch (_) {}
-  return { ...TWEAK_DEFAULTS };
+  // First-time launch: start as minimal as possible so the welcome doc has
+  // the spotlight. Sidebar and outline stay closed until explicitly opened.
+  return { ...TWEAK_DEFAULTS, showSidebar: false, showOutline: false };
 }
 function saveSettings() {
   try { localStorage.setItem("jmg.settings", JSON.stringify(state.settings)); } catch (_) {}
@@ -173,18 +175,44 @@ function newFile({ name, path = null, content = "" }) {
   return f;
 }
 
-function openWelcome() {
+async function openWelcome() {
   // Don't clobber restored drafts or files that were re-opened from a prior
   // session; only show the welcome doc on a truly empty boot.
   if (state.files.length) {
     state.activeId = state.openTabs[0] || state.files[0].id;
     return;
   }
-  const f = newFile({ name: "Welcome.md", path: null, content: WELCOME_DOC });
+  const content = await loadWelcomeContent();
+  const f = newFile({ name: "Welcome.md", path: null, content });
   f.ephemeral = true; // not a real draft — don't persist between sessions
   state.files.push(f);
   state.openTabs.push(f.id);
   state.activeId = f.id;
+}
+
+// Palette-triggered: always shows the welcome doc with whatever content
+// the current binary ships. If a welcome tab is already around, refresh
+// its body so you don't see a stale copy from a previous build.
+async function showWelcome() {
+  const content = await loadWelcomeContent({ force: true });
+  const existing = state.files.find(f => f.name === "Welcome.md" && !f.path);
+  if (existing) {
+    existing.content = content;
+    existing.dirty = false;
+    existing.history = [];
+    existing.historyIndex = -1;
+    pushHistory(existing, { force: true });
+    if (!state.openTabs.includes(existing.id)) state.openTabs.push(existing.id);
+    state.activeId = existing.id;
+    renderAll();
+    return;
+  }
+  const f = newFile({ name: "Welcome.md", path: null, content });
+  f.ephemeral = true;
+  state.files.push(f);
+  state.openTabs.push(f.id);
+  state.activeId = f.id;
+  renderAll();
 }
 
 function activeFile() {
@@ -1452,6 +1480,68 @@ body { margin: 0; }
     showWlToast("Exported to " + path.split(/[\\/]/).pop());
   } catch (err) {
     alert("HTML export failed: " + err);
+  }
+}
+
+// Convert a "rich" markdown document (the welcome doc, callout-heavy notes,
+// anything that leans on inline HTML + theme tokens) into a copy that a
+// vanilla CommonMark reader can stomach. We keep what's broadly portable
+// (headings, lists, tables, code, mermaid, KaTeX source, <kbd>, <details>)
+// and strip the app-specific chrome (styled <div>/<figure>/<section>
+// wrappers, decorative <svg>, inline style= and class= attributes).
+function toPortableMarkdown(src) {
+  let s = String(src || "");
+  // Drop decorative inline SVGs entirely.
+  s = s.replace(/<svg\b[\s\S]*?<\/svg>/gi, "");
+  // Recover headings: <h2 style="…">Title</h2> → "## Title".
+  s = s.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, lvl, inner) => {
+    const text = inner.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+    if (!text) return "";
+    return "\n" + "#".repeat(parseInt(lvl, 10)) + " " + text + "\n";
+  });
+  // Strip container/wrapper tags but keep their children. <p> and <span>
+  // are included because once styles are gone they're just noise around
+  // prose that's better expressed as plain markdown paragraphs.
+  const blockTags = ["div", "figure", "figcaption", "section", "header", "footer",
+                     "nav", "article", "aside", "main", "p", "span"];
+  for (const tag of blockTags) {
+    s = s.replace(new RegExp(`<${tag}\\b[^>]*>`, "gi"), "");
+    s = s.replace(new RegExp(`</${tag}\\s*>`, "gi"), "");
+  }
+  // Strip style= and class= attributes from anything left (kbd, strong, details…).
+  s = s.replace(/\s+style\s*=\s*"[^"]*"/gi, "")
+       .replace(/\s+style\s*=\s*'[^']*'/gi, "")
+       .replace(/\s+class\s*=\s*"[^"]*"/gi, "")
+       .replace(/\s+class\s*=\s*'[^']*'/gi, "");
+  // Drop now-empty inline tags (e.g. <strong></strong> left after stripping).
+  s = s.replace(/<(strong|em|b|i|u|mark|code)\b[^>]*>\s*<\/\1>/gi, "");
+  // Dedent. The original HTML used leading whitespace for layout — once the
+  // wrappers are gone, 4-space indents would re-parse as code blocks. Strip
+  // leading whitespace from lines that aren't legitimately indented markdown
+  // (nested list items, nested blockquotes).
+  s = s.split("\n").map(line => {
+    if (/^\s{1,8}([-*+]|\d+\.)\s/.test(line)) return line; // nested list
+    if (/^\s{1,8}>/.test(line)) return line;                // nested blockquote
+    return line.replace(/^[ \t]+/, "");
+  }).join("\n");
+  // Collapse whitespace-only lines and runs of blank lines.
+  s = s.replace(/^[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
+  return s.trim() + "\n";
+}
+
+async function exportPortableMarkdown() {
+  if (!invoke) return;
+  const a = activeFile();
+  if (!a) { showWlToast("Open a document first"); return; }
+  try {
+    const baseName = (a.name || "document").replace(/\.md$/i, "");
+    const path = await invoke("pick_save_path", { defaultName: baseName + ".portable.md" });
+    if (!path) return;
+    const portable = toPortableMarkdown(a.content || "");
+    await invoke("save_file", { path, content: portable });
+    showWlToast("Portable copy saved to " + path.split(/[\\/]/).pop());
+  } catch (err) {
+    alert("Portable export failed: " + err);
   }
 }
 
@@ -4210,7 +4300,7 @@ const _STATIC_CMDS = [
   // Find / palette / settings
   { id: "find",     label: "Find (Ctrl+F)",       kw: "find search", run: () => toggleFind(true) },
   { id: "settings",   label: "Open Settings panel (Ctrl+,)", kw: "settings preferences settings", run: () => toggleSettings(true) },
-  { id: "palette",  label: "Show command palette (Ctrl+P)", kw: "command palette", run: () => togglePalette(true) },
+  { id: "palette",  label: "Show command palette (Ctrl+Shift+P)", kw: "command palette", run: () => togglePalette(true) },
   { id: "switcher", label: "File: Quick switcher", kw: "jump open file switch", run: () => toggleSwitcher() },
   { id: "lint",    label: "View: Lint issues (Ctrl+Shift+L)", kw: "lint issues errors warnings markdown", run: () => toggleLintPanel() },
   { id: "gsearch", label: "File: Search in folder (Ctrl+Shift+G)", kw: "search folder global grep find text", run: () => toggleGSearch() },
@@ -4259,6 +4349,7 @@ const _STATIC_CMDS = [
   { id: "ins-hr",      label: "Insert: Horizontal rule",   kw: "horizontal rule divider ---", run: () => insertAtCursor("\n\n---\n\n") },
   { id: "print",       label: "Export: Print / Export PDF (Ctrl+P)", kw: "print export pdf save", run: () => printDocument() },
   { id: "export-html", label: "Export: Save as HTML", kw: "export html save share", run: () => exportHtml() },
+  { id: "export-portable", label: "Export: Save as portable markdown", kw: "export portable commonmark vanilla strip share compatible plain", run: () => exportPortableMarkdown() },
   { id: "doc-stats",   label: "View: Document statistics", kw: "stats words sentences paragraphs readability flesch", run: () => showDocStats() },
   { id: "copy-rich",   label: "Edit: Copy document as rich text", kw: "copy clipboard html rich paste word email", run: () => copyAsRichText() },
   { id: "dup-line",    label: "Edit: Duplicate line (Ctrl+D)", kw: "duplicate copy line clone", run: () => {
@@ -4267,6 +4358,7 @@ const _STATIC_CMDS = [
   } },
   { id: "sort-lines",  label: "Edit: Sort selected lines",  kw: "sort lines alphabetical selection", run: () => sortSelectedLines() },
   { id: "daily-note",  label: "File: Open today's daily note", kw: "daily note today date journal", run: () => openDailyNote() },
+  { id: "open-welcome", label: "Help: Open Welcome guide", kw: "welcome help guide tour intro readme", run: () => showWelcome() },
   { id: "fmt-table",   label: "Format: Align table columns",  kw: "table align format pretty", run: () => formatTable() },
   { id: "renumber-list", label: "Edit: Renumber ordered list", kw: "list renumber fix numbers ordered", run: () => renumberList() },
   { id: "ins-toc",    label: "Insert: Table of Contents",    kw: "toc contents headings index", run: () => generateToc() },
@@ -5620,8 +5712,8 @@ function ensureVimBar() {
 
 // ---------- Boot ----------
 restoreDrafts();
-restoreSession().then(() => {
-  openWelcome();
+restoreSession().then(async () => {
+  await openWelcome();
   initMermaid();
   renderAll();
   watchActive();

@@ -466,6 +466,13 @@ async fn file_exists(path: String) -> bool {
     std::path::Path::new(&path).exists()
 }
 
+/// The bundled welcome document, embedded at compile time so the binary
+/// always carries it regardless of install layout.
+#[tauri::command]
+fn read_welcome() -> &'static str {
+    include_str!("../Welcome.md")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -490,6 +497,7 @@ pub fn run() {
             search_folder,
             rename_file,
             file_exists,
+            read_welcome,
         ])
         .setup(|app| {
             // Linux/X11 reads the window icon from _NET_WM_ICON. Bundle icons

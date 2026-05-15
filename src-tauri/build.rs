@@ -2,6 +2,10 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    // `include_str!("../Welcome.md")` in lib.rs bakes the welcome doc into
+    // the binary. Cargo's automatic dependency tracking for include_str!
+    // is unreliable across some build modes, so tell it explicitly.
+    println!("cargo:rerun-if-changed=Welcome.md");
     compile_scss();
     tauri_build::build();
 }

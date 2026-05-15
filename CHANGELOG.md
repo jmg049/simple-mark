@@ -38,6 +38,7 @@ All notable changes to this project will be documented in this file.
 - Drag image from file sidebar into editor textarea to insert a Markdown image reference
 - Edit: Renumber ordered list re-sequences the numbered list at the cursor from 1, 2, 3 …
 - Session restore: open tabs and active file are remembered across launches; files that were open when the app closed reopen automatically on next start
+- Welcome guide bundled as a markdown file that doubles as a worked example of the renderer; opens from the command palette via "Help: Open Welcome guide", exports a vanilla CommonMark copy via "Export: Save as portable markdown", and the app's first launch starts with side panels closed
 
 ### Fixed
 
