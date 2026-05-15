@@ -148,3 +148,10 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **`<script>` blocks stripped** — raw `<script>` tags (paired or unclosed) are removed from rendered preview to prevent accidental code execution from copy-pasted markdown.
 - [x] **`<style>` blocks scoped out** — raw `<style>` is replaced with a foldable `<details>` placeholder so a stray `body { display: none }` can't blank the chrome.
 
+## Batch 10 — Tab overflow + tab search
+
+- [x] **Vertical wheel scrolls tabs horizontally** — mouse-wheel users can now scroll a long tab strip without trackpad gestures.
+- [x] **Active tab auto-scrolled into view** — switching tabs scrolls the strip so the active tab is always visible.
+- [x] **Quick switcher fix** — the open-files section had a `state.files[id]` lookup bug that left the "open" badge missing; now resolves IDs correctly, surfaces unsaved drafts, and shows a • next to dirty files.
+- [x] **Switcher activates correctly for open buffers and drafts** — picking an open file re-uses its tab instead of re-opening it; picking a path-less draft just switches to it.
+

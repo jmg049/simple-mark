@@ -1738,6 +1738,9 @@ function renderTabs() {
   document.getElementById("btn-sidebar").classList.toggle("active", state.settings.showSidebar);
   document.getElementById("btn-outline").classList.toggle("active", state.settings.showOutline);
   document.getElementById("btn-find").classList.toggle("active", state.findOpen);
+
+  // Keep the active tab visible if there are more than fit.
+  requestAnimationFrame(scrollActiveTabIntoView);
 }
 
 function renderSidebar() {
@@ -2891,6 +2894,30 @@ els.app.addEventListener("contextmenu", (e) => {
     }
   }
 });
+
+// Wheel over the tab strip → horizontal scroll (otherwise overflowing tabs
+// are awkward to navigate without a trackpad).
+els.tabs.addEventListener("wheel", (e) => {
+  // Only intercept primarily-vertical scrolls (mouse wheel). Trackpad
+  // horizontal gestures already deliver deltaX.
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+    els.tabs.scrollLeft += e.deltaY;
+    e.preventDefault();
+  }
+}, { passive: false });
+
+// After every tab render, scroll the active tab into view.
+function scrollActiveTabIntoView() {
+  const active = els.tabs.querySelector(".tab.active");
+  if (!active) return;
+  const tabsRect = els.tabs.getBoundingClientRect();
+  const activeRect = active.getBoundingClientRect();
+  if (activeRect.left < tabsRect.left) {
+    els.tabs.scrollLeft -= (tabsRect.left - activeRect.left) + 12;
+  } else if (activeRect.right > tabsRect.right) {
+    els.tabs.scrollLeft += (activeRect.right - tabsRect.right) + 12;
+  }
+}
 
 // Middle-click on a tab closes it (skips pinned tabs).
 els.app.addEventListener("auxclick", (e) => {
@@ -4874,10 +4901,13 @@ function switcherFiles() {
   const seen = new Set();
 
   for (const id of state.openTabs) {
-    const f = state.files[id];
+    const f = state.files.find(x => x.id === id);
     if (f && f.path) {
-      result.push({ path: f.path, name: f.name, open: true });
+      result.push({ path: f.path, name: f.name, open: true, dirty: f.dirty });
       seen.add(f.path);
+    } else if (f && !f.path) {
+      // Surface unsaved drafts too so the switcher can jump back to them.
+      result.push({ path: null, name: f.name, open: true, dirty: f.dirty, id: f.id });
     }
   }
 
@@ -4927,8 +4957,9 @@ function renderSwitcher(query) {
   els.switcherList.innerHTML = __swFiltered.slice(0, 50).map((f, i) => `
     <div class="sw-item${i === __swIndex ? " active" : ""}" data-sw-idx="${i}">
       <span class="sw-name">${escapeHtml(f.name)}</span>
+      ${f.dirty ? '<span class="sw-badge dirty" title="Unsaved">•</span>' : ''}
       ${f.open ? '<span class="sw-badge">open</span>' : ''}
-      <span class="sw-path">${escapeHtml(f.path)}</span>
+      <span class="sw-path">${escapeHtml(f.path || "(unsaved)")}</span>
     </div>
   `).join("");
 }
@@ -5059,7 +5090,7 @@ els.switcherInput.addEventListener("keydown", (e) => {
   }
   if (e.key === "Enter") {
     const f = __swFiltered[__swIndex];
-    if (f) { openRecent(f.path); toggleSwitcher(false); }
+    if (f) { switcherActivate(f); toggleSwitcher(false); }
     return;
   }
 });
@@ -5068,8 +5099,21 @@ els.switcherList.addEventListener("click", (e) => {
   const item = e.target.closest("[data-sw-idx]");
   if (!item) return;
   const f = __swFiltered[parseInt(item.dataset.swIdx, 10)];
-  if (f) { openRecent(f.path); toggleSwitcher(false); }
+  if (f) { switcherActivate(f); toggleSwitcher(false); }
 });
+
+function switcherActivate(entry) {
+  if (entry.id) {
+    // Path-less draft already in the buffer — just switch to it.
+    setActive(entry.id);
+    return;
+  }
+  if (entry.open) {
+    const f = state.files.find(x => x.path === entry.path);
+    if (f) { setActive(f.id); return; }
+  }
+  openRecent(entry.path);
+}
 
 function renderPalette(query) {
   __palFiltered = filterCommands(query);
