@@ -40,3 +40,10 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 - [x] **Backspace deletes the pair** — pressing Backspace between any of the autopaired delimiters removes both.
 - [x] **Whitespace-aware wrap commands** — Bold / Italic / Code / Strike (and any `wrapSelection` consumer) now: trim leading/trailing whitespace before wrapping, place the caret between markers on an empty selection, and unwrap when the same command runs over already-wrapped text (inside or just outside the selection).
 
+## Batch 3 — Smart paste
+
+- [x] **Paste URL over selection → link** — pasting a single `https?://…` URL while text is selected wraps it as `[selected](url)`.
+- [x] **Paste TSV → markdown table** — Excel / Sheets / Numbers content (tab-separated, ≥ 2 columns, consistent shape) becomes a markdown table on paste. Pipe characters in cell content are escaped.
+- [x] **Paste HTML → markdown** — when the clipboard's HTML payload has actual structure (headings, links, lists, emphasis, code, tables, blockquotes, images), it's converted to Markdown before insert. Falls back silently to plain-text paste when conversion adds no value.
+- [x] **Conversions covered**: `<h1>`–`<h6>`, `<p>`, `<br>`, `<hr>`, `<strong>`/`<b>`, `<em>`/`<i>`, `<del>`/`<s>`, inline `<code>`, `<pre><code class="language-…">`, `<a href>`, `<img>`, nested `<ul>`/`<ol>`/`<li>`, `<blockquote>`, `<table>` with header row.
+

@@ -2747,7 +2747,11 @@ els.content.addEventListener("input", (e) => {
 els.content.addEventListener("paste", async (e) => {
   if (e.target.id !== "editor-area") return;
   const a = activeFile();
-  const items = (e.clipboardData && e.clipboardData.items) || [];
+  const cd = e.clipboardData;
+  if (!cd) return;
+
+  // 1. Image paste — save next to the doc and insert a relative ref.
+  const items = cd.items || [];
   for (const item of items) {
     if (item.kind === "file" && item.type.startsWith("image/")) {
       e.preventDefault();
@@ -2775,7 +2779,148 @@ els.content.addEventListener("paste", async (e) => {
       return;
     }
   }
+
+  const text = cd.getData("text/plain") || "";
+  const html = cd.getData("text/html") || "";
+  const ta = e.target;
+  const hasSelection = ta.selectionStart !== ta.selectionEnd;
+  const selected = hasSelection ? ta.value.slice(ta.selectionStart, ta.selectionEnd) : "";
+
+  // 2. URL over selected text → markdown link.
+  const urlOnly = text.trim();
+  const isUrl = /^https?:\/\/\S+$/i.test(urlOnly) && !/\s/.test(urlOnly);
+  if (isUrl && hasSelection && !selected.includes("\n")) {
+    e.preventDefault();
+    document.execCommand("insertText", false, `[${selected}](${urlOnly})`);
+    flushEdit(ta);
+    return;
+  }
+
+  // 3. TSV (Excel / Sheets) → markdown table.
+  // Heuristic: text contains tab characters AND ≥2 lines AND every non-empty
+  // line has the same number of cells.
+  if (text.includes("\t") && /\n/.test(text)) {
+    const rows = text.replace(/\r\n?/g, "\n").replace(/\n+$/, "").split("\n").map(r => r.split("\t"));
+    const cols = rows[0].length;
+    if (cols >= 2 && rows.every(r => r.length === cols)) {
+      const cell = c => String(c).replace(/\|/g, "\\|").replace(/\n/g, " ");
+      const header = "| " + rows[0].map(cell).join(" | ") + " |";
+      const sep    = "| " + rows[0].map(() => "---").join(" | ") + " |";
+      const body   = rows.slice(1).map(r => "| " + r.map(cell).join(" | ") + " |").join("\n");
+      e.preventDefault();
+      const md = body ? `${header}\n${sep}\n${body}\n` : `${header}\n${sep}\n`;
+      document.execCommand("insertText", false, md);
+      flushEdit(ta);
+      return;
+    }
+  }
+
+  // 4. HTML → Markdown. Prefer HTML when it carries structure (links, lists,
+  // emphasis) that would be lost if we just dropped the plain-text version.
+  if (html && /<(a|h[1-6]|ul|ol|li|strong|em|code|pre|blockquote|table|tr|td|th|img|br|p|hr|b|i)\b/i.test(html)) {
+    const md = htmlToMarkdown(html);
+    // Fall through to plain paste if conversion collapsed to ≈ plain text only.
+    if (md && md.replace(/\s+/g, " ").trim() !== text.replace(/\s+/g, " ").trim()) {
+      e.preventDefault();
+      document.execCommand("insertText", false, md);
+      flushEdit(ta);
+      return;
+    }
+  }
+  // Else: let the browser handle plain-text paste natively.
 });
+
+// Minimal HTML → Markdown converter. Targets the structure browsers / Word /
+// Google Docs / VS Code emit on copy; not a full GFM serializer.
+function htmlToMarkdown(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  // Strip Office/Word/Google Docs metadata wrappers.
+  doc.querySelectorAll("style, meta, link, script, head").forEach(n => n.remove());
+
+  const walk = (node, ctx = {}) => {
+    if (node.nodeType === 3) return node.nodeValue.replace(/\s+/g, " ");
+    if (node.nodeType !== 1) return "";
+    const tag = node.tagName.toLowerCase();
+    const inner = () => Array.from(node.childNodes).map(c => walk(c, ctx)).join("");
+
+    switch (tag) {
+      case "br":      return "\n";
+      case "hr":      return "\n\n---\n\n";
+      case "p":       return "\n\n" + inner().trim() + "\n\n";
+      case "h1": case "h2": case "h3": case "h4": case "h5": case "h6":
+        return "\n\n" + "#".repeat(+tag[1]) + " " + inner().trim() + "\n\n";
+      case "strong": case "b":
+        return "**" + inner().trim() + "**";
+      case "em": case "i":
+        return "*" + inner().trim() + "*";
+      case "del": case "s": case "strike":
+        return "~~" + inner().trim() + "~~";
+      case "code":
+        if (ctx.inPre) return inner();
+        return "`" + inner().replace(/`/g, "\\`") + "`";
+      case "pre": {
+        const codeEl = node.querySelector("code");
+        const langMatch = codeEl && (codeEl.className || "").match(/language-([\w+-]+)/i);
+        const lang = langMatch ? langMatch[1] : "";
+        const body = (codeEl ? codeEl.textContent : node.textContent || "").replace(/\n$/, "");
+        return "\n\n```" + lang + "\n" + body + "\n```\n\n";
+      }
+      case "a": {
+        const href = node.getAttribute("href") || "";
+        const label = inner().trim();
+        if (!href) return label;
+        if (!label || label === href) return `<${href}>`;
+        return `[${label}](${href})`;
+      }
+      case "img": {
+        const src = node.getAttribute("src") || "";
+        const alt = node.getAttribute("alt") || "";
+        return `![${alt}](${src})`;
+      }
+      case "blockquote": {
+        const body = inner().trim().split("\n").map(l => "> " + l).join("\n");
+        return "\n\n" + body + "\n\n";
+      }
+      case "ul": case "ol": {
+        const ordered = tag === "ol";
+        let n = 1;
+        const items = Array.from(node.children)
+          .filter(c => c.tagName.toLowerCase() === "li")
+          .map(li => {
+            const txt = walk(li, ctx).trim();
+            const marker = ordered ? (n++ + ". ") : "- ";
+            // Indent nested lines.
+            return marker + txt.replace(/\n/g, "\n  ");
+          });
+        return "\n" + items.join("\n") + "\n";
+      }
+      case "li": return inner().trim();
+      case "table": {
+        const rows = Array.from(node.querySelectorAll("tr")).map(tr =>
+          Array.from(tr.children).map(td => walk(td, ctx).trim().replace(/\|/g, "\\|").replace(/\n/g, " ")));
+        if (!rows.length) return "";
+        const cols = rows[0].length;
+        const header = "| " + rows[0].join(" | ") + " |";
+        const sep    = "| " + Array.from({ length: cols }, () => "---").join(" | ") + " |";
+        const body   = rows.slice(1).map(r => "| " + r.join(" | ") + " |").join("\n");
+        return "\n\n" + header + "\n" + sep + (body ? "\n" + body : "") + "\n\n";
+      }
+      case "th": case "td": case "tr": case "thead": case "tbody": case "tfoot":
+        return inner();
+      case "span": case "div": case "section": case "article": case "header": case "footer": case "main": case "nav":
+        return inner();
+      default:
+        return inner();
+    }
+  };
+
+  const out = Array.from(doc.body.childNodes).map(n => walk(n)).join("");
+  // Tidy: collapse 3+ blank lines, trim, decode entities the parser missed.
+  return out
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/^[ \t]+\n/gm, "\n")
+    .trim();
+}
 
 // Typewriter scroll on caret movement.
 els.content.addEventListener("keyup", (e) => {
