@@ -204,18 +204,34 @@ body {
   min-height: 0;
   overflow: hidden;
 }
+body.dragging-resizer, body.dragging-resizer * { cursor: ew-resize !important; }
 
 /* Sidebar */
 .sidebar {
-  width: 260px;
+  width: var(--sidebar-width, 260px);
   background: var(--t-sidebar-bg);
   border-right: 1px solid var(--t-hairline);
   display: flex;
   flex-direction: column;
   min-height: 0;
-  transition: width 220ms ease, opacity 180ms ease;
+  position: relative;
+  transition: opacity 180ms ease;
 }
 .sidebar.collapsed { width: 0; overflow: hidden; opacity: 0; }
+.sidebar.dragging { transition: none; user-select: none; }
+
+/* Drag handle pinned to the right edge of the sidebar */
+.sb-resizer {
+  position: absolute;
+  top: 0; right: -3px;
+  width: 6px; height: 100%;
+  cursor: ew-resize;
+  z-index: 5;
+  background: transparent;
+  transition: background 120ms ease;
+}
+.sb-resizer:hover, .sb-resizer.dragging { background: var(--t-accent-soft); }
+.sidebar.collapsed .sb-resizer { display: none; }
 
 .sb-header {
   display: flex; align-items: center; justify-content: space-between;
@@ -368,13 +384,18 @@ body {
 .split {
   flex: 1;
   display: grid;
-  grid-template-columns: 1fr 1px 1fr;
+  grid-template-columns: var(--split-left, 1fr) 5px var(--split-right, 1fr);
   min-height: 0;
 }
+.split.dragging { user-select: none; }
 .split > .pane { min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .split .divider {
-  width: 1px; background: var(--t-hairline);
+  background: var(--t-hairline);
+  cursor: ew-resize;
+  position: relative;
+  transition: background 120ms ease;
 }
+.split .divider:hover, .split .divider.dragging { background: var(--t-accent-soft); }
 
 .single { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 
@@ -400,14 +421,28 @@ body {
 
 /* Outline */
 .outline {
-  width: 240px;
+  width: var(--outline-width, 240px);
   background: var(--t-sidebar-bg);
   border-left: 1px solid var(--t-hairline);
   overflow-y: auto;
   padding: 16px 14px 24px;
-  transition: width 220ms ease, opacity 180ms ease;
+  position: relative;
+  transition: opacity 180ms ease;
 }
 .outline.collapsed { width: 0; overflow: hidden; opacity: 0; padding: 0; }
+.outline.dragging { transition: none; user-select: none; }
+
+.outline-resizer {
+  position: absolute;
+  top: 0; left: -3px;
+  width: 6px; height: 100%;
+  cursor: ew-resize;
+  z-index: 5;
+  background: transparent;
+  transition: background 120ms ease;
+}
+.outline-resizer:hover, .outline-resizer.dragging { background: var(--t-accent-soft); }
+.outline.collapsed .outline-resizer { display: none; }
 
 .outline-title {
   font-size: 11px;

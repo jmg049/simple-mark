@@ -104,6 +104,17 @@ const TWEAK_DEFAULTS = {
   commands: [],              // user-defined custom commands
   folderRoot: "",            // last-opened folder; reloads on next launch
   pinnedPaths: [],           // paths of pinned tabs, restored across sessions
+  restoreSession: true,      // re-open last session's tabs on launch
+  sidebarWidth: 260,         // px, draggable via resizer at sidebar's right edge
+  outlineWidth: 240,         // px, draggable via resizer at outline's left edge
+  splitRatio: 0.5,           // 0..1 left-pane fraction in split mode
+  windowGeometry: null,      // { w, h, x, y } persisted across launches
+  findCase: false,           // case-sensitive find (persists across sessions)
+  findWhole: false,          // whole-word find
+  __findRegex: false,        // mirror of state.findRegex for persistence
+  findReplaceText: "",       // last replace string
+  paletteRecentQuery: "",    // last command-palette query
+  paletteRecent: [],         // recent command ids in MRU order
 };
 
 const TOOLTIPS = {
@@ -139,9 +150,14 @@ const state = {
   findOpen: false,
   findText: "",
   findRegex: false,
+  findCase: false,
+  findWhole: false,
   settingsOpen: false,
   settings: loadSettings(),
   activeHeading: null,
+  navHistory: [],   // { path, mode, scroll } back-stack for jumps (batch 6 wiring)
+  navFuture: [],
+  closedTabStack: [],   // recently-closed file paths for "Reopen closed tab" (batch 4)
 };
 
 function loadSettings() {
@@ -154,6 +170,66 @@ function loadSettings() {
 function saveSettings() {
   try { localStorage.setItem("jmg.settings", JSON.stringify(state.settings)); } catch (_) {}
 }
+
+// ---------- Per-path tab state (cursor, selection, scroll, view mode) ----------
+// Lives in its own key so it can be pruned independently of settings.
+let __tabState = (function () {
+  try { return JSON.parse(localStorage.getItem("jmg.tabstate") || "{}") || {}; }
+  catch (_) { return {}; }
+})();
+let __tabStateTimer = null;
+function saveTabStateThrottled() {
+  if (__tabStateTimer) clearTimeout(__tabStateTimer);
+  __tabStateTimer = setTimeout(() => {
+    try { localStorage.setItem("jmg.tabstate", JSON.stringify(__tabState)); } catch (_) {}
+  }, 350);
+}
+function tabKey(f) { return f && f.path ? "p:" + f.path : null; }
+function readTabState(f) {
+  const k = tabKey(f);
+  return k ? (__tabState[k] || null) : null;
+}
+function writeTabState(f, patch) {
+  const k = tabKey(f);
+  if (!k) return;
+  __tabState[k] = { ...(__tabState[k] || {}), ...patch, ts: Date.now() };
+  saveTabStateThrottled();
+}
+
+// ---------- Session blob (open paths, active path, find state, etc.) ----------
+let __sessionSaveTimer = null;
+function saveSessionThrottled() {
+  if (__sessionSaveTimer) clearTimeout(__sessionSaveTimer);
+  __sessionSaveTimer = setTimeout(saveSessionNow, 400);
+}
+function saveSessionNow() {
+  try {
+    const a = activeFile();
+    const openPaths = state.openTabs
+      .map(id => state.files.find(f => f.id === id))
+      .filter(f => f && f.path)
+      .map(f => f.path);
+    const sess = {
+      openPaths,
+      activePath: a && a.path ? a.path : null,
+      mode: state.mode,
+      findOpen: state.findOpen,
+      findText: state.findText,
+      paletteRecent: state.settings.paletteRecent || [],
+      paletteRecentQuery: state.settings.paletteRecentQuery || "",
+    };
+    localStorage.setItem("jmg.session", JSON.stringify(sess));
+  } catch (_) {}
+}
+function loadSession() {
+  try { return JSON.parse(localStorage.getItem("jmg.session") || "null"); }
+  catch (_) { return null; }
+}
+
+// Hydrate persistent find toggles from settings (saved across sessions).
+state.findRegex = !!state.settings.__findRegex;
+state.findCase = !!state.settings.findCase;
+state.findWhole = !!state.settings.findWhole;
 
 function newFile({ name, path = null, content = "" }) {
   const id = "f" + (nextId++);
@@ -555,7 +631,7 @@ const els = {
   gsearchResults:   $("gsearch-results"),
 };
 
-// ---------- Window controls ----------
+// ---------- Window controls + geometry persistence ----------
 (function setupWindowControls() {
   const winApi = window.__TAURI__ && window.__TAURI__.window;
   if (!winApi) return;
@@ -571,6 +647,45 @@ const els = {
     if (e.target.closest(".tb-wincontrols")) return;
     win.startDragging();
   });
+
+  // Restore last-known size/position; LogicalSize/LogicalPosition come from the
+  // same window namespace under tauri 2 with `withGlobalTauri: true`.
+  (async () => {
+    const g = state.settings.windowGeometry;
+    if (!g) return;
+    try {
+      if (winApi.LogicalSize && g.w > 200 && g.h > 200) {
+        await win.setSize(new winApi.LogicalSize(g.w, g.h));
+      }
+      if (winApi.LogicalPosition && g.x != null && g.y != null) {
+        await win.setPosition(new winApi.LogicalPosition(g.x, g.y));
+      }
+    } catch (_) { /* webview without these primitives — skip silently */ }
+  })();
+
+  // Persist size+position (debounced) so the window opens where it was.
+  let geomTimer = null;
+  const sampleGeometry = async () => {
+    try {
+      const sz = await win.outerSize();
+      const ps = await win.outerPosition();
+      const sf = (await win.scaleFactor && win.scaleFactor()) || 1;
+      const factor = typeof sf === "number" ? sf : 1;
+      state.settings.windowGeometry = {
+        w: Math.round((sz.width  || 0) / factor),
+        h: Math.round((sz.height || 0) / factor),
+        x: Math.round((ps.x      || 0) / factor),
+        y: Math.round((ps.y      || 0) / factor),
+      };
+      saveSettings();
+    } catch (_) {}
+  };
+  const queueSample = () => {
+    clearTimeout(geomTimer);
+    geomTimer = setTimeout(sampleGeometry, 400);
+  };
+  if (typeof win.onResized === "function") win.onResized(queueSample);
+  if (typeof win.onMoved   === "function") win.onMoved(queueSample);
 })();
 
 // ---------- Apply settings (CSS custom props + data-attrs) ----------
@@ -590,6 +705,15 @@ function applySettings() {
   r.style.setProperty("--md-max-width", t.contentWidth + "px");
   r.style.setProperty("--md-line-height", String(t.lineHeight));
   r.style.setProperty("--md-body-size", t.bodySize + "px");
+
+  // Persisted pane widths: sidebar / outline / split ratio.
+  const sw = Math.max(180, Math.min(560, t.sidebarWidth | 0 || 260));
+  const ow = Math.max(160, Math.min(560, t.outlineWidth | 0 || 240));
+  r.style.setProperty("--sidebar-width", sw + "px");
+  r.style.setProperty("--outline-width", ow + "px");
+  const sr = Math.max(0.15, Math.min(0.85, +t.splitRatio || 0.5));
+  r.style.setProperty("--split-left",  sr.toFixed(4));
+  r.style.setProperty("--split-right", (1 - sr).toFixed(4));
   els.app.dataset.theme = t.theme;
   els.app.dataset.accent = t.accent;
   r.dataset.theme = t.theme;
@@ -811,6 +935,7 @@ function adoptOpenedFile(file) {
   pushRecent(file.path, file.name);
   watchActive();
   renderAll();
+  saveSessionThrottled();
 }
 
 // ---------- Folder mode ----------
@@ -1025,18 +1150,49 @@ function saveScrollPos() {
   if (!a) return;
   const reader = document.querySelector(".reader");
   const editor = document.querySelector(".editor");
+  const ta = document.getElementById("editor-area");
   if (reader) a._readerScroll = reader.scrollTop;
   if (editor) a._editorScroll = editor.scrollTop;
+  if (ta) {
+    a._caret = ta.selectionStart;
+    a._selEnd = ta.selectionEnd;
+  }
+  if (a.path) {
+    writeTabState(a, {
+      readerScroll: a._readerScroll || 0,
+      editorScroll: a._editorScroll || 0,
+      caret: a._caret != null ? a._caret : null,
+      selEnd: a._selEnd != null ? a._selEnd : null,
+      mode: state.mode,
+    });
+  }
+  saveSessionThrottled();
 }
 
 function restoreScrollPos() {
   const a = activeFile();
   if (!a) return;
+  // Pull persisted values back into in-memory cache on first activation.
+  if (a.path && a._readerScroll == null && a._editorScroll == null) {
+    const st = readTabState(a);
+    if (st) {
+      a._readerScroll = st.readerScroll;
+      a._editorScroll = st.editorScroll;
+      if (a._caret == null && st.caret != null) a._caret = st.caret;
+      if (a._selEnd == null && st.selEnd != null) a._selEnd = st.selEnd;
+    }
+  }
   requestAnimationFrame(() => {
     const reader = document.querySelector(".reader");
     const editor = document.querySelector(".editor");
+    const ta = document.getElementById("editor-area");
     if (reader && a._readerScroll != null) reader.scrollTop = a._readerScroll;
     if (editor && a._editorScroll != null) editor.scrollTop = a._editorScroll;
+    if (ta && a._caret != null) {
+      try {
+        ta.setSelectionRange(a._caret, a._selEnd != null ? a._selEnd : a._caret);
+      } catch (_) {}
+    }
   });
 }
 
@@ -1295,6 +1451,7 @@ function renderSidebar() {
       <button class="icon-btn" id="sb-palette" title="Command palette (${MOD_LABEL}+P)">${icon("command", 14)}</button>
       <div class="ver">v0.1.0</div>
     </div>
+    <div class="sb-resizer" id="sb-resizer" title="Drag to resize"></div>
   `;
 }
 
@@ -1345,7 +1502,8 @@ function renderOutline() {
     html += `<div class="outline-section-title">Backlinks <span class="outline-total">${backlinks.length}</span></div>${blItems}`;
   }
 
-  els.outline.innerHTML = html;
+  // Resizer sits as a sibling overlay inside .outline; prepend before content.
+  els.outline.innerHTML = `<div class="outline-resizer" id="outline-resizer" title="Drag to resize"></div>` + html;
 }
 
 /// extractHeadings + sectional word counts (everything until the next heading
@@ -2045,6 +2203,8 @@ document.getElementById("btn-find-prev").onclick = () => findNext(true);
 document.getElementById("btn-find-next").onclick = () => findNext(false);
 document.getElementById("btn-find-regex").onclick = () => {
   state.findRegex = !state.findRegex;
+  state.settings.__findRegex = state.findRegex;
+  saveSettings();
   document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
   highlightFind();
 };
@@ -2063,6 +2223,92 @@ els.findInput.addEventListener("keydown", (e) => {
 document.getElementById("btn-open").onclick = () => openFileDialog();
 document.getElementById("btn-save").onclick = () => saveActive();
 document.getElementById("btn-newtab").onclick = () => createBlank();
+
+// ---------- Resizers (sidebar / outline / split divider) ----------
+(function setupResizers() {
+  let active = null;            // "sidebar" | "outline" | "split"
+  let startX = 0;
+  let startWidth = 0;
+  let startRatio = 0;
+  let splitRect = null;
+
+  const onMove = (e) => {
+    if (!active) return;
+    const dx = e.clientX - startX;
+    if (active === "sidebar") {
+      const w = Math.max(180, Math.min(560, startWidth + dx));
+      document.documentElement.style.setProperty("--sidebar-width", w + "px");
+      state.settings.sidebarWidth = w;
+    } else if (active === "outline") {
+      const w = Math.max(160, Math.min(560, startWidth - dx));
+      document.documentElement.style.setProperty("--outline-width", w + "px");
+      state.settings.outlineWidth = w;
+    } else if (active === "split" && splitRect) {
+      const ratio = Math.max(0.15, Math.min(0.85, (e.clientX - splitRect.left) / splitRect.width));
+      document.documentElement.style.setProperty("--split-left", ratio.toFixed(4));
+      document.documentElement.style.setProperty("--split-right", (1 - ratio).toFixed(4));
+      state.settings.splitRatio = ratio;
+    }
+  };
+  const onUp = () => {
+    if (!active) return;
+    document.body.classList.remove("dragging-resizer");
+    els.sidebar.classList.remove("dragging");
+    els.outline.classList.remove("dragging");
+    document.querySelectorAll(".split.dragging, .split .divider.dragging, .sb-resizer.dragging, .outline-resizer.dragging")
+      .forEach(el => el.classList.remove("dragging"));
+    active = null; splitRect = null;
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup",   onUp);
+    saveSettings();
+  };
+
+  // Delegate mousedown: targets are inside sidebar/outline (re-rendered) or content (re-rendered for split).
+  document.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    const sb = e.target.closest && e.target.closest("#sb-resizer");
+    if (sb) {
+      active = "sidebar";
+      startX = e.clientX;
+      startWidth = els.sidebar.getBoundingClientRect().width;
+      sb.classList.add("dragging");
+      els.sidebar.classList.add("dragging");
+      document.body.classList.add("dragging-resizer");
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup",   onUp);
+      e.preventDefault();
+      return;
+    }
+    const ob = e.target.closest && e.target.closest("#outline-resizer");
+    if (ob) {
+      active = "outline";
+      startX = e.clientX;
+      startWidth = els.outline.getBoundingClientRect().width;
+      ob.classList.add("dragging");
+      els.outline.classList.add("dragging");
+      document.body.classList.add("dragging-resizer");
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup",   onUp);
+      e.preventDefault();
+      return;
+    }
+    const div = e.target.closest && e.target.closest(".split .divider");
+    if (div) {
+      const split = div.parentElement;
+      active = "split";
+      splitRect = split.getBoundingClientRect();
+      startX = e.clientX;
+      startRatio = state.settings.splitRatio || 0.5;
+      div.classList.add("dragging");
+      split.classList.add("dragging");
+      document.body.classList.add("dragging-resizer");
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup",   onUp);
+      e.preventDefault();
+      return;
+    }
+  });
+})();
 
 // Sidebar buttons attach after render — use delegation
 els.sidebar.addEventListener("click", (e) => {
@@ -2447,6 +2693,7 @@ els.findInput.addEventListener("input", (e) => {
   state.findText = e.target.value;
   clearTimeout(__findHighlightTimer);
   __findHighlightTimer = setTimeout(highlightFind, 50);
+  saveSessionThrottled();
 });
 
 // Keyboard
@@ -2612,6 +2859,8 @@ function setMode(m) {
   if (state.mode === m) return;
   saveScrollPos();
   state.mode = m;
+  const a = activeFile();
+  if (a && a.path) writeTabState(a, { mode: m });
   renderContent();
   renderTabs();
   applySettings();
@@ -2621,6 +2870,7 @@ function setMode(m) {
   restoreScrollPos();
   // Replace controls only make sense when there's a textarea.
   if (state.findOpen) toggleFind(true);
+  saveSessionThrottled();
 }
 
 function setActive(id) {
@@ -2630,10 +2880,20 @@ function setActive(id) {
   if (!state.openTabs.includes(id)) state.openTabs.push(id);
   state.activeHeading = null;
   resetSessionState();
+  // Apply per-file mode override (only when explicitly saved for that file).
+  const f = activeFile();
+  if (f && f.path) {
+    const st = readTabState(f);
+    if (st && st.mode && st.mode !== state.mode &&
+        (st.mode === "view" || st.mode === "split" || st.mode === "edit")) {
+      state.mode = st.mode;
+    }
+  }
   renderAll();
   watchActive();
   attachScrollSync();
   restoreScrollPos();
+  saveSessionThrottled();
 }
 
 async function closeTab(id) {
@@ -2655,11 +2915,17 @@ async function closeTab(id) {
   if (state.activeId === id) {
     state.activeId = state.openTabs[state.openTabs.length - 1] || null;
   }
+  // Remember the closed path so "Reopen Closed Tab" (batch 4) can pop it back.
+  if (f && f.path) {
+    state.closedTabStack.push({ path: f.path, name: f.name });
+    if (state.closedTabStack.length > 20) state.closedTabStack.shift();
+  }
   // Drop unsaved-without-path files when closed.
   if (f && !state.openTabs.includes(id) && !f.path) {
     state.files = state.files.filter(x => x.id !== id);
   }
   renderAll();
+  saveSessionThrottled();
 }
 
 function createBlank() {
@@ -2686,8 +2952,29 @@ function toggleFind(force) {
   const hasEditor = state.mode === "edit" || state.mode === "split";
   els.findbar.classList.toggle("with-replace", state.findOpen && hasEditor);
   renderTabs();
-  if (state.findOpen) els.findInput.focus();
-  else { clearFindHighlights(); els.findCount.textContent = "—"; }
+  if (state.findOpen) {
+    // Prefill from selection if any, else fall back to last query.
+    const ta = document.getElementById("editor-area");
+    if (ta && ta.selectionStart !== ta.selectionEnd) {
+      const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+      if (sel && !sel.includes("\n")) state.findText = sel;
+    }
+    els.findInput.value = state.findText || "";
+    els.findInput.focus();
+    els.findInput.select();
+    document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
+    if (state.findText) highlightFind();
+  }
+  else {
+    clearFindHighlights();
+    els.findCount.textContent = "—";
+    // Return focus to the editor so typing continues naturally.
+    const ta = document.getElementById("editor-area");
+    if (ta) {
+      try { ta.focus({ preventScroll: true }); } catch (_) { ta.focus(); }
+    }
+  }
+  saveSessionThrottled();
 }
 
 // ---------- Find / Replace in edit-mode textarea ----------
@@ -4189,22 +4476,74 @@ function ensureVimBar() {
 
 // ---------- Boot ----------
 restoreDrafts();
-openWelcome();
-initMermaid();
-renderAll();
-watchActive();
-attachScrollSync();
-scheduleMermaid();
-// Custom fonts are stored as base64 in localStorage. Load them async so the
-// initial paint isn't blocked, then re-apply once they're ready.
-loadCustomFonts().then(() => {
-  applySettings();
-  if (state.settingsOpen) renderSettings();
-});
-// Restore last-opened folder if any. We do this after the first paint so
-// the sidebar isn't blocked on the filesystem call.
-if (state.settings.folderRoot) {
-  loadFolder(state.settings.folderRoot).catch(err =>
-    console.warn("could not restore folder", state.settings.folderRoot, err)
-  );
+
+// Restore session: re-open paths that were open last time, restore find state.
+async function restoreSession() {
+  const sess = loadSession();
+  if (!sess || !state.settings.restoreSession) return;
+  if (sess.findText) state.findText = sess.findText;
+  if (sess.mode === "view" || sess.mode === "split" || sess.mode === "edit") {
+    state.mode = sess.mode;
+  }
+  const paths = Array.isArray(sess.openPaths) ? sess.openPaths : [];
+  for (const p of paths) {
+    try {
+      const file = await invoke("open_file_at", { path: p });
+      // Reuse adoptOpenedFile bookkeeping but bypass the activeId-forcing logic;
+      // we'll set the active path explicitly afterwards.
+      const existing = state.files.find(f => f.path === file.path);
+      if (existing) {
+        existing.content = file.content;
+        existing.dirty = false;
+        if (!state.openTabs.includes(existing.id)) state.openTabs.push(existing.id);
+      } else {
+        const f = newFile({ name: file.name, path: file.path, content: file.content });
+        if (file.path && (state.settings.pinnedPaths || []).includes(file.path)) f.pinned = true;
+        state.files.push(f);
+        state.openTabs.push(f.id);
+      }
+    } catch (_) {
+      // File moved or deleted — silently drop from the session list.
+    }
+  }
+  if (sess.activePath) {
+    const a = state.files.find(f => f.path === sess.activePath);
+    if (a) state.activeId = a.id;
+  } else if (state.openTabs.length) {
+    state.activeId = state.openTabs[state.openTabs.length - 1];
+  }
 }
+
+restoreSession().finally(() => {
+  openWelcome();
+  initMermaid();
+  renderAll();
+  watchActive();
+  attachScrollSync();
+  scheduleMermaid();
+  restoreScrollPos();
+
+  if (state.findText) {
+    els.findInput.value = state.findText;
+    document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
+  }
+
+  loadCustomFonts().then(() => {
+    applySettings();
+    if (state.settingsOpen) renderSettings();
+  });
+  if (state.settings.folderRoot) {
+    loadFolder(state.settings.folderRoot).catch(err =>
+      console.warn("could not restore folder", state.settings.folderRoot, err)
+    );
+  }
+});
+
+// Save session opportunistically before unload as a final flush.
+window.addEventListener("beforeunload", () => {
+  try {
+    saveScrollPos();
+    saveSessionNow();
+    if (__tabStateTimer) { clearTimeout(__tabStateTimer); localStorage.setItem("jmg.tabstate", JSON.stringify(__tabState)); }
+  } catch (_) {}
+});
