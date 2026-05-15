@@ -94,3 +94,25 @@ Running log of additions made on top of the baseline documented in `FEATURES.md`
 
 - [x] **Settings search bar** — live filter across every settings row; sections with zero matches collapse out. Inline clear button when the query is non-empty.
 
+## Batch 6 — Preview, outline, navigation
+
+### Preview
+
+- [x] **Heading-anchor scroll sync** — split-mode sync now aligns the *block above the viewport* in both panes instead of fighting with proportional heights. Falls back to proportional only when the document has no headings.
+- [x] **Heading copy-link affordance** — every preview heading gets a `#` anchor that copies `path#slug` (or `#slug` for untitled drafts) to the clipboard. Hidden until the heading is hovered.
+- [x] **Code block copy buttons** — every fenced code block has a corner button that copies the original (un-highlighted) source. Hidden until hover; flashes ✓ on success.
+- [x] **External links open externally** — `http(s)://` and `mailto:` URLs in the preview route through the OS opener instead of navigating the app webview.
+- [x] **Local relative links open in editor** — clicking a relative-path link in the preview opens it as a new tab (when resolvable).
+- [x] **Preview task checkboxes update source** — toggling a checkbox in the rendered view flips the matching `- [ ]` / `- [x]` line in the buffer.
+
+### Outline
+
+- [x] **Collapsible headings** — each parent heading gets a chevron; collapsed state is per-file (keyed by path).
+- [x] **Filter input** — type to filter the heading list; clears via an inline button.
+- [x] **Active heading highlight as you scroll** — outline tracks the heading nearest the top of the preview and highlights it on scroll (no focus stolen from the filter input).
+
+### Navigation history
+
+- [x] **Back / forward stack** — `Alt+Left` / `Alt+Right` (and palette entries) move through a 50-deep jump history populated when you click an outline entry, in-document anchor, or wikilink.
+- [x] **Reveal current file in sidebar** — palette command that expands all parent folders for the active file and scrolls the sidebar to it.
+

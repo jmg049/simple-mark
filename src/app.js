@@ -272,7 +272,8 @@ marked.use({
       // Use the same slug() function as extractHeadings so outline IDs match.
       const rawText = raw.replace(/^#{1,6}\s+/, "").trim();
       const id = slug(rawText);
-      return `<h${depth} id="${id}">${text}</h${depth}>\n`;
+      const anchor = `<a class="heading-anchor" data-heading-link="${id}" href="#${id}" title="Copy link to heading" aria-label="Copy link to heading">#</a>`;
+      return `<h${depth} id="${id}">${text}${anchor}</h${depth}>\n`;
     },
     code({ text, lang }) {
       const language = (lang || "").trim();
@@ -294,7 +295,10 @@ marked.use({
       }
       const cls = `hljs${language ? " language-" + language : ""}`;
       const label = language ? `<span class="lang-label">${escapeHtmlBasic(language)}</span>` : "";
-      return `<pre>${label}<code class="${cls}">${body}</code></pre>\n`;
+      // Encode the raw source so the copy button can hand back the original.
+      const raw = encodeURIComponent(text);
+      const copyBtn = `<button class="code-copy" data-copy="${raw}" title="Copy code" aria-label="Copy code">${"⧉"}</button>`;
+      return `<pre>${label}${copyBtn}<code class="${cls}">${body}</code></pre>\n`;
     },
     blockquote({ text }) {
       const m = text.match(new RegExp("^<p>" + CALLOUT_RE.source, "i"));
@@ -1109,36 +1113,90 @@ function restoreDrafts() {
   } catch (_) {}
 }
 
-// ---------- Scroll sync (split mode) ----------
+// ---------- Scroll sync (split mode, anchor-based) ----------
+// Proportional sync is jarring for markdown because preview blocks have very
+// different heights than their source. Instead, find the nearest heading or
+// block above the leader's viewport and align the corresponding element on
+// the other side.
 let __scrollSyncCleanup = null;
 function attachScrollSync() {
-  // Remove any previous listeners first.
   if (__scrollSyncCleanup) { __scrollSyncCleanup(); __scrollSyncCleanup = null; }
   if (!state.settings.scrollSync || state.mode !== "split") return;
   const editorPane = document.querySelector(".split .pane:first-child .editor");
   const readerPane = document.querySelector(".split .pane:last-child .reader");
-  if (!editorPane || !readerPane) return;
+  const ta = document.getElementById("editor-area");
+  if (!editorPane || !readerPane || !ta) return;
 
-  // Track which pane last initiated a scroll so we don't create ping-pong.
   let leader = null;
   let leaderTimer = null;
   const setLeader = (side) => {
     leader = side;
     clearTimeout(leaderTimer);
-    leaderTimer = setTimeout(() => { leader = null; }, 150);
+    leaderTimer = setTimeout(() => { leader = null; }, 220);
   };
 
+  const headingsInSource = () => {
+    const lines = ta.value.split("\n");
+    const out = [];
+    let inFence = false;
+    for (let i = 0; i < lines.length; i++) {
+      if (/^```/.test(lines[i])) { inFence = !inFence; continue; }
+      if (inFence) continue;
+      const m = lines[i].match(/^(#{1,6})\s+(.*)$/);
+      if (m) out.push({ line: i, id: slug(m[2]) });
+    }
+    return out;
+  };
+
+  // Map editor's top viewport line → heading id, then scroll preview to it.
   const syncEditorToReader = () => {
     if (leader === "reader") return;
     setLeader("editor");
-    const ratio = editorPane.scrollTop / Math.max(1, editorPane.scrollHeight - editorPane.clientHeight);
-    readerPane.scrollTop = ratio * Math.max(0, readerPane.scrollHeight - readerPane.clientHeight);
+    const heads = headingsInSource();
+    if (!heads.length) {
+      // Fall back to proportional when there are no headings.
+      const r = editorPane.scrollTop / Math.max(1, editorPane.scrollHeight - editorPane.clientHeight);
+      readerPane.scrollTop = r * Math.max(0, readerPane.scrollHeight - readerPane.clientHeight);
+      return;
+    }
+    // Estimate the source-line at the top of the editor viewport.
+    const lineHeight = ta.scrollHeight / Math.max(1, ta.value.split("\n").length);
+    const topLine = Math.floor(ta.scrollTop / Math.max(1, lineHeight));
+    // Nearest heading at or above topLine.
+    let target = heads[0];
+    for (const h of heads) {
+      if (h.line <= topLine) target = h;
+      else break;
+    }
+    const el = readerPane.querySelector(`#${cssEscape(target.id)}`);
+    if (el) {
+      const targetTop = el.offsetTop - readerPane.offsetTop - 8;
+      readerPane.scrollTop = Math.max(0, targetTop);
+    }
   };
+
+  // Inverse: find the heading nearest the top of the preview, then scroll the
+  // editor to that heading's line.
   const syncReaderToEditor = () => {
     if (leader === "editor") return;
     setLeader("reader");
-    const ratio = readerPane.scrollTop / Math.max(1, readerPane.scrollHeight - readerPane.clientHeight);
-    editorPane.scrollTop = ratio * Math.max(0, editorPane.scrollHeight - editorPane.clientHeight);
+    const heads = headingsInSource();
+    if (!heads.length) {
+      const r = readerPane.scrollTop / Math.max(1, readerPane.scrollHeight - readerPane.clientHeight);
+      editorPane.scrollTop = r * Math.max(0, editorPane.scrollHeight - editorPane.clientHeight);
+      return;
+    }
+    // Each heading element's offsetTop; pick the highest one still above viewport.
+    let best = heads[0];
+    let bestTop = -Infinity;
+    for (const h of heads) {
+      const el = readerPane.querySelector(`#${cssEscape(h.id)}`);
+      if (!el) continue;
+      const top = el.offsetTop - readerPane.offsetTop;
+      if (top <= readerPane.scrollTop + 20 && top > bestTop) { best = h; bestTop = top; }
+    }
+    const lineHeight = ta.scrollHeight / Math.max(1, ta.value.split("\n").length);
+    ta.scrollTop = Math.max(0, best.line * lineHeight - 8);
   };
 
   editorPane.addEventListener("scroll", syncEditorToReader, { passive: true });
@@ -1613,26 +1671,69 @@ function relativeTime(ts) {
   return new Date(ts).toLocaleDateString();
 }
 
+// Per-file outline collapsed state. Keyed by path (or in-memory file id for
+// untitled drafts). Values are Sets of slug-ids of collapsed parent headings.
+const __outlineCollapsed = new Map();
+function outlineKey(f) { return f && (f.path || ("id:" + f.id)); }
+function outlineCollapsedSet(f) {
+  const k = outlineKey(f);
+  if (!k) return new Set();
+  if (!__outlineCollapsed.has(k)) __outlineCollapsed.set(k, new Set());
+  return __outlineCollapsed.get(k);
+}
+
+let __outlineFilter = "";
+
 function renderOutline() {
   const a = activeFile();
   if (!a) { els.outline.innerHTML = ""; return; }
 
   const heads = extractSectionWords(a.content);
+  const collapsed = outlineCollapsedSet(a);
+  const q = __outlineFilter.trim().toLowerCase();
   let html = "";
 
-  if (!heads.length) {
-    html = `<div class="outline-title">On this page</div><div class="outline-empty">No headings yet.</div>`;
-  } else {
-    const total = heads.reduce((acc, h) => acc + h.words, 0);
-    const items = heads.map(h => `
-      <div class="outline-item h${h.level}${h.id === state.activeHeading ? " active" : ""}"
-           data-jump="${h.id}" title="${h.words} words">
-        <span>${escapeHtml(h.text)}</span>
-        <span class="outline-count">${h.words}</span>
-      </div>
-    `).join("");
-    html = `<div class="outline-title">On this page <span class="outline-total">${total} w</span></div><div class="outline-list">${items}</div>`;
+  // Build parent chain so we can hide children of collapsed parents.
+  const parents = []; // stack of { level, id }
+  const items = [];
+  for (const h of heads) {
+    while (parents.length && parents[parents.length - 1].level >= h.level) parents.pop();
+    const hiddenByParent = parents.some(p => collapsed.has(p.id));
+    const passesFilter = !q || h.text.toLowerCase().includes(q);
+    const isCollapsed = collapsed.has(h.id);
+    const hasChildren = heads.some(h2 => h2.line > h.line && h2.level > h.level);
+    items.push({ h, hidden: hiddenByParent, passesFilter, isCollapsed, hasChildren });
+    parents.push({ level: h.level, id: h.id });
   }
+
+  const filtered = q
+    ? items.filter(it => it.passesFilter && !it.hidden)
+    : items.filter(it => !it.hidden);
+
+  const total = heads.reduce((acc, h) => acc + h.words, 0);
+  const listHtml = filtered.length
+    ? filtered.map(it => {
+        const h = it.h;
+        const caret = it.hasChildren
+          ? `<span class="outline-chev${it.isCollapsed ? " closed" : ""}" data-outline-toggle="${h.id}">${icon("chevron-right", 10)}</span>`
+          : `<span class="outline-chev-spacer"></span>`;
+        return `
+          <div class="outline-item h${h.level}${h.id === state.activeHeading ? " active" : ""}"
+               data-jump="${h.id}" title="${h.words} words">
+            ${caret}
+            <span class="outline-name">${escapeHtml(h.text)}</span>
+            <span class="outline-count">${h.words}</span>
+          </div>`;
+      }).join("")
+    : (q ? `<div class="outline-empty">No headings match "${escapeHtml(q)}".</div>` : `<div class="outline-empty">No headings yet.</div>`);
+
+  html = `
+    <div class="outline-title">On this page <span class="outline-total">${total} w</span></div>
+    <div class="outline-filter">
+      <input id="outline-filter-input" type="text" placeholder="Filter headings…" value="${escapeHtml(__outlineFilter)}"/>
+      ${__outlineFilter ? `<button class="icon-btn" id="outline-filter-clear">${icon("x", 11)}</button>` : ""}
+    </div>
+    <div class="outline-list">${listHtml}</div>`;
 
   // Backlinks: scan open files for [[CurrentName]] references.
   const baseName = a.name.replace(/\.\w+$/, "");
@@ -1647,9 +1748,63 @@ function renderOutline() {
     html += `<div class="outline-section-title">Backlinks <span class="outline-total">${backlinks.length}</span></div>${blItems}`;
   }
 
-  // Resizer sits as a sibling overlay inside .outline; prepend before content.
   els.outline.innerHTML = `<div class="outline-resizer" id="outline-resizer" title="Drag to resize"></div>` + html;
+
+  // Wire filter input every render (it gets re-created with innerHTML).
+  const filterInp = document.getElementById("outline-filter-input");
+  if (filterInp) {
+    filterInp.addEventListener("input", () => { __outlineFilter = filterInp.value; renderOutline(); filterInp.focus(); });
+  }
+  const filterClr = document.getElementById("outline-filter-clear");
+  if (filterClr) filterClr.addEventListener("click", () => { __outlineFilter = ""; renderOutline(); });
 }
+
+// Track which heading is currently nearest the top of the preview and
+// highlight it in the outline. Debounced to one rAF per scroll burst.
+let __activeHeadRaf = false;
+function trackActiveHeading() {
+  if (__activeHeadRaf) return;
+  __activeHeadRaf = true;
+  requestAnimationFrame(() => {
+    __activeHeadRaf = false;
+    const reader = document.querySelector(".reader");
+    if (!reader) return;
+    const heads = reader.querySelectorAll(".reader-inner :is(h1,h2,h3,h4,h5,h6)[id]");
+    if (!heads.length) return;
+    let bestId = null;
+    let bestTop = -Infinity;
+    const threshold = reader.scrollTop + 32;
+    for (const h of heads) {
+      const top = h.offsetTop - reader.offsetTop;
+      if (top <= threshold && top > bestTop) { bestTop = top; bestId = h.id; }
+    }
+    if (bestId && bestId !== state.activeHeading) {
+      state.activeHeading = bestId;
+      // Only re-render the outline list, not the input — avoid stealing focus.
+      const item = els.outline.querySelector(`.outline-item.active`);
+      if (item) item.classList.remove("active");
+      const fresh = els.outline.querySelector(`.outline-item[data-jump="${cssEscape(bestId)}"]`);
+      if (fresh) fresh.classList.add("active");
+    }
+  });
+}
+document.addEventListener("scroll", (e) => {
+  if (!e.target || !e.target.classList) return;
+  if (e.target.classList && e.target.classList.contains && e.target.classList.contains("reader")) trackActiveHeading();
+}, true);
+
+// Outline collapse-toggle (delegated to els.outline; clicks the chevron only).
+els.outline.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-outline-toggle]");
+  if (!t) return;
+  e.stopPropagation();
+  const a = activeFile();
+  if (!a) return;
+  const set = outlineCollapsedSet(a);
+  const id = t.dataset.outlineToggle;
+  if (set.has(id)) set.delete(id); else set.add(id);
+  renderOutline();
+});
 
 /// extractHeadings + sectional word counts (everything until the next heading
 /// of the same or lower depth).
@@ -3330,8 +3485,157 @@ els.content.addEventListener("click", (e) => {
         .then(file => adoptOpenedFile(file))
         .catch(() => showWlToast(`Could not open "${target}"`));
     }
+    return;
+  }
+
+  // Copy code block content.
+  const copyBtn = e.target.closest(".code-copy");
+  if (copyBtn) {
+    e.preventDefault();
+    try {
+      const raw = decodeURIComponent(copyBtn.dataset.copy || "");
+      navigator.clipboard.writeText(raw).then(() => {
+        copyBtn.classList.add("copied");
+        copyBtn.textContent = "✓";
+        setTimeout(() => { copyBtn.classList.remove("copied"); copyBtn.textContent = "⧉"; }, 1100);
+      });
+    } catch (_) {}
+    return;
+  }
+
+  // Copy link to heading.
+  const ha = e.target.closest(".heading-anchor");
+  if (ha) {
+    e.preventDefault();
+    const a = activeFile();
+    const id = ha.dataset.headingLink;
+    const txt = a && a.path ? `${a.path}#${id}` : `#${id}`;
+    navigator.clipboard.writeText(txt).then(() => {
+      ha.classList.add("copied");
+      setTimeout(() => ha.classList.remove("copied"), 900);
+    }).catch(()=>{});
+    return;
+  }
+
+  // Task checkbox toggle inside preview → flip the corresponding source line.
+  const cb = e.target.closest('input[type="checkbox"]');
+  if (cb && cb.closest(".reader-inner")) {
+    e.preventDefault();
+    handleTaskCheckboxClick(cb);
+    return;
+  }
+
+  // External link routing: open http(s):// and mailto: outside the app; let
+  // anchors with our heading-anchor scroll normally.
+  const link = e.target.closest("a[href]");
+  if (link && !link.classList.contains("heading-anchor") && !link.classList.contains("wikilink")) {
+    const href = link.getAttribute("href") || "";
+    if (/^(https?:|mailto:)/i.test(href)) {
+      e.preventDefault();
+      openUrl(href);
+      return;
+    }
+    // In-document anchor (#slug) — push to nav history then default scroll happens.
+    if (href.startsWith("#")) {
+      pushNavHistory();
+      return;
+    }
+    // Relative file path — try to open in the editor.
+    if (!/^[a-z]+:/i.test(href) && link.closest(".reader-inner")) {
+      const a = activeFile();
+      if (a && a.path && invoke) {
+        e.preventDefault();
+        const base = a.path.replace(/[^\/\\]+$/, "");
+        const candidate = (href.startsWith("/") ? href : base + href).replace(/\\/g, "/");
+        invoke("open_file_at", { path: candidate })
+          .then(file => adoptOpenedFile(file))
+          .catch(() => showWlToast(`Could not open "${href}"`));
+        return;
+      }
+    }
   }
 });
+
+// Toggle a preview-rendered task-list checkbox by editing the matching source line.
+function handleTaskCheckboxClick(cb) {
+  const a = activeFile();
+  if (!a) return;
+  // Find this checkbox's index among all preview task-list checkboxes.
+  const all = Array.from(document.querySelectorAll('.reader-inner input[type="checkbox"]'));
+  const idx = all.indexOf(cb);
+  if (idx === -1) return;
+  // Walk the source for the same N-th task-list line.
+  const lines = a.content.split("\n");
+  let seen = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s*[-*+]\s+)\[([ xX])\](\s+.*)$/);
+    if (!m) continue;
+    if (seen === idx) {
+      const next = m[2] === " " ? "x" : " ";
+      lines[i] = m[1] + "[" + next + "]" + m[3];
+      a.content = lines.join("\n");
+      a.dirty = true;
+      const ta = document.getElementById("editor-area");
+      if (ta) ta.value = a.content;
+      scheduleHighlight();
+      schedulePreviewRender();
+      onAfterEdit();
+      return;
+    }
+    seen++;
+  }
+}
+
+// ---------- Navigation history (heading clicks / palette jumps) ----------
+function pushNavHistory(entry) {
+  const a = activeFile();
+  if (!a) return;
+  const reader = document.querySelector(".reader");
+  const e = entry || {
+    fileId: a.id,
+    path: a.path,
+    mode: state.mode,
+    scroll: reader ? reader.scrollTop : 0,
+  };
+  state.navHistory.push(e);
+  if (state.navHistory.length > 50) state.navHistory.shift();
+  state.navFuture = [];
+}
+function navBack() {
+  if (!state.navHistory.length) return;
+  const cur = {
+    fileId: state.activeId,
+    path: activeFile() && activeFile().path,
+    mode: state.mode,
+    scroll: (document.querySelector(".reader") || {}).scrollTop || 0,
+  };
+  state.navFuture.push(cur);
+  const prev = state.navHistory.pop();
+  applyNavEntry(prev);
+}
+function navForward() {
+  if (!state.navFuture.length) return;
+  const cur = {
+    fileId: state.activeId,
+    path: activeFile() && activeFile().path,
+    mode: state.mode,
+    scroll: (document.querySelector(".reader") || {}).scrollTop || 0,
+  };
+  state.navHistory.push(cur);
+  const next = state.navFuture.pop();
+  applyNavEntry(next);
+}
+function applyNavEntry(entry) {
+  if (!entry) return;
+  const f = state.files.find(x => x.id === entry.fileId)
+        || (entry.path && state.files.find(x => x.path === entry.path));
+  if (f) setActive(f.id);
+  if (entry.mode) setMode(entry.mode);
+  requestAnimationFrame(() => {
+    const reader = document.querySelector(".reader");
+    if (reader && typeof entry.scroll === "number") reader.scrollTop = entry.scroll;
+  });
+}
 
 // Find bar
 let __findHighlightTimer = null;
@@ -3374,6 +3678,8 @@ const SHORTCUTS = [
   { combo: "Mod+N",         cmdId: "new",            label: "New file",               run: () => createBlank() },
   { combo: "Mod+W",         cmdId: "close",          label: "Close tab",              run: () => state.activeId && closeTab(state.activeId) },
   { combo: "Mod+Shift+T",   cmdId: "reopen-closed",  label: "Reopen closed tab",      run: () => reopenClosedTab() },
+  { combo: "Alt+Left",      cmdId: "nav-back",       label: "Navigate back",          run: () => navBack() },
+  { combo: "Alt+Right",     cmdId: "nav-forward",    label: "Navigate forward",       run: () => navForward() },
   { combo: "Mod+,",         cmdId: "settings",         label: "Settings panel",           run: () => toggleSettings() },
   { combo: "Mod+P",         cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
   { combo: "Mod+Shift+P",   cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
@@ -3820,6 +4126,7 @@ function clearFindHighlights() {
 }
 
 function jumpToHeading(id) {
+  pushNavHistory();
   const el = document.querySelector(`.reader-inner [id="${cssEscape(id)}"]`);
   if (!el) return;
   const reader = el.closest(".reader");
@@ -3899,6 +4206,23 @@ const _STATIC_CMDS = [
   { id: "close-others", label: "File: Close other tabs",       kw: "close others", run: () => state.activeId && closeOtherTabs(state.activeId) },
   { id: "close-right",  label: "File: Close tabs to the right", kw: "close right", run: () => state.activeId && closeTabsToRight(state.activeId) },
   { id: "reopen-closed", label: "File: Reopen closed tab",     kw: "reopen closed undo", run: () => reopenClosedTab() },
+  { id: "nav-back",      label: "Navigate: Back",              kw: "back navigation history", run: () => navBack() },
+  { id: "nav-forward",   label: "Navigate: Forward",           kw: "forward navigation history", run: () => navForward() },
+  { id: "reveal-current",label: "File: Reveal current in sidebar", kw: "reveal sidebar locate", run: () => {
+      const a = activeFile();
+      if (!a || !a.path || !state.folder) return;
+      const dirs = a.path.replace(/[^\/\\]+$/, "").split(/[\/\\]/).filter(Boolean);
+      let acc = "";
+      for (const d of dirs) {
+        acc = acc ? acc + "/" + d : "/" + d;
+        if (state.folder.expanded) state.folder.expanded.add(acc);
+      }
+      // Path on Windows may not start with "/" — fall back to expanding by prefix match.
+      if (state.folder.expanded) state.folder.expanded.add(state.folder.path);
+      renderSidebar();
+      const row = els.sidebar.querySelector(`[data-open-path="${cssEscape(a.path)}"]`);
+      if (row) row.scrollIntoView({ block: "center" });
+    } },
   { id: "tab-next", label: "File: Next tab",      kw: "next tab", run: () => cycleTab(+1) },
   { id: "tab-prev", label: "File: Previous tab",  kw: "previous tab", run: () => cycleTab(-1) },
   { id: "open-folder", label: "File: Open folder…", kw: "folder directory open",

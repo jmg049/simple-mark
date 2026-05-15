@@ -774,6 +774,130 @@ body {
   background: transparent;
 }
 
+/* Outline filter input + chevrons (batch 6) */
+.outline-filter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0 8px;
+}
+
+.outline-filter input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  background: var(--t-canvas);
+  border: 1px solid var(--t-hairline);
+  font: inherit;
+  font-size: 12px;
+  color: var(--t-fg-1);
+  outline: none;
+}
+
+.outline-filter input:focus {
+  border-color: var(--t-accent);
+}
+
+.outline-chev {
+  width: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--t-fg-3);
+  cursor: pointer;
+  transform: rotate(90deg);
+  transition: transform 120ms ease;
+}
+
+.outline-chev.closed {
+  transform: rotate(0deg);
+}
+
+.outline-chev-spacer {
+  width: 12px;
+  display: inline-block;
+}
+
+.outline-item .outline-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Heading anchor (copy-link) */
+.reader-inner :is(h1, h2, h3, h4, h5, h6) {
+  position: relative;
+}
+
+.reader-inner .heading-anchor {
+  position: absolute;
+  left: -1.2em;
+  top: 0;
+  bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  color: var(--t-accent);
+  opacity: 0;
+  text-decoration: none;
+  font-weight: 400;
+  font-size: 0.85em;
+  transition: opacity 120ms ease;
+}
+
+.reader-inner :is(h1, h2, h3, h4, h5, h6):hover .heading-anchor,
+.reader-inner .heading-anchor:focus {
+  opacity: 0.6;
+}
+
+.reader-inner .heading-anchor:hover {
+  opacity: 1;
+}
+
+.reader-inner .heading-anchor.copied::after {
+  content: " copied";
+  font-size: 0.7em;
+  color: var(--t-fg-3);
+}
+
+/* Code block copy button */
+.reader-inner pre {
+  position: relative;
+}
+
+.reader-inner pre .code-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 26px;
+  height: 22px;
+  border: 1px solid var(--t-hairline);
+  background: var(--t-panel-solid);
+  color: var(--t-fg-2);
+  border-radius: 5px;
+  font-size: 13px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, color 120ms ease;
+}
+
+.reader-inner pre:hover .code-copy {
+  opacity: 1;
+}
+
+.reader-inner pre .code-copy:hover {
+  color: var(--t-accent-strong);
+  border-color: var(--t-accent);
+}
+
+.reader-inner pre .code-copy.copied {
+  color: var(--t-accent-strong);
+  opacity: 1;
+}
+
 /* Mode toggle */
 .mode-toggle {
   display: inline-flex;
