@@ -618,28 +618,64 @@ const _LENS_VOID_HTML = new Set([
 function parseLensSegments(src) {
   const lines = (src || "").split("\n");
   const segs = [];
-  let proseStart = 0;
   let i = 0;
+  let proseStart = 0;
+
+  function pushProse(end) {
+    if (proseStart < end)
+      segs.push({ type: "prose", startLine: proseStart, endLine: end - 1,
+                  text: lines.slice(proseStart, end).join("\n") });
+  }
+
   while (i < lines.length) {
     const ln = lines[i];
-    if (/^<\/?[a-zA-Z][a-zA-Z0-9-]*/.test(ln) || /^<!--/.test(ln)) {
-      if (proseStart < i) {
-        segs.push({ type: "prose", startLine: proseStart, endLine: i - 1,
-                    text: lines.slice(proseStart, i).join("\n") });
+
+    // Fenced code block: ``` or ~~~
+    const fenceM = ln.match(/^(`{3,}|~{3,})/);
+    if (fenceM) {
+      pushProse(i);
+      const fChar = fenceM[1][0] === "`" ? "`" : "~";
+      const fLen = fenceM[1].length;
+      const closRe = new RegExp(`^${fChar === "`" ? "`" : "~"}{${fLen},}\\s*$`);
+      let end = lines.length - 1;
+      for (let j = i + 1; j < lines.length; j++) {
+        if (closRe.test(lines[j])) { end = j; break; }
       }
+      segs.push({ type: "code", startLine: i, endLine: end,
+                  text: lines.slice(i, end + 1).join("\n") });
+      i = end + 1;
+      proseStart = i;
+      continue;
+    }
+
+    // Block math: $$ alone on a line
+    if (/^\$\$\s*$/.test(ln)) {
+      pushProse(i);
+      let end = lines.length - 1;
+      for (let j = i + 1; j < lines.length; j++) {
+        if (/^\$\$\s*$/.test(lines[j])) { end = j; break; }
+      }
+      segs.push({ type: "math", startLine: i, endLine: end,
+                  text: lines.slice(i, end + 1).join("\n") });
+      i = end + 1;
+      proseStart = i;
+      continue;
+    }
+
+    // Raw HTML block
+    if (/^<\/?[a-zA-Z][a-zA-Z0-9-]*/.test(ln) || /^<!--/.test(ln)) {
+      pushProse(i);
       const end = _scanLensBlockHtmlEnd(lines, i);
       segs.push({ type: "html", startLine: i, endLine: end,
                   text: lines.slice(i, end + 1).join("\n") });
       i = end + 1;
       proseStart = i;
-    } else {
-      i++;
+      continue;
     }
+
+    i++;
   }
-  if (proseStart < lines.length) {
-    segs.push({ type: "prose", startLine: proseStart, endLine: lines.length - 1,
-                text: lines.slice(proseStart).join("\n") });
-  }
+  pushProse(lines.length);
   return segs;
 }
 
@@ -648,7 +684,8 @@ function _scanLensBlockHtmlEnd(lines, start) {
   let inComment = /^<!--/.test(lines[start]);
   const tagRe = /<!--|-->|<\/?([a-zA-Z][a-zA-Z0-9-]*)([^>]*?)(\/?)>/g;
   for (let i = start; i < lines.length; i++) {
-    const ln = lines[i];
+    // Strip inline code spans so tags inside backticks don't skew the depth counter.
+    const ln = lines[i].replace(/`[^`]*`/g, m => " ".repeat(m.length));
     tagRe.lastIndex = 0;
     let m;
     while ((m = tagRe.exec(ln))) {
@@ -677,10 +714,33 @@ function renderLensDom(content) {
     if (seg.type === "prose") {
       return `<pre class="lens-seg lens-prose" data-kind="prose" ${range} data-source="${srcAttr}" contenteditable="true" spellcheck="true">${escapeHtmlBasic(seg.text)}</pre>`;
     }
+    // code, math, and html segments: render the content, peel to show source
     const rendered = sanitizePreviewHtml(marked.parse(seg.text));
-    return `<div class="lens-seg lens-html" data-kind="html" ${range} data-source="${srcAttr}" contenteditable="false"><span class="lens-glyph" aria-hidden="true">&#9676;</span><div class="lens-html-render md">${rendered}</div></div>`;
+    const extraClass = seg.type !== "html" ? ` lens-${seg.type}` : "";
+    return `<div class="lens-seg lens-html${extraClass}" data-kind="html" data-ltype="${seg.type}" ${range} data-source="${srcAttr}" contenteditable="false"><span class="lens-glyph" aria-hidden="true">&#9676;</span><div class="lens-html-render md">${rendered}</div></div>`;
   });
   return `<div class="lens" id="lens-area" role="textbox" aria-multiline="true">${parts.join("")}</div>`;
+}
+
+// Extract the language tag from a fenced code block's first line.
+function _fenceLang(src) {
+  const m = src.match(/^(?:`{3,}|~{3,})(\S*)/);
+  return m ? m[1].toLowerCase() : "";
+}
+
+// Apply hljs highlighting to a peeled source pre. Safe to call with no hljs.
+function _highlightPeelPre(pre, ltype, src) {
+  if (!window.hljs || !pre) return;
+  if (ltype === "math") return; // LaTeX rarely bundled; leave plain
+  const lang = ltype === "code" ? _fenceLang(src) : "html";
+  if (!lang) return; // no language hint; leave plain
+  try {
+    const result = hljs.getLanguage(lang)
+      ? hljs.highlight(src, { language: lang, ignoreIllegals: true })
+      : hljs.highlightAuto(src, ["html", "xml", "css"]);
+    pre.innerHTML = result.value;
+    pre.classList.add("hljs");
+  } catch { /* leave plain on error */ }
 }
 
 // Read the Lens DOM back into a single markdown string. Prose segments
@@ -733,8 +793,20 @@ function peelSegment(seg, opts = {}) {
   seg.contentEditable = "true";
   seg.dataset.peeled = pinned ? "pin" : "1";
   seg.innerHTML = `<span class="lens-glyph" aria-hidden="true">${_lensGlyph(pinned ? "pin" : "1")}</span><pre class="lens-peel-source" spellcheck="false">${escapeHtmlBasic(src)}</pre>`;
+  // Apply syntax highlighting to the source view.
+  const pre = seg.querySelector(".lens-peel-source");
+  _highlightPeelPre(pre, seg.dataset.ltype || "html", src);
+  // On first keystroke, strip hljs markup so raw text editing works cleanly.
+  if (pre) {
+    pre.addEventListener("keydown", () => {
+      if (pre.classList.contains("hljs")) {
+        const text = pre.innerText;
+        pre.innerHTML = escapeHtmlBasic(text);
+        pre.classList.remove("hljs");
+      }
+    }, { once: true });
+  }
   if (moveCaret) {
-    const pre = seg.querySelector(".lens-peel-source");
     if (pre) {
       const r = document.createRange();
       r.selectNodeContents(pre);
@@ -768,6 +840,7 @@ function refoldSegment(seg, opts = {}) {
   seg.contentEditable = "false";
   delete seg.dataset.peeled;
   seg.innerHTML = `<span class="lens-glyph" aria-hidden="true">${_lensGlyph(null)}</span><div class="lens-html-render md">${rendered}</div>`;
+  scheduleMermaid();
 }
 
 // Block raw <script> tags and clip <style> so a stray `body{display:none}`
@@ -1057,11 +1130,13 @@ function fmAcAccept() {
 function extractHeadings(src) {
   const out = [];
   let inFence = false;
+  let lineNo = 0;
   for (const ln of src.split("\n")) {
-    if (/^```/.test(ln)) { inFence = !inFence; continue; }
-    if (inFence) continue;
+    if (/^(?:`{3,}|~{3,})/.test(ln)) { inFence = !inFence; lineNo++; continue; }
+    if (inFence) { lineNo++; continue; }
     const m = ln.match(/^(#{1,6})\s+(.*)$/);
-    if (m) out.push({ level: m[1].length, text: m[2].trim(), id: slug(m[2]) });
+    if (m) out.push({ level: m[1].length, text: m[2].trim(), id: slug(m[2]), line: lineNo });
+    lineNo++;
   }
   return out;
 }
@@ -1452,7 +1527,7 @@ function applySettings() {
   els.sidebar.classList.toggle("collapsed", !t.showSidebar);
   els.outline.classList.toggle(
     "collapsed",
-    !t.showOutline || !activeFile() || state.mode === "split"
+    !t.showOutline || !activeFile()
   );
   els.app.classList.toggle("focus-mode", !!(t.focusMode && state.mode !== "view"));
 
@@ -3124,8 +3199,44 @@ function trackActiveHeading() {
 }
 document.addEventListener("scroll", (e) => {
   if (!e.target || !e.target.classList) return;
-  if (e.target.classList && e.target.classList.contains && e.target.classList.contains("reader")) trackActiveHeading();
+  if (e.target.classList.contains("reader")) trackActiveHeading();
+  if (e.target.classList.contains("lens-host")) trackActiveHeadingLens();
 }, true);
+
+let __activeHeadLensRaf = false;
+function trackActiveHeadingLens() {
+  if (__activeHeadLensRaf) return;
+  __activeHeadLensRaf = true;
+  requestAnimationFrame(() => {
+    __activeHeadLensRaf = false;
+    const host = document.querySelector(".lens-host");
+    if (!host) return;
+    const a = activeFile();
+    if (!a) return;
+    const headings = extractHeadings(a.content);
+    if (!headings.length) return;
+    const lensArea = document.getElementById("lens-area");
+    if (!lensArea) return;
+    // Walk segments from top to bottom; track the last heading above the threshold.
+    const threshold = host.scrollTop + 48;
+    let bestId = null;
+    for (const seg of lensArea.children) {
+      const top = seg.offsetTop - host.offsetTop;
+      if (top > threshold) break;
+      const start = +seg.dataset.start, end = +seg.dataset.end;
+      for (const h of headings) {
+        if (h.line >= start && h.line <= end) bestId = h.id;
+      }
+    }
+    if (bestId && bestId !== state.activeHeading) {
+      state.activeHeading = bestId;
+      const item = els.outline.querySelector(".outline-item.active");
+      if (item) item.classList.remove("active");
+      const fresh = els.outline.querySelector(`.outline-item[data-jump="${cssEscape(bestId)}"]`);
+      if (fresh) fresh.classList.add("active");
+    }
+  });
+}
 
 // Outline collapse-toggle (delegated to els.outline; clicks the chevron only).
 els.outline.addEventListener("click", (e) => {
@@ -4003,6 +4114,42 @@ function sortSelectedLines() {
   ta.setSelectionRange(lineStart, blockEnd);
   document.execCommand("insertText", false, sorted);
   flushEdit(ta);
+}
+
+async function formatDocument() {
+  const ta = document.getElementById("editor-area");
+  if (!ta) {
+    showWlToast("Switch to Edit or Split mode to format.");
+    return;
+  }
+  if (typeof prettier === "undefined" || !window.prettierPlugins?.markdown) {
+    showWlToast("Prettier did not load — check the browser console.");
+    return;
+  }
+  showWlToast("Formatting…");
+  try {
+    const formatted = await prettier.format(ta.value, {
+      parser: "markdown",
+      plugins: [window.prettierPlugins.html, window.prettierPlugins.markdown],
+      proseWrap: "preserve",
+      printWidth: 10000,
+    });
+    if (formatted === ta.value) {
+      showWlToast("Already clean.");
+      return;
+    }
+    ta.setSelectionRange(0, ta.value.length);
+    document.execCommand("insertText", false, formatted);
+    if (ta.value !== formatted) {
+      ta.value = formatted;
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    flushEdit(ta);
+    showWlToast("Document formatted.");
+  } catch (err) {
+    showWlToast("Prettier error — see browser console.");
+    console.error("formatDocument:", err);
+  }
 }
 
 // Status-bar click handlers (delegated through els.app's existing click listener).
@@ -5189,7 +5336,7 @@ function _lensRescanPeeled(seg) {
   if (!pre) return;
   const src = pre.innerText.replace(/\r\n/g, "\n").replace(/\n$/, "");
   const segs = parseLensSegments(src);
-  const ok = segs.length === 1 && segs[0].type === "html";
+  const ok = segs.length === 1 && (segs[0].type === "html" || segs[0].type === "code" || segs[0].type === "math");
   const next = ok ? "1" : "broken";
   if (state !== next) {
     seg.dataset.peeled = next;
@@ -6861,6 +7008,28 @@ function clearFindHighlights() {
 
 function jumpToHeading(id) {
   pushNavHistory();
+
+  if (state.mode === "lens") {
+    const a = activeFile();
+    if (!a) return;
+    const headings = extractHeadings(a.content);
+    const h = headings.find(x => x.id === id);
+    if (!h) return;
+    const lensArea = document.getElementById("lens-area");
+    if (!lensArea) return;
+    for (const seg of lensArea.children) {
+      const start = +seg.dataset.start;
+      const end = +seg.dataset.end;
+      if (h.line >= start && h.line <= end) {
+        seg.scrollIntoView({ block: "center", behavior: "smooth" });
+        break;
+      }
+    }
+    state.activeHeading = id;
+    renderOutline();
+    return;
+  }
+
   const el = document.querySelector(`.reader-inner [id="${cssEscape(id)}"]`);
   if (!el) return;
   const reader = el.closest(".reader");
@@ -7139,6 +7308,7 @@ const _STATIC_CMDS = [
   { id: "daily-note",  label: "File: Open today's daily note", kw: "daily note today date journal", run: () => openDailyNote() },
   { id: "open-welcome", label: "Help: Open Welcome guide", kw: "welcome help guide tour intro readme", run: () => showWelcome() },
   { id: "fmt-table",   label: "Format: Align table columns",  kw: "table align format pretty", run: () => formatTable() },
+  { id: "fmt-document", label: "Format: Document (Prettier)", kw: "format prettier document beautify html css markdown", run: () => formatDocument() },
   { id: "renumber-list", label: "Edit: Renumber ordered list", kw: "list renumber fix numbers ordered", run: () => renumberList() },
   { id: "ins-toc",    label: "Insert: Table of Contents",    kw: "toc contents headings index", run: () => generateToc() },
   { id: "snap-save",  label: "Snapshot: Save named snapshot…", kw: "snapshot save version history backup", run: () => saveSnapshot() },

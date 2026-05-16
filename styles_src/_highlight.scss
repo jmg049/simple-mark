@@ -5,6 +5,9 @@
    ============================================================ */
 
 .hljs { display: block; overflow-x: auto; }
+// When hljs is applied to the lens peel-source pre, suppress overflow scroll
+// since the pre already uses white-space:pre-wrap / word-wrap:break-word.
+.lens-peel-source.hljs { overflow-x: clip; }
 
 .md .hljs-keyword,
 .md .hljs-selector-tag,
@@ -84,3 +87,27 @@
 [data-theme="nocturne"] .md .hljs-template-variable,
 [data-theme="charcoal"] .md .hljs-template-variable,
 [data-theme="ink"]      .md .hljs-template-variable { color: #c4b5fd; }
+
+/* Lens peel-source: mirror .md hljs token colours so syntax highlighting
+   applies in the source edit view, which sits outside any .md container. */
+.lens-peel-source {
+  .hljs-keyword, .hljs-selector-tag, .hljs-built_in { color: var(--t-accent-strong); font-weight: 600; }
+  .hljs-string, .hljs-attr, .hljs-template-tag, .hljs-attribute, .hljs-quote { color: #b45309; }
+  .hljs-number, .hljs-literal, .hljs-link { color: #be185d; }
+  .hljs-function, .hljs-title, .hljs-title\.function_, .hljs-name { color: #1d4ed8; font-weight: 600; }
+  .hljs-comment, .hljs-meta { color: var(--t-fg-3); font-style: italic; }
+  .hljs-tag, .hljs-section, .hljs-doctag { color: var(--t-accent); }
+  .hljs-symbol, .hljs-bullet, .hljs-regexp, .hljs-variable, .hljs-template-variable { color: #7c3aed; }
+  .hljs-punctuation, .hljs-operator, .hljs-params { color: var(--t-fg-2); }
+  .hljs-emphasis { font-style: italic; }
+  .hljs-strong { font-weight: 700; }
+}
+
+[data-theme="nocturne"] .lens-peel-source,
+[data-theme="charcoal"] .lens-peel-source,
+[data-theme="ink"]      .lens-peel-source {
+  .hljs-string, .hljs-attr { color: #fbbf77; }
+  .hljs-number, .hljs-literal { color: #f472b6; }
+  .hljs-function, .hljs-title, .hljs-name { color: #93c5fd; }
+  .hljs-variable, .hljs-template-variable { color: #c4b5fd; }
+}

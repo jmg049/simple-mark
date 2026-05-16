@@ -4202,6 +4202,10 @@ mark.__find_hit.__find_active {
   overflow-x: auto;
 }
 
+.lens-peel-source.hljs {
+  overflow-x: clip;
+}
+
 .md .hljs-keyword,
 .md .hljs-selector-tag,
 .md .hljs-built_in {
@@ -4302,6 +4306,73 @@ mark.__find_hit.__find_active {
 [data-theme=nocturne] .md .hljs-template-variable,
 [data-theme=charcoal] .md .hljs-template-variable,
 [data-theme=ink] .md .hljs-template-variable {
+  color: #c4b5fd;
+}
+
+/* Lens peel-source: mirror .md hljs token colours so syntax highlighting
+   applies in the source edit view, which sits outside any .md container. */
+.lens-peel-source .hljs-keyword, .lens-peel-source .hljs-selector-tag, .lens-peel-source .hljs-built_in {
+  color: var(--t-accent-strong);
+  font-weight: 600;
+}
+.lens-peel-source .hljs-string, .lens-peel-source .hljs-attr, .lens-peel-source .hljs-template-tag, .lens-peel-source .hljs-attribute, .lens-peel-source .hljs-quote {
+  color: #b45309;
+}
+.lens-peel-source .hljs-number, .lens-peel-source .hljs-literal, .lens-peel-source .hljs-link {
+  color: #be185d;
+}
+.lens-peel-source .hljs-function, .lens-peel-source .hljs-title, .lens-peel-source .hljs-title\.function_, .lens-peel-source .hljs-name {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+.lens-peel-source .hljs-comment, .lens-peel-source .hljs-meta {
+  color: var(--t-fg-3);
+  font-style: italic;
+}
+.lens-peel-source .hljs-tag, .lens-peel-source .hljs-section, .lens-peel-source .hljs-doctag {
+  color: var(--t-accent);
+}
+.lens-peel-source .hljs-symbol, .lens-peel-source .hljs-bullet, .lens-peel-source .hljs-regexp, .lens-peel-source .hljs-variable, .lens-peel-source .hljs-template-variable {
+  color: #7c3aed;
+}
+.lens-peel-source .hljs-punctuation, .lens-peel-source .hljs-operator, .lens-peel-source .hljs-params {
+  color: var(--t-fg-2);
+}
+.lens-peel-source .hljs-emphasis {
+  font-style: italic;
+}
+.lens-peel-source .hljs-strong {
+  font-weight: 700;
+}
+
+[data-theme=nocturne] .lens-peel-source .hljs-string, [data-theme=nocturne] .lens-peel-source .hljs-attr,
+[data-theme=charcoal] .lens-peel-source .hljs-string,
+[data-theme=charcoal] .lens-peel-source .hljs-attr,
+[data-theme=ink] .lens-peel-source .hljs-string,
+[data-theme=ink] .lens-peel-source .hljs-attr {
+  color: #fbbf77;
+}
+[data-theme=nocturne] .lens-peel-source .hljs-number, [data-theme=nocturne] .lens-peel-source .hljs-literal,
+[data-theme=charcoal] .lens-peel-source .hljs-number,
+[data-theme=charcoal] .lens-peel-source .hljs-literal,
+[data-theme=ink] .lens-peel-source .hljs-number,
+[data-theme=ink] .lens-peel-source .hljs-literal {
+  color: #f472b6;
+}
+[data-theme=nocturne] .lens-peel-source .hljs-function, [data-theme=nocturne] .lens-peel-source .hljs-title, [data-theme=nocturne] .lens-peel-source .hljs-name,
+[data-theme=charcoal] .lens-peel-source .hljs-function,
+[data-theme=charcoal] .lens-peel-source .hljs-title,
+[data-theme=charcoal] .lens-peel-source .hljs-name,
+[data-theme=ink] .lens-peel-source .hljs-function,
+[data-theme=ink] .lens-peel-source .hljs-title,
+[data-theme=ink] .lens-peel-source .hljs-name {
+  color: #93c5fd;
+}
+[data-theme=nocturne] .lens-peel-source .hljs-variable, [data-theme=nocturne] .lens-peel-source .hljs-template-variable,
+[data-theme=charcoal] .lens-peel-source .hljs-variable,
+[data-theme=charcoal] .lens-peel-source .hljs-template-variable,
+[data-theme=ink] .lens-peel-source .hljs-variable,
+[data-theme=ink] .lens-peel-source .hljs-template-variable {
   color: #c4b5fd;
 }
 
