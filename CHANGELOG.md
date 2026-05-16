@@ -6,6 +6,15 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+#### Prose checker (non-AI)
+
+- Spell-check via vendored nspell + en-GB hunspell dictionary; pure-JS, no sidecar, no network at runtime. Words flagged with browser-native-style red wavy underlines in a sibling overlay layer next to the find-highlight layer.
+- Four hand-rolled rule passes: repeated words ("the the"), indefinite article ("a apple" / "an cat"), banned-word list, multiple consecutive spaces. Amber wavy underline for warnings, blue dotted for info-tier hits. All deterministic, no LLM.
+- Right-click on any flagged word (or place the caret on it and press <kbd>Alt</kbd>+<kbd>Enter</kbd>) for a popover with suggestions, click to accept; for spell hits, "Add to terminology" appends the word to the document's frontmatter and clears the underline immediately.
+- Per-document terminology via YAML frontmatter: `terminology-vocab: word1, word2` (bypass spell-check) and `terminology-banned: weak, very` (flag at info-tier). Project-level and global cascade are planned follow-ups.
+- Settings → Prose checker: master toggle plus per-rule switches (spelling, repeated words, indefinite articles, banned words, whitespace). Defaults to on; turning off the master switch clears the overlay instantly.
+- Engine in `src/prose.js` (ES module loaded after `app.js`); zero impact on default builds (no new Rust deps, no sidecar process); ~580 KB of vendored assets (10 KB nspell + 550 KB hunspell dictionary + ~20 KB CSS/JS).
+
 #### AI / LLM (opt-in via cargo `--features llm`)
 
 - LLM: prompt composition moved to the frontend skill registry — each skill now supplies its own system and user prompts; the hardcoded backend dispatch table is removed, giving skills full autonomy over their instructions
