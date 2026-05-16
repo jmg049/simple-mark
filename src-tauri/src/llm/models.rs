@@ -58,11 +58,11 @@ pub const MODELS: &[ModelInfo] = &[
     ModelInfo {
         id:              "gemma-4-e4b",
         label:           "Gemma 4 E4B Instruct (Google)",
-        description:     "Latest Gemma 4 MoE-style 4B-effective (~3 GB Q4). Strong all-rounder; non-European (US).",
-        repo:            "unsloth/gemma-4-E4B-it-GGUF",
-        file:            "gemma-4-E4B-it-Q4_K_M.gguf",
+        description:     "Gemma 4 MoE — 4B active params, 5.4 GB Q4_K_M. Strong instruction following. GPU with 6+ GB VRAM recommended. Non-European (US).",
+        repo:            "bartowski/google_gemma-4-E4B-it-GGUF",
+        file:            "google_gemma-4-E4B-it-Q4_K_M.gguf",
         tok_repo:        "google/gemma-4-E4B-it",
-        approx_mb:       3000,
+        approx_mb:       5400,
         gpu_recommended: true,
     },
 ];
