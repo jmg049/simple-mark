@@ -129,6 +129,16 @@ const TWEAK_DEFAULTS = {
   codeSize: 0,               // 0 = follow CSS default; otherwise px
   editorLineHeight: 0,       // 0 = follow lineHeight; otherwise number
   codeLigatures: false,      // contextual ligatures in code/editor
+  // Prose checker (non-AI). Master toggle plus per-rule toggles. Each rule
+  // is independently switchable from Settings → Prose checker.
+  proseEnabled: true,
+  proseChecks: {
+    spell:      true,         // nspell-based hunspell dictionary
+    repeated:   true,         // "the the"
+    article:    true,         // "a apple" / "an cat"
+    banned:     true,         // banned-word list from terminology
+    whitespace: true,         // double spaces, etc.
+  },
   // AI / LLM (opt-in at runtime; entry points and the side panel only
   // appear when llmEnabled is true). Configuration lives in a dedicated
   // panel separate from the main settings.
@@ -3214,6 +3224,7 @@ function renderContent() {
               ${t.showGutter ? renderGutter(a.content) : ""}
               <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
               <div class="find-highlight-layer" id="find-highlight-layer" aria-hidden="true"></div>
+              <div class="prose-marker-layer" id="prose-marker-layer" aria-hidden="true"></div>
               <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}"></textarea>
             </div>
           </div>
@@ -3248,6 +3259,7 @@ function renderContent() {
                 ${t.showGutter ? renderGutter(a.content) : ""}
                 <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
                 <div class="find-highlight-layer" id="find-highlight-layer" aria-hidden="true"></div>
+                <div class="prose-marker-layer" id="prose-marker-layer" aria-hidden="true"></div>
                 <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}"></textarea>
               </div>
             </div>
@@ -4245,6 +4257,17 @@ function renderSettings() {
     </div>
 
     <div class="tweak-section">
+      <div class="tweak-section-title">Prose checker</div>
+      <div class="hint">Spelling and rule-based style checks. Pure-local, no AI involved. Right-click (or <kbd>Alt</kbd>+<kbd>Enter</kbd>) on an underlined word for suggestions and to add it to the document's terminology list.</div>
+      ${toggleRow("Enable prose checker", "proseEnabled", t.proseEnabled, "Master switch. Turning this off hides all spell-check and style underlines.")}
+      ${toggleProseRule("Spelling", "spell", t.proseChecks?.spell !== false, "Hunspell-backed (en-GB) word check. Words in the document's terminology bypass.")}
+      ${toggleProseRule("Repeated words", "repeated", t.proseChecks?.repeated !== false, "Catches \"the the\" and similar.")}
+      ${toggleProseRule("Indefinite articles", "article", t.proseChecks?.article !== false, "\"a apple\" / \"an cat\". Heuristic; mostly right.")}
+      ${toggleProseRule("Banned words", "banned", t.proseChecks?.banned !== false, "Flag words listed under <code>terminology-banned</code> in the document frontmatter.")}
+      ${toggleProseRule("Whitespace", "whitespace", t.proseChecks?.whitespace !== false, "Multiple consecutive spaces.")}
+    </div>
+
+    <div class="tweak-section">
       <div class="tweak-section-title">AI</div>
       <div class="hint">AI features (local + remote models, providers) have their own dedicated panel — click <button class="link-btn" id="open-llm-from-settings">Open AI settings</button> or use the ${icon("sparkles", 12)} button in the toolbar.</div>
     </div>
@@ -4505,6 +4528,15 @@ function esc(s) {
 function toggleRow(label, key, value, tooltip) {
   return `
     <div class="tweak-toggle" data-tk="${key}" data-toggle="1" title="${esc(tooltip || "")}">
+      <span class="tweak-toggle-name">${label}</span>
+      <span class="tweak-switch${value ? " on" : ""}"></span>
+    </div>
+  `;
+}
+
+function toggleProseRule(label, ruleKey, value, tooltip) {
+  return `
+    <div class="tweak-toggle prose-rule-toggle" data-prose-rule="${ruleKey}" title="${esc(tooltip || "")}">
       <span class="tweak-toggle-name">${label}</span>
       <span class="tweak-switch${value ? " on" : ""}"></span>
     </div>
@@ -6753,6 +6785,7 @@ function onAfterEdit() {
   saveDraftsThrottled();
   scheduleAutoSave();
   scheduleHistorySnapshot();
+  if (typeof scheduleProseCheck === "function") scheduleProseCheck();
 }
 
 function highlightFind() {
@@ -8904,6 +8937,288 @@ async function testProviderConnection() {
     });
   }
   initLlm();
+})();
+
+// ---------- Prose (spell + rule-based style/grammar) ----------
+//
+// Non-AI infrastructure: nspell-backed spell-check + hand-rolled style
+// rules. Separate from the AI subsystem on purpose — the user controls
+// vocabulary via the terminology document, not by training a model.
+// Engine lives in src/prose.js; this block is the integration:
+// - parse terminology from frontmatter on doc switch
+// - debounce a full-doc check on edit
+// - paint markers as underlines in the overlay layer
+
+state.prose = state.prose || { markers: [], enabled: true, ready: false };
+
+let _proseTimer = null;
+function scheduleProseCheck() {
+  if (state.settings.proseEnabled === false) return;
+  if (!state.prose.ready) return;
+  clearTimeout(_proseTimer);
+  _proseTimer = setTimeout(runProseCheck, 300);
+}
+
+function runProseCheck() {
+  const ta = document.getElementById("editor-area");
+  if (!ta || !window.Prose) return;
+  const markers = window.Prose.check(ta.value, { enabled: state.settings.proseChecks || {} });
+  state.prose.markers = markers;
+  paintProseMarkers(markers);
+}
+
+function paintProseMarkers(markers) {
+  const layer = document.getElementById("prose-marker-layer");
+  if (!layer) return;
+  const ta = document.getElementById("editor-area");
+  if (!ta) { layer.innerHTML = ""; return; }
+  if (!markers || markers.length === 0) { layer.innerHTML = ""; return; }
+
+  const text = ta.value;
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  for (const m of markers) {
+    if (m.start > last) frag.appendChild(document.createTextNode(text.slice(last, m.start)));
+    const span = document.createElement("span");
+    span.className = `prose-mark prose-${m.severity} prose-kind-${m.kind}`;
+    span.dataset.start = m.start;
+    span.dataset.end = m.end;
+    span.dataset.kind = m.kind;
+    span.dataset.word = m.word;
+    span.textContent = text.slice(m.start, m.end);
+    frag.appendChild(span);
+    last = m.end;
+  }
+  if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+
+  layer.innerHTML = "";
+  layer.appendChild(frag);
+  layer.style.whiteSpace = ta.style.whiteSpace || "pre-wrap";
+}
+
+// Parse the `terminology-*` keys from a document's frontmatter into the
+// shape Prose.setTerminology expects. Flat CSV format for v1; a richer
+// YAML sidecar can layer in later.
+function extractTerminologyFromDoc(content) {
+  if (!content || typeof content !== "string") return { vocabulary: [], banned: [] };
+  const fm = parseFrontmatter(content) || {};
+  const splitCsv = v => String(v || "")
+    .split(",").map(s => s.trim()).filter(Boolean);
+  return {
+    vocabulary: splitCsv(fm["terminology-vocab"] || fm["terminology"]),
+    banned:     splitCsv(fm["terminology-banned"]),
+  };
+}
+
+function applyDocTerminology() {
+  if (!window.Prose) return;
+  const a = activeFile();
+  const terms = a ? extractTerminologyFromDoc(a.content) : { vocabulary: [], banned: [] };
+  window.Prose.setTerminology(terms);
+  // Recheck with the new vocabulary.
+  scheduleProseCheck();
+}
+
+function findMarkerAtOffset(offset) {
+  for (const m of state.prose.markers) {
+    if (offset >= m.start && offset <= m.end) return m;
+  }
+  return null;
+}
+
+function showProseMenuAt(x, y, marker) {
+  const existing = document.getElementById("prose-menu");
+  if (existing) existing.remove();
+  const suggestions = (marker.suggestions && marker.suggestions.length)
+    ? marker.suggestions.slice(0, 5)
+    : (window.Prose ? window.Prose.suggest(marker.word).slice(0, 5) : []);
+
+  const menu = document.createElement("div");
+  menu.id = "prose-menu";
+  menu.className = "prose-menu";
+  menu.style.left = `${x}px`;
+  menu.style.top  = `${y}px`;
+
+  const items = [];
+  if (suggestions.length) {
+    items.push(`<div class="prose-menu-head">${esc(marker.message || marker.word)}</div>`);
+    for (const s of suggestions) {
+      items.push(`<button class="prose-menu-item" data-replace="${esc(s)}">${esc(s)}</button>`);
+    }
+  } else {
+    items.push(`<div class="prose-menu-head">${esc(marker.message || marker.word)}</div>`);
+    items.push(`<div class="prose-menu-empty">No suggestions</div>`);
+  }
+  if (marker.kind === "spell") {
+    items.push(`<div class="prose-menu-sep"></div>`);
+    items.push(`<button class="prose-menu-item prose-menu-add" data-add-term>Add &ldquo;${esc(marker.word)}&rdquo; to terminology</button>`);
+  }
+  menu.innerHTML = items.join("");
+
+  document.body.appendChild(menu);
+
+  // Clamp to viewport (right/bottom edges).
+  requestAnimationFrame(() => {
+    const r = menu.getBoundingClientRect();
+    if (r.right > window.innerWidth - 4)  menu.style.left = `${window.innerWidth - r.width - 4}px`;
+    if (r.bottom > window.innerHeight - 4) menu.style.top  = `${window.innerHeight - r.height - 4}px`;
+  });
+
+  menu.addEventListener("click", (e) => {
+    const rep = e.target.closest("[data-replace]");
+    if (rep) {
+      replaceMarkerWith(marker, rep.dataset.replace);
+      menu.remove();
+      return;
+    }
+    if (e.target.closest("[data-add-term]")) {
+      addWordToTerminology(marker.word);
+      menu.remove();
+    }
+  });
+
+  // Dismiss on next outside click / escape.
+  const dismiss = (ev) => {
+    if (ev.type === "keydown" && ev.key !== "Escape") return;
+    if (ev.type === "mousedown" && menu.contains(ev.target)) return;
+    menu.remove();
+    document.removeEventListener("mousedown", dismiss, true);
+    document.removeEventListener("keydown", dismiss, true);
+  };
+  setTimeout(() => {
+    document.addEventListener("mousedown", dismiss, true);
+    document.addEventListener("keydown", dismiss, true);
+  }, 0);
+}
+
+function replaceMarkerWith(marker, replacement) {
+  const ta = document.getElementById("editor-area");
+  if (!ta) return;
+  const v = ta.value;
+  ta.value = v.slice(0, marker.start) + replacement + v.slice(marker.end);
+  const caret = marker.start + replacement.length;
+  ta.setSelectionRange(caret, caret);
+  flushEdit(ta);
+}
+
+// Insert into the document's frontmatter `terminology-vocab` list. If no
+// frontmatter exists, prepend one. Project-level terminology (separate
+// sidecar file) is a future addition.
+function addWordToTerminology(word) {
+  const ta = document.getElementById("editor-area");
+  if (!ta) return;
+  const v = ta.value;
+  let next;
+  if (v.startsWith("---\n")) {
+    const end = v.indexOf("\n---\n", 4);
+    if (end > 0) {
+      const fm = v.slice(4, end);
+      const re = /^terminology-vocab:\s*(.*)$/m;
+      const match = fm.match(re);
+      let newFm;
+      if (match) {
+        const cur = match[1].trim();
+        const updated = cur ? `${cur}, ${word}` : word;
+        newFm = fm.replace(re, `terminology-vocab: ${updated}`);
+      } else {
+        newFm = fm + `\nterminology-vocab: ${word}`;
+      }
+      next = "---\n" + newFm + v.slice(end);
+    } else {
+      next = `---\nterminology-vocab: ${word}\n---\n\n` + v;
+    }
+  } else {
+    next = `---\nterminology-vocab: ${word}\n---\n\n` + v;
+  }
+  // Preserve cursor position roughly — shift by the length added.
+  const caretWas = ta.selectionStart;
+  const shift = next.length - v.length;
+  ta.value = next;
+  ta.setSelectionRange(caretWas + shift, caretWas + shift);
+  flushEdit(ta);
+  applyDocTerminology();
+  if (typeof showWlToast === "function") showWlToast(`Added "${word}" to terminology`);
+}
+
+function approxCaretPixelPos(ta) {
+  // Cheap caret position estimate — good enough to anchor a popover
+  // without a hidden-mirror DOM. Off by a few px is fine.
+  const text = ta.value.slice(0, ta.selectionStart);
+  const line = (text.match(/\n/g) || []).length;
+  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+  const rect = ta.getBoundingClientRect();
+  return {
+    x: rect.left + 24,
+    y: rect.top + Math.max(0, (line + 1) * lh - (ta.scrollTop || 0)),
+  };
+}
+
+(function wireProse() {
+  document.addEventListener("prose-ready", () => {
+    state.prose.ready = true;
+    applyDocTerminology();
+    scheduleProseCheck();
+  });
+
+  // Settings: per-rule toggles + reactive re-paint when the master switch
+  // changes. Delegation, since settings body is re-rendered.
+  els.settingsBody.addEventListener("click", (e) => {
+    // Master prose-enabled toggle is handled by the main setTweak path; we
+    // just react after it runs.
+    const main = e.target.closest('[data-tk="proseEnabled"]');
+    if (main) {
+      setTimeout(() => {
+        if (state.settings.proseEnabled === false) {
+          const layer = document.getElementById("prose-marker-layer");
+          if (layer) layer.innerHTML = "";
+          state.prose.markers = [];
+        } else {
+          runProseCheck();
+        }
+      }, 0);
+      return;
+    }
+    // Per-rule toggle.
+    const rule = e.target.closest("[data-prose-rule]");
+    if (rule) {
+      e.stopPropagation();
+      e.preventDefault();
+      const key = rule.dataset.proseRule;
+      const checks = { ...(state.settings.proseChecks || {}) };
+      checks[key] = !checks[key];
+      state.settings.proseChecks = checks;
+      saveSettings();
+      renderSettings();
+      runProseCheck();
+    }
+  }, true);  // capture so we run before the generic toggle handler
+
+  // Right-click on a marker → custom menu. We let other right-clicks
+  // through (browser default context menu).
+  document.addEventListener("contextmenu", (e) => {
+    const ta = e.target.closest("#editor-area");
+    if (!ta) return;
+    // Right-click in most browsers positions the caret at the click;
+    // selectionStart is then the offset under the cursor.
+    setTimeout(() => {
+      const marker = findMarkerAtOffset(ta.selectionStart);
+      if (!marker) return;
+      showProseMenuAt(e.pageX, e.pageY, marker);
+    }, 0);
+    e.preventDefault();
+  }, true);
+
+  // Alt+Enter on a marker → suggestions popover at the caret.
+  document.addEventListener("keydown", (e) => {
+    if (!(e.altKey && e.key === "Enter")) return;
+    const ta = e.target.closest("#editor-area");
+    if (!ta) return;
+    const marker = findMarkerAtOffset(ta.selectionStart);
+    if (!marker) return;
+    e.preventDefault();
+    const pos = approxCaretPixelPos(ta);
+    showProseMenuAt(pos.x, pos.y, marker);
+  });
 })();
 
 // ---------- Confirm dialog ----------
