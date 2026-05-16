@@ -44,7 +44,8 @@ llm-metal = ["llm", "mistralrs/metal"]
 webkit2gtk = { version = "2", features = ["v2_38"] }
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = true
 opt-level = "z"
+panic = "abort"
