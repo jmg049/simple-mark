@@ -1,0 +1,21 @@
+# Maintainer: Jack Geraghty <jgeraghty049@gmail.com>
+pkgname=simple-mark-bin
+_pkgname=simple-mark
+pkgver=0.3.0
+pkgrel=1
+pkgdesc="A focused markdown reader and editor (prebuilt binary)"
+arch=('x86_64')
+url="https://github.com/jmg049/simple-mark"
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3')
+provides=("$_pkgname=$pkgver")
+conflicts=("$_pkgname" "$_pkgname-git")
+install="$_pkgname.install"
+source_x86_64=("$_pkgname-$pkgver-x86_64.deb::$url/releases/download/v$pkgver/${_pkgname}_${pkgver}_amd64.deb")
+sha256sums_x86_64=('SKIP')
+
+package() {
+    cd "$srcdir"
+    bsdtar -xf "$_pkgname-$pkgver-x86_64.deb"
+    bsdtar -xf data.tar.gz -C "$pkgdir/"
+}
