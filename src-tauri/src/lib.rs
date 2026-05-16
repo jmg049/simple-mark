@@ -1,3 +1,5 @@
+mod llm;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -883,6 +885,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(WatcherState::default())
+        .manage(llm::LlmState::default())
         .invoke_handler(tauri::generate_handler![
             open_file_at,
             pick_and_open,
@@ -910,6 +913,11 @@ pub fn run() {
             duplicate_path,
             delete_path,
             reveal_in_os,
+            llm::commands::llm_run_action,
+            llm::commands::llm_status,
+            llm::commands::llm_cancel,
+            llm::commands::llm_curated_models,
+            llm::commands::llm_test_provider,
         ])
         .setup(|app| {
             // Linux/X11 reads the window icon from _NET_WM_ICON. Bundle icons

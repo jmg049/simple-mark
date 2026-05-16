@@ -6,6 +6,21 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+#### AI / LLM (on `worktree-llm` branch)
+
+- **Provider abstraction**: AI now supports three provider kinds out of the box — built-in curated GGUFs (mistral.rs), user-added custom GGUFs (any HuggingFace repo + filename mistral.rs can load), and any OpenAI-compatible HTTP endpoint (Ollama, llama-server, vLLM, hosted APIs). The HTTP provider is always compiled in, so users without local ML deps can still reach a remote model.
+- **Dedicated AI settings panel** with its own sparkles button in the toolbar — separate from the main settings panel. Houses the enable toggle, active-model dropdown, curated model list, user providers (with edit/remove), and an inline "Add provider" form with type-aware fields.
+- **Test connection** button on remote providers does a `GET /v1/models` and auto-fills the model list with what the endpoint advertises (Ollama, vLLM, etc).
+- **Reasoning visibility**: the action panel has a collapsible "Reasoning" section that fills with chain-of-thought tokens from reasoning models. Frontend recognises both the `reasoning_content` field (DeepSeek R1 / Qwen R1 / Ollama) and the `thinking` field (Anthropic-style) in OpenAI-compatible SSE chunks.
+- Curated built-in models: SmolLM2-1.7B-Instruct (HF, FR), SmolLM2-360M-Instruct, Ministral-3B-Instruct (Mistral AI, FR), Mistral-7B-Instruct-v0.3 (Mistral AI, FR), Gemma 4 E4B Instruct (Google, US).
+- Three palette actions on a non-empty editor selection: "AI: Enrich selection with HTML/CSS", "AI: Grammar pass on selection", "AI: Consistency pass on selection". Plus a discoverability entry: "AI: Open AI settings" (and when AI is disabled, the only AI palette entry routes the user there).
+- Action panel slides in from the right when an action is invoked: live token streaming, in/out token counts, tok/s readout, Accept / Reject controls, and a Refine input that re-runs the action as a multi-turn chat with the prior assistant response preserved as context.
+- Accept replaces the selected range in the source through the existing undo system (Ctrl+Z reverts cleanly). Reject and the panel close button cancel the in-flight generation (`llm_cancel` Tauri command aborts the spawned task; partial output shown as `[cancelled]`).
+- Status-bar device chip shows `cpu` / `cuda` / `metal` (or `ai off`) and is clickable — opens the AI settings panel.
+- Opt-in runtime toggle. Off by default — no model loads and no entry points appear until the user explicitly enables it. Honours the "responsive only, never predictive" stance: there is no ghost-text completion anywhere; the model only ever responds to an explicit user-invoked action.
+- Full observability: every step (`loading`, `request`, each `token` with `content`/`reasoning` kind, `done` with tok/s, `cancelled`, `error`) is emitted to the `llm://stream` Tauri channel and appended to `<app_log_dir>/llm.log` as JSONL for after-the-fact inspection.
+- Cargo features `llm`, `llm-cuda`, `llm-metal` keep the heavy ML dependencies opt-in so contributors who don't want them still build the editor in under 10 seconds. HTTP provider is always available.
+
 - Formatting bar in edit and split modes: buttons for bold, italic, strikethrough, inline code, H1–H3, link, and table insertion; Ctrl+I shortcut added for italic
 - Table keyboard navigation: Tab moves between cells, Shift+Tab moves back, and Tab from the last cell or Enter on a data row appends a new row
 - Format bar H1–H3 buttons highlight automatically when the cursor is on a heading line
