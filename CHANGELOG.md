@@ -8,6 +8,9 @@ All notable changes to this project will be documented in this file.
 
 #### AI / LLM (opt-in via cargo `--features llm`)
 
+- LLM: prompt composition moved to the frontend skill registry — each skill now supplies its own system and user prompts; the hardcoded backend dispatch table is removed, giving skills full autonomy over their instructions
+- LLM: loading-state indicator added to the action panel with a pulsing animation while a model downloads or initialises
+
 - **Provider abstraction**: AI now supports three provider kinds out of the box — built-in curated GGUFs (mistral.rs), user-added custom GGUFs (any HuggingFace repo + filename mistral.rs can load), and any OpenAI-compatible HTTP endpoint (Ollama, llama-server, vLLM, hosted APIs). The HTTP provider is always compiled in, so users without local ML deps can still reach a remote model.
 - **Dedicated AI settings panel** with its own sparkles button in the toolbar — separate from the main settings panel. Houses the enable toggle, active-model dropdown, curated model list, user providers (with edit/remove), and an inline "Add provider" form with type-aware fields.
 - **Test connection** button on remote providers does a `GET /v1/models` and auto-fills the model list with what the endpoint advertises (Ollama, vLLM, etc).

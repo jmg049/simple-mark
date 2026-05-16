@@ -6,7 +6,7 @@ use serde::Serialize;
 pub enum LlmEvent {
     Request {
         stream_id: String,
-        action: String,
+        label: String,
         backend: String,
         model: Option<String>,
         device: String,

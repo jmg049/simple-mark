@@ -25,11 +25,11 @@ tokio = { version = "1", features = ["time", "rt", "sync"] }
 # HTTP provider (Ollama / llama-server / any OpenAI-compatible endpoint) is
 # always compiled in so that users on hardware that can't run mistral.rs
 # locally can still reach a remote model.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 
-mistralrs = { version = "0.8", default-features = false, optional = true }
+mistralrs = { git = "https://github.com/ericlbuehler/mistral.rs", default-features = false, optional = true }
 
 [features]
 default = []
@@ -47,3 +47,4 @@ webkit2gtk = { version = "2", features = ["v2_38"] }
 lto = "thin"
 codegen-units = 1
 strip = true
+opt-level = "z"

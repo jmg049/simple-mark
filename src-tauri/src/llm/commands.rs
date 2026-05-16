@@ -1,3 +1,8 @@
+#[cfg(feature = "llm")]
+use std::panic::AssertUnwindSafe;
+
+#[cfg(feature = "llm")]
+use futures_util::FutureExt as _;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
@@ -7,8 +12,12 @@ use super::providers::{ProviderConfig, Turns};
 
 #[derive(Deserialize)]
 pub struct RunActionArgs {
-    pub action: String,
-    pub input: String,
+    /// Human-readable skill name, used for logging only.
+    pub label: String,
+    /// System prompt, fully composed by the frontend skill registry.
+    pub system: String,
+    /// User message with {{input}} already expanded to the selected text.
+    pub user: String,
     /// Active provider + model for this call. The backend keeps no
     /// configuration of its own; every call is fully specified.
     pub provider: ProviderConfig,
@@ -27,13 +36,14 @@ pub async fn llm_run_action(
     args: RunActionArgs,
 ) -> Result<String, String> {
     let stream_id = state.next_id();
-    let (system, user) = build_prompt(&args.action, &args.input)?;
+    let system = args.system.clone();
+    let user = args.user.clone();
     let refine_pair = match (args.prior_assistant.clone(), args.refine.clone()) {
         (Some(a), Some(r)) if !r.trim().is_empty() => Some((a, r)),
         _ => None,
     };
     let prompt_tokens = estimate_tokens(&system, &user, refine_pair.as_ref());
-    let action_label = args.action.clone();
+    let action_label = args.label.clone();
     let provider = args.provider.clone();
 
     let app_task = app.clone();
@@ -47,7 +57,7 @@ pub async fn llm_run_action(
             &st,
             LlmEvent::Request {
                 stream_id: id_task.clone(),
-                action: action_label,
+                label: action_label,
                 backend: provider.kind_label().into(),
                 model: Some(provider.model_label()),
                 device: current_device_label().into(),
@@ -159,32 +169,6 @@ pub async fn llm_test_provider(args: TestProviderArgs) -> Result<TestProviderRes
             models: vec![],
             error: Some(e),
         }),
-    }
-}
-
-fn build_prompt(action: &str, input: &str) -> Result<(String, String), String> {
-    match action {
-        "enrich_html" => Ok((
-            "You are an expert at writing semantic HTML/CSS to enhance markdown content. \
-             Return only the HTML; no commentary, no fences, no explanation."
-                .into(),
-            format!("Rewrite the following markdown region as styled HTML:\n\n{input}"),
-        )),
-        "grammar" => Ok((
-            "You are a careful editor. Fix grammar, punctuation, and minor style issues \
-             while preserving the author's voice and every piece of markdown formatting \
-             (headings, lists, links, emphasis, citations). Return only the corrected text."
-                .into(),
-            format!("Correct the following:\n\n{input}"),
-        )),
-        "consistency" => Ok((
-            "You are a careful editor focused on consistency. Normalise capitalisation \
-             of acronyms, terminology, and proper nouns across the passage. Do not change \
-             meaning. Preserve all markdown formatting. Return only the corrected text."
-                .into(),
-            format!("Normalise the following:\n\n{input}"),
-        )),
-        other => Err(format!("Unknown action: {other}")),
     }
 }
 
@@ -349,8 +333,20 @@ async fn ensure_local_loaded(
             message: format!("Loading {label} from {repo} (downloads on first use, cached after).",),
         },
     );
-    match super::mistral::load_gguf(repo, file, tok_repo, label).await {
-        Ok(m) => *guard = Some(m),
-        Err(message) => emit_error(app, state, stream_id, "load", message),
+    // Wrap in catch_unwind: mistralrs may panic on unknown GGUF architectures
+    // rather than returning Err. Convert such panics into a visible error event.
+    let result = AssertUnwindSafe(super::mistral::load_gguf(repo, file, tok_repo, label))
+        .catch_unwind()
+        .await;
+    match result {
+        Ok(Ok(m)) => *guard = Some(m),
+        Ok(Err(message)) => emit_error(app, state, stream_id, "load", message),
+        Err(_panic) => emit_error(
+            app,
+            state,
+            stream_id,
+            "load",
+            format!("Failed to load {label}: unsupported architecture or corrupt file. Check that the GGUF is compatible with this version of simple-mark."),
+        ),
     }
 }

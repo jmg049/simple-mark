@@ -95,6 +95,38 @@
   background: var(--t-canvas);
 }
 
+// Downloading / model-loading state — sits between meta and output, only shown
+// while a Loading event is active (hidden once Request or Error arrives).
+.llm-loading-state {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px;
+  border-bottom: 1px solid var(--t-hairline);
+  background: var(--t-canvas);
+}
+
+.llm-loading-pulse {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  margin-top: 3px;
+  border-radius: 50%;
+  background: var(--t-accent);
+  animation: llm-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes llm-pulse {
+  0%, 100% { opacity: 1;   transform: scale(1);    }
+  50%       { opacity: 0.3; transform: scale(0.75); }
+}
+
+.llm-loading-msg {
+  font-size: 12px;
+  color: var(--t-fg-2);
+  line-height: 1.5;
+}
+
 // Streaming caret — blinks at the end of currently-streaming output.
 .llm-output.streaming::after {
   content: "▍";
@@ -485,6 +517,240 @@
   font: inherit;
   cursor: pointer;
   text-decoration: underline;
+}
+
+// Compact variant of .llm-add-btn used in section headers.
+.llm-add-btn.compact {
+  padding: 3px 8px;
+  font-size: 11px;
+  border-radius: 4px;
+}
+
+// Section header: title + action button side by side.
+.llm-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  .llm-section-title {
+    flex: 1;
+  }
+}
+
+// ---- skill list ----
+
+.llm-skill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.llm-skill-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border: 1px solid var(--t-hairline);
+  border-radius: 4px;
+  background: var(--t-canvas);
+
+  &.modified {
+    border-left: 3px solid var(--t-accent-soft);
+    padding-left: 8px;
+  }
+}
+
+.llm-skill-name {
+  flex: 1;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--t-fg-1);
+}
+
+.llm-skill-badge {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--t-fg-3);
+  padding: 1px 5px;
+  border: 1px solid var(--t-hairline);
+  border-radius: 3px;
+  white-space: nowrap;
+
+  &.custom {
+    color: var(--t-accent);
+    border-color: var(--t-accent-soft);
+  }
+
+  &.modified {
+    color: var(--t-accent);
+    border-color: var(--t-accent-soft);
+    background: none;
+    border: none;
+    padding: 0;
+    font-size: 9px;
+  }
+}
+
+.llm-skill-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.llm-skill-btn {
+  background: none;
+  border: none;
+  color: var(--t-fg-3);
+  cursor: pointer;
+  padding: 3px 5px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-family: inherit;
+  line-height: 1;
+
+  &:hover {
+    color: var(--t-fg-1);
+    background: var(--t-hairline);
+  }
+
+  &.danger:hover {
+    color: #b54a4a;
+  }
+}
+
+// ---- skill editor prompt areas ----
+
+.llm-prompt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.llm-prompt-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--t-fg-3);
+  font-weight: 600;
+}
+
+.llm-prompt-textarea {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  padding: 8px 10px;
+  border: 1px solid var(--t-hairline-strong);
+  border-radius: 4px;
+  background: var(--t-canvas);
+  color: var(--t-fg-1);
+  resize: vertical;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 110px;
+
+  &:focus {
+    outline: none;
+    border-color: var(--t-accent);
+  }
+
+  // System prompt — "configuration" left border
+  &.system {
+    border-left: 3px solid var(--t-fg-3);
+    padding-left: 9px;
+    min-height: 130px;
+  }
+
+  // User template — "composition" left border
+  &.template {
+    border-left: 3px solid var(--t-accent-soft);
+    padding-left: 9px;
+    min-height: 90px;
+  }
+}
+
+.llm-prompt-hint {
+  font-size: 11px;
+  color: var(--t-fg-3);
+  line-height: 1.4;
+
+  code {
+    font-family: var(--font-mono);
+    background: var(--t-canvas);
+    padding: 1px 4px;
+    border-radius: 3px;
+    font-size: 10.5px;
+    border: 1px solid var(--t-hairline);
+  }
+}
+
+// ---- skill guide (collapsible) ----
+
+.llm-skill-guide {
+  font-size: 12px;
+  color: var(--t-fg-2);
+  border: 1px solid var(--t-hairline);
+  border-radius: 4px;
+  background: var(--t-canvas);
+
+  > summary {
+    cursor: pointer;
+    padding: 7px 10px;
+    list-style: none;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--t-fg-3);
+    user-select: none;
+
+    &::before {
+      content: "▸ ";
+    }
+  }
+
+  &[open] > summary::before {
+    content: "▾ ";
+  }
+}
+
+.llm-skill-guide-body {
+  padding: 0 12px 12px;
+  line-height: 1.6;
+
+  p {
+    margin: 0 0 8px;
+  }
+
+  p:last-child {
+    margin-bottom: 0;
+  }
+
+  strong {
+    color: var(--t-fg-1);
+    font-weight: 600;
+  }
+
+  code {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    background: var(--t-panel-solid);
+    padding: 1px 4px;
+    border-radius: 3px;
+    border: 1px solid var(--t-hairline);
+  }
+
+  ul, li {
+    margin: 0;
+    padding: 0;
+  }
+
+  li {
+    list-style: "– ";
+    margin-left: 1em;
+    padding-left: 0.25em;
+  }
 }
 
 // Status-bar chip — slot into the right group beside the theme label.
