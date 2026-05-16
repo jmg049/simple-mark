@@ -327,6 +327,32 @@
 // .hl-wrap is the positioning context for the gutter overlay.
 .hl-wrap { position: relative; }
 
+// Editor find-highlight overlay — same font metrics as the textarea so spans
+// line up exactly; color:transparent hides the text, only backgrounds show.
+.find-highlight-layer {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  font-family: var(--md-body-font, var(--font-sans));
+  font-size: var(--editor-size, var(--md-body-size, 16px));
+  line-height: var(--editor-line-height, var(--md-line-height, 1.65));
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  color: transparent;
+  user-select: none;
+  pointer-events: none;
+  padding: 0;
+  font-variant-ligatures: var(--code-ligatures, normal);
+  .find-hit {
+    background: rgba(255, 205, 0, 0.38);
+    border-radius: 2px;
+    color: transparent;
+  }
+  .find-hit.find-active {
+    background: rgba(255, 130, 0, 0.58);
+  }
+}
+
 // The gutter overlay sits on top of the textarea at the same position.
 // Each child div contains the actual line text (color:transparent), making
 // it wrap identically to the textarea. CSS counters add the visible number.

@@ -143,22 +143,118 @@ jobs:
           files: artifacts/**/*
 
   publish-aur:
-    name: Publish to AUR
+    name: Publish to AUR (source)
     needs: release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
+      - name: Sync PKGBUILD pkgver to release tag
+        run: sed -i "s/^pkgver=.*/pkgver=${GITHUB_REF_NAME#v}/" PKGBUILD
+
       - uses: KSXGitHub/github-actions-deploy-aur@v4.1.3
         with:
           pkgname: simple-mark
           pkgbuild: ./PKGBUILD
+          assets: |
+            simple-mark.install
           commit_username: ${{ github.actor }}
           commit_email: jgeraghty049@gmail.com
           ssh_private_key: ${{ secrets.AUR_SSH_KEY }}
           commit_message: "Update to ${{ github.ref_name }}"
           updpkgsums: true
           force_push: true
+
+  publish-aur-bin:
+    name: Publish to AUR (binary)
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync PKGBUILD pkgver to release tag
+        run: sed -i "s/^pkgver=.*/pkgver=${GITHUB_REF_NAME#v}/" aur/simple-mark-bin/PKGBUILD
+
+      - uses: KSXGitHub/github-actions-deploy-aur@v4.1.3
+        with:
+          pkgname: simple-mark-bin
+          pkgbuild: ./aur/simple-mark-bin/PKGBUILD
+          assets: |
+            aur/simple-mark-bin/simple-mark.install
+          commit_username: ${{ github.actor }}
+          commit_email: jgeraghty049@gmail.com
+          ssh_private_key: ${{ secrets.AUR_SSH_KEY }}
+          commit_message: "Update to ${{ github.ref_name }}"
+          updpkgsums: true
+          force_push: true
+
+  publish-homebrew:
+    name: Publish Homebrew Cask
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dmg
+          pattern: bundles-macOS*
+          merge-multiple: true
+
+      - name: Compute SHA-256 sums
+        id: sha
+        run: |
+          set -euo pipefail
+          ARM_DMG=$(find dmg -name '*_aarch64.dmg' | head -n1)
+          X64_DMG=$(find dmg -name '*_x64.dmg' | head -n1)
+          test -n "$ARM_DMG" || { echo "aarch64 dmg not found"; exit 1; }
+          test -n "$X64_DMG" || { echo "x64 dmg not found"; exit 1; }
+          echo "arm=$(sha256sum "$ARM_DMG" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "x64=$(sha256sum "$X64_DMG" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Render cask
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          sed -e "s/^  version \".*\"/  version \"$V\"/" \
+              -e "s/REPLACE_WITH_ARM64_SHA256/${{ steps.sha.outputs.arm }}/" \
+              -e "s/REPLACE_WITH_X64_SHA256/${{ steps.sha.outputs.x64 }}/" \
+              homebrew/simple-mark.rb > simple-mark.rb
+
+      - name: Push cask to tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/jmg049/homebrew-simple-mark.git" tap
+          mkdir -p tap/Casks
+          cp simple-mark.rb tap/Casks/simple-mark.rb
+          cd tap
+          git add Casks/simple-mark.rb
+          git diff --staged --quiet || git commit -m "simple-mark: update to ${GITHUB_REF_NAME}"
+          git push
+
+  validate-flatpak:
+    name: Validate Flatpak manifest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse manifest YAML
+        run: python3 -c "import yaml,sys; yaml.safe_load(open('flatpak/io.github.jmg049.SimpleMark.yml'))"
+
+      - name: Lint AppStream metainfo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y appstream
+          appstreamcli validate --no-net flatpak/io.github.jmg049.SimpleMark.metainfo.xml || true
+
+      - name: Lint desktop entry
+        run: |
+          sudo apt-get install -y desktop-file-utils
+          desktop-file-validate flatpak/io.github.jmg049.SimpleMark.desktop
 
   publish-snap:
     name: Publish to Snap Store

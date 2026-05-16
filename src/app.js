@@ -1098,7 +1098,9 @@ root.innerHTML = `
       <div class="findbar" id="findbar" style="display:none">
         <div class="findbar-row">
           ${icon("search", 13)}
-          <input id="find-input" placeholder="Find in document…"/>
+          <div class="findbar-input-wrap" id="find-input-wrap">
+            <textarea id="find-input" placeholder="Find in document…" rows="1" autocomplete="off" spellcheck="false"></textarea>
+          </div>
           <span class="count" id="find-count">—</span>
           <button class="icon-btn" id="btn-find-case" title="Match case">Aa</button>
           <button class="icon-btn" id="btn-find-whole" title="Whole word">ab|</button>
@@ -1109,9 +1111,14 @@ root.innerHTML = `
         </div>
         <div class="findbar-row replace-row">
           ${icon("edit", 13)}
-          <input id="replace-input" placeholder="Replace with…"/>
-          <button class="ghost-btn" id="btn-replace" title="Replace current match">Replace</button>
-          <button class="ghost-btn" id="btn-replace-all" title="Replace all matches">All</button>
+          <div class="findbar-input-wrap" id="replace-input-wrap">
+            <textarea id="replace-input" placeholder="Replace with… (Enter for newline)" rows="1" autocomplete="off" spellcheck="false"></textarea>
+          </div>
+          <button class="ghost-btn" id="btn-replace" title="Replace current match (Ctrl+Enter)">Replace</button>
+          <button class="ghost-btn" id="btn-replace-all" title="Replace all matches (Ctrl+Shift+Enter)">All</button>
+        </div>
+        <div class="findbar-row regex-hint-row">
+          <span class="regex-hint"><code>\n</code> newline &nbsp;·&nbsp; <code>\s</code> whitespace &nbsp;·&nbsp; <code>(.+?)</code> capture &nbsp;·&nbsp; <code>$1</code> back-ref in replace</span>
         </div>
       </div>
       <div id="content"></div>
@@ -3130,6 +3137,7 @@ function renderContent() {
             <div class="hl-wrap">
               ${t.showGutter ? renderGutter(a.content) : ""}
               <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
+              <div class="find-highlight-layer" id="find-highlight-layer" aria-hidden="true"></div>
               <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}"></textarea>
             </div>
           </div>
@@ -3163,6 +3171,7 @@ function renderContent() {
               <div class="hl-wrap">
                 ${t.showGutter ? renderGutter(a.content) : ""}
                 <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
+                <div class="find-highlight-layer" id="find-highlight-layer" aria-hidden="true"></div>
                 <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}"></textarea>
               </div>
             </div>
@@ -4639,6 +4648,7 @@ document.getElementById("btn-find-regex").onclick = () => {
   state.settings.__findRegex = state.findRegex;
   saveSettings();
   document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
+  els.findbar.classList.toggle("regex-mode", state.findRegex);
   highlightFind();
 };
 document.getElementById("btn-find-case").onclick = () => {
@@ -4657,15 +4667,35 @@ document.getElementById("btn-find-whole").onclick = () => {
 };
 document.getElementById("btn-replace").onclick = () => replaceOnce();
 document.getElementById("btn-replace-all").onclick = () => replaceAll();
+// Replace textarea: Enter inserts newline naturally; Ctrl+Enter triggers replace.
 els.replaceInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
+  if (e.key === "Enter" && e.ctrlKey) {
     if (e.shiftKey) replaceAll();
     else replaceOnce();
     e.preventDefault();
   }
 });
+els.replaceInput.addEventListener("input", () => {
+  autoResizeFindTextarea(els.replaceInput);
+});
+// Find textarea: Enter = next match, Shift+Enter = prev match.
+// Ctrl+Enter inserts a literal newline so you can search across lines.
 els.findInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") { findNext(e.shiftKey); e.preventDefault(); }
+  if (e.key === "Enter") {
+    if (e.ctrlKey) {
+      // Insert literal newline at cursor position.
+      const pos = e.target.selectionStart;
+      const val = e.target.value;
+      e.target.value = val.slice(0, pos) + "\n" + val.slice(e.target.selectionEnd);
+      e.target.setSelectionRange(pos + 1, pos + 1);
+      state.findText = e.target.value;
+      autoResizeFindTextarea(e.target);
+      highlightFind();
+    } else {
+      findNext(e.shiftKey);
+    }
+    e.preventDefault();
+  }
 });
 document.getElementById("btn-open").onclick = () => openFileDialog();
 document.getElementById("btn-save").onclick = () => saveActive();
@@ -6129,6 +6159,7 @@ function applyNavEntry(entry) {
 let __findHighlightTimer = null;
 els.findInput.addEventListener("input", (e) => {
   state.findText = e.target.value;
+  autoResizeFindTextarea(e.target);
   clearTimeout(__findHighlightTimer);
   __findHighlightTimer = setTimeout(highlightFind, 50);
   saveSessionThrottled();
@@ -6418,11 +6449,13 @@ function toggleFind(force) {
       if (sel && !sel.includes("\n")) state.findText = sel;
     }
     els.findInput.value = state.findText || "";
+    autoResizeFindTextarea(els.findInput);
     els.findInput.focus();
     els.findInput.select();
     document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
     document.getElementById("btn-find-case").classList.toggle("active", state.findCase);
     document.getElementById("btn-find-whole").classList.toggle("active", state.findWhole);
+    els.findbar.classList.toggle("regex-mode", state.findRegex);
     if (state.findText) highlightFind();
   }
   else {
@@ -6447,10 +6480,64 @@ function buildFindRegex() {
       : needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     if (state.findWhole && !state.findRegex) pattern = "\\b" + pattern + "\\b";
     const flags = state.findCase ? "g" : "gi";
-    return new RegExp(pattern, flags);
+    const re = new RegExp(pattern, flags);
+    els.findbar.classList.remove("regex-invalid");
+    return re;
   } catch (_) {
-    return null; // invalid regex — silently ignore
+    els.findbar.classList.add("regex-invalid");
+    return null;
   }
+}
+
+function autoResizeFindTextarea(ta) {
+  ta.style.height = "auto";
+  ta.style.height = Math.min(ta.scrollHeight, 80) + "px";
+}
+
+// Collect all regex matches in text as an array of {index, end, text}.
+function collectMatches(text, re) {
+  re.lastIndex = 0;
+  const matches = [];
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    matches.push({ index: m.index, end: m.index + m[0].length, text: m[0] });
+    if (m[0].length === 0) re.lastIndex++; // prevent infinite loop on zero-width match
+  }
+  return matches;
+}
+
+// Build the find highlight overlay inside the editor textarea's .hl-wrap.
+function updateEditorFindLayer(matches, activeIdx) {
+  const layer = document.getElementById("find-highlight-layer");
+  if (!layer) return;
+  const ta = document.getElementById("editor-area");
+  if (!ta) { layer.innerHTML = ""; return; }
+  if (!matches || matches.length === 0) { layer.innerHTML = ""; return; }
+
+  const text = ta.value;
+  const frag = document.createDocumentFragment();
+  let last = 0;
+
+  matches.forEach((match, idx) => {
+    if (match.index > last) {
+      frag.appendChild(document.createTextNode(text.slice(last, match.index)));
+    }
+    const span = document.createElement("span");
+    span.className = idx === activeIdx ? "find-hit find-active" : "find-hit";
+    span.textContent = match.text;
+    frag.appendChild(span);
+    last = match.end;
+  });
+
+  if (last < text.length) {
+    frag.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  layer.innerHTML = "";
+  layer.appendChild(frag);
+
+  // Mirror word-wrap mode from textarea.
+  layer.style.whiteSpace = ta.style.whiteSpace || "pre-wrap";
 }
 
 function findNext(reverse = false) {
@@ -6477,34 +6564,45 @@ function findNext(reverse = false) {
     return;
   }
 
-  // Edit / split mode: navigate inside the textarea.
+  // Edit / split mode: collect all matches, then jump to adjacent one.
   const re = buildFindRegex();
   if (!re) return;
   const text = ta.value;
-  const from = reverse ? 0 : ta.selectionEnd;
-  let match, last = null;
+  const allMatches = collectMatches(text, re);
+  if (!allMatches.length) { els.findCount.textContent = "0"; return; }
+
+  // Find which match to jump to.
+  let nextIdx;
   if (reverse) {
-    while ((match = re.exec(text)) && match.index < ta.selectionStart) last = match;
-    if (!last) {
-      re.lastIndex = 0;
-      while ((match = re.exec(text))) last = match;
+    // Last match ending before current selection start.
+    nextIdx = -1;
+    for (let i = allMatches.length - 1; i >= 0; i--) {
+      if (allMatches[i].end <= ta.selectionStart) { nextIdx = i; break; }
     }
+    if (nextIdx === -1) nextIdx = allMatches.length - 1; // wrap
   } else {
-    re.lastIndex = from;
-    last = re.exec(text);
-    if (!last) {
-      re.lastIndex = 0;
-      last = re.exec(text);
+    // First match starting at or after current selection end.
+    nextIdx = -1;
+    for (let i = 0; i < allMatches.length; i++) {
+      if (allMatches[i].index >= ta.selectionEnd) { nextIdx = i; break; }
     }
+    if (nextIdx === -1) nextIdx = 0; // wrap
   }
-  if (!last) return;
+
+  const hit = allMatches[nextIdx];
   ta.focus();
-  ta.setSelectionRange(last.index, last.index + last[0].length);
-  const before = text.slice(0, last.index);
+  ta.setSelectionRange(hit.index, hit.end);
+
+  // Scroll editor pane to the match.
+  const before = text.slice(0, hit.index);
   const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
   const line = (before.match(/\n/g) || []).length;
   const editor = ta.closest(".editor");
   if (editor) editor.scrollTo({ top: Math.max(0, ta.offsetTop + line * lh - editor.clientHeight / 2) });
+
+  // Update highlight layer and counter.
+  updateEditorFindLayer(allMatches, nextIdx);
+  els.findCount.textContent = `${nextIdx + 1} / ${allMatches.length}`;
 }
 
 function replaceOnce() {
@@ -6549,6 +6647,7 @@ function replaceAll() {
   a.dirty = true;
   scheduleHighlight();
   onAfterEdit();
+  highlightFind();
 }
 
 function onAfterEdit() {
@@ -6573,10 +6672,36 @@ function onAfterEdit() {
 function highlightFind() {
   clearFindHighlights();
   if (!state.findText) { els.findCount.textContent = "—"; return; }
+  const re = buildFindRegex();
+  if (!re) { els.findCount.textContent = "invalid"; return; }
+
+  // Edit / split mode: use the editor highlight layer.
+  const ta = document.getElementById("editor-area");
+  if (ta) {
+    const allMatches = collectMatches(ta.value, re);
+    if (allMatches.length === 0) {
+      els.findCount.textContent = "0";
+      updateEditorFindLayer([], -1);
+      return;
+    }
+    // Highlight all matches; jump to the nearest one after the cursor.
+    updateEditorFindLayer(allMatches, 0);
+    els.findCount.textContent = `1 / ${allMatches.length}`;
+    // Navigate to first match without re-running the full collectMatches.
+    const hit = allMatches[0];
+    ta.focus();
+    ta.setSelectionRange(hit.index, hit.end);
+    const before = ta.value.slice(0, hit.index);
+    const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+    const line = (before.match(/\n/g) || []).length;
+    const editor = ta.closest(".editor");
+    if (editor) editor.scrollTo({ top: Math.max(0, ta.offsetTop + line * lh - editor.clientHeight / 2) });
+    return;
+  }
+
+  // View mode: highlight matches inside .reader-inner with <mark> elements.
   const reader = document.querySelector(".reader-inner");
   if (!reader) { els.findCount.textContent = "—"; return; }
-  const re = buildFindRegex();
-  if (!re) { els.findCount.textContent = "invalid regex"; return; }
   let count = 0;
   const walk = (node) => {
     if (node.nodeType === 3) {
@@ -6602,11 +6727,7 @@ function highlightFind() {
     }
   };
   walk(reader);
-  if (count === 0) {
-    els.findCount.textContent = "0";
-    return;
-  }
-  // Auto-activate the first match and show 1/N counter.
+  if (count === 0) { els.findCount.textContent = "0"; return; }
   const hits = document.querySelectorAll("mark.__find_hit");
   hits[0].classList.add("__find_active");
   hits[0].scrollIntoView({ block: "center", behavior: "smooth" });
@@ -6614,10 +6735,15 @@ function highlightFind() {
 }
 
 function clearFindHighlights() {
+  // Clear view-mode marks.
   document.querySelectorAll("mark.__find_hit").forEach(m => {
     const t = document.createTextNode(m.textContent);
     m.parentNode.replaceChild(t, m);
   });
+  // Clear editor overlay.
+  const layer = document.getElementById("find-highlight-layer");
+  if (layer) layer.innerHTML = "";
+  els.findbar.classList.remove("regex-invalid");
 }
 
 function jumpToHeading(id) {
@@ -8427,10 +8553,12 @@ restoreSession().finally(async () => {
 
   if (state.findText) {
     els.findInput.value = state.findText;
+    autoResizeFindTextarea(els.findInput);
   }
   document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
   document.getElementById("btn-find-case").classList.toggle("active", state.findCase);
   document.getElementById("btn-find-whole").classList.toggle("active", state.findWhole);
+  els.findbar.classList.toggle("regex-mode", state.findRegex);
 
   loadCustomFonts().then(() => {
     applySettings();

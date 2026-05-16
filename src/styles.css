@@ -2225,7 +2225,7 @@ body.dragging-resizer, body.dragging-resizer * {
 
 .findbar-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
 }
 
@@ -2237,16 +2237,50 @@ body.dragging-resizer, body.dragging-resizer * {
   display: flex;
 }
 
-.findbar input {
+.findbar-row.regex-hint-row {
+  display: none;
+  padding: 0 2px;
+}
+
+.findbar.regex-mode .findbar-row.regex-hint-row {
+  display: flex;
+}
+
+.findbar-input-wrap {
   flex: 1;
-  height: 26px;
-  padding: 0 8px;
+  display: flex;
+  border: 1px solid var(--t-hairline);
+  border-radius: 5px;
+  background: var(--t-input-bg, var(--t-canvas));
+  transition: border-color 0.15s;
+}
+.findbar-input-wrap:focus-within {
+  border-color: var(--t-hairline-strong);
+}
+
+.findbar.regex-mode #find-input-wrap {
+  border-color: var(--t-accent);
+}
+
+.findbar.regex-invalid #find-input-wrap {
+  border-color: #e55;
+}
+
+.findbar textarea {
+  flex: 1;
+  min-height: 26px;
+  max-height: 80px;
+  padding: 4px 8px;
   font-family: var(--font-sans);
   font-size: 12.5px;
+  line-height: 1.5;
   background: transparent;
   border: none;
   outline: none;
   color: var(--t-fg-1);
+  resize: none;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .findbar .count {
@@ -2255,11 +2289,13 @@ body.dragging-resizer, body.dragging-resizer * {
   padding: 0 6px;
   min-width: 50px;
   text-align: center;
+  line-height: 26px;
 }
 
 .findbar .icon-btn {
   width: 26px;
   height: 26px;
+  flex-shrink: 0;
 }
 
 .findbar .icon-btn svg {
@@ -2271,6 +2307,33 @@ body.dragging-resizer, body.dragging-resizer * {
   height: 26px;
   padding: 0 8px;
   font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.regex-hint {
+  font-size: 10.5px;
+  color: var(--t-fg-3);
+  line-height: 1.4;
+  padding: 1px 0;
+}
+.regex-hint code {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  background: var(--t-hairline);
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+/* View-mode find hit marks */
+mark.__find_hit {
+  background: rgba(255, 205, 0, 0.42);
+  border-radius: 2px;
+  color: inherit;
+  padding: 1px 0;
+}
+
+mark.__find_hit.__find_active {
+  background: rgba(255, 130, 0, 0.62);
 }
 
 /* Empty state */
@@ -3881,6 +3944,32 @@ body.dragging-resizer, body.dragging-resizer * {
 
 .hl-wrap {
   position: relative;
+}
+
+.find-highlight-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  font-family: var(--md-body-font, var(--font-sans));
+  font-size: var(--editor-size, var(--md-body-size, 16px));
+  line-height: var(--editor-line-height, var(--md-line-height, 1.65));
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  color: transparent;
+  user-select: none;
+  pointer-events: none;
+  padding: 0;
+  font-variant-ligatures: var(--code-ligatures, normal);
+}
+.find-highlight-layer .find-hit {
+  background: rgba(255, 205, 0, 0.38);
+  border-radius: 2px;
+  color: transparent;
+}
+.find-highlight-layer .find-hit.find-active {
+  background: rgba(255, 130, 0, 0.58);
 }
 
 .editor-gutter {

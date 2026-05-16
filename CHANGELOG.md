@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Find & Replace: all matches are highlighted in the editor with a colour overlay (yellow for matches, orange for the active one); the replace box accepts real newlines (press Enter) for multi-line substitutions; the find box accepts a literal newline via Ctrl+Enter; regex mode gains an accent border, a red border on invalid patterns, and an inline cheat-sheet of common syntax
 - Formatting bar in edit and split modes: buttons for bold, italic, strikethrough, inline code, H1–H3, link, and table insertion; Ctrl+I shortcut added for italic
 - Table keyboard navigation: Tab moves between cells, Shift+Tab moves back, and Tab from the last cell or Enter on a data row appends a new row
 - Format bar H1–H3 buttons highlight automatically when the cursor is on a heading line
