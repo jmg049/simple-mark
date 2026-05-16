@@ -11,6 +11,9 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Editor: typing an opening bracket/quote/tick with text selected now surrounds the selection (`(`, `"`, `'`, `` ` ``, `$` for inline math); `Ctrl+B` bold-wraps the selection in `**`; sidebar toggle moved to `Ctrl+Shift+B`
+- Lint panel: per-issue fix buttons and a "Fix all" action for auto-fixable rules (heading missing space, trailing spaces)
+
 #### Prose checker (non-AI)
 
 - Spell-check via vendored nspell + en-GB hunspell dictionary; pure-JS, no sidecar, no network at runtime. Words flagged with browser-native-style red wavy underlines in a sibling overlay layer next to the find-highlight layer.

@@ -546,6 +546,45 @@ body {
 .editor-gutter .lint-mark.sev-warning::after { background: #c79100; }
 .editor-gutter .lint-mark.sev-info::after    { background: #2563eb; }
 
+/* Lint panel */
+.lint-panel {
+  display: none;
+  position: absolute; bottom: 28px; left: 0; right: 0;
+  background: var(--t-panel-solid); border-top: 1px solid var(--t-hairline);
+  z-index: 15; max-height: 240px; flex-direction: column;
+  font-size: 12.5px;
+}
+.lint-panel.open { display: flex; }
+.lint-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 5px 8px; border-bottom: 1px solid var(--t-hairline);
+  background: var(--t-toolbar-bg); flex: none;
+}
+.lint-head-title { flex: 1; color: var(--t-fg-2); font-size: 11.5px; }
+.lint-body { overflow-y: auto; flex: 1; }
+.lint-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 8px; cursor: pointer; border-bottom: 1px solid var(--t-hairline);
+}
+.lint-row:hover { background: var(--t-accent-soft); }
+.lint-loc { color: var(--t-fg-3); font-size: 11px; width: 3em; flex: none; font-variant-numeric: tabular-nums; }
+.lint-msg { flex: 1; color: var(--t-fg-1); }
+.lint-fix-btn {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; border-radius: 4px; border: none;
+  background: transparent; color: var(--t-fg-3); cursor: pointer;
+  transition: background 100ms, color 100ms;
+}
+.lint-fix-btn:hover { background: var(--t-accent-soft); color: var(--t-accent-strong); }
+.lint-fix-all-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 5px; border: 1px solid var(--t-hairline);
+  background: var(--t-accent-soft); color: var(--t-accent-strong);
+  font-size: 11px; font-weight: 600; cursor: pointer;
+  transition: background 100ms;
+}
+.lint-fix-all-btn:hover { background: var(--t-accent); color: #fff; }
+
 /* Mode toggle */
 .mode-toggle {
   display: inline-flex;

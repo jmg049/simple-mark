@@ -1440,6 +1440,112 @@ body {
   background: #2563eb;
 }
 
+/* Lint panel */
+.lint-panel {
+  display: none;
+  position: absolute;
+  bottom: 28px;
+  left: 0;
+  right: 0;
+  background: var(--t-panel-solid);
+  border-top: 1px solid var(--t-hairline);
+  z-index: 15;
+  max-height: 240px;
+  flex-direction: column;
+  font-size: 12.5px;
+}
+
+.lint-panel.open {
+  display: flex;
+}
+
+.lint-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--t-hairline);
+  background: var(--t-toolbar-bg);
+  flex: none;
+}
+
+.lint-head-title {
+  flex: 1;
+  color: var(--t-fg-2);
+  font-size: 11.5px;
+}
+
+.lint-body {
+  overflow-y: auto;
+  flex: 1;
+}
+
+.lint-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--t-hairline);
+}
+
+.lint-row:hover {
+  background: var(--t-accent-soft);
+}
+
+.lint-loc {
+  color: var(--t-fg-3);
+  font-size: 11px;
+  width: 3em;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.lint-msg {
+  flex: 1;
+  color: var(--t-fg-1);
+}
+
+.lint-fix-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--t-fg-3);
+  cursor: pointer;
+  transition: background 100ms, color 100ms;
+}
+
+.lint-fix-btn:hover {
+  background: var(--t-accent-soft);
+  color: var(--t-accent-strong);
+}
+
+.lint-fix-all-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--t-hairline);
+  background: var(--t-accent-soft);
+  color: var(--t-accent-strong);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 100ms;
+}
+
+.lint-fix-all-btn:hover {
+  background: var(--t-accent);
+  color: #fff;
+}
+
 /* Mode toggle */
 .mode-toggle {
   display: inline-flex;
@@ -3912,10 +4018,28 @@ mark.__find_hit.__find_active {
 }
 
 .hl {
-  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 0;
+  font-family: var(--md-body-font, var(--font-sans));
+  font-size: var(--editor-size, var(--md-body-size, 16px));
+  line-height: var(--editor-line-height, var(--md-line-height, 1.65));
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  overflow: hidden;
+  background: transparent;
+  color: var(--t-fg-1);
+  pointer-events: none;
+  user-select: none;
+  font-variant-ligatures: var(--code-ligatures, normal);
 }
 
 .editor-textarea {
+  position: relative;
   width: 100%;
   padding: 0;
   resize: none;
@@ -3924,11 +4048,12 @@ mark.__find_hit.__find_active {
   overflow: scroll;
   scrollbar-width: none;
   background: transparent;
-  color: var(--t-fg-1);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--t-accent);
   font-family: var(--md-body-font, var(--font-sans));
   font-size: var(--editor-size, var(--md-body-size, 16px));
   line-height: var(--editor-line-height, var(--md-line-height, 1.65));
-  caret-color: var(--t-accent);
   white-space: pre-wrap;
   word-wrap: break-word;
   font-variant-ligatures: var(--code-ligatures, normal);
@@ -4197,6 +4322,83 @@ mark.__find_hit.__find_active {
    We pick warm amber / cool blue / pink-magenta so they read well
    on every theme. Dark themes get lighter variants.
    ============================================================ */
+/* ============================================================
+   Markdown source syntax colours (.sh-* spans in the .hl layer).
+   NEVER change font-size or line-height — must match textarea exactly.
+   ============================================================ */
+.sh-hashes {
+  color: var(--t-fg-3);
+}
+
+.sh-h1 {
+  color: var(--t-accent-strong);
+  font-weight: 800;
+}
+
+.sh-h2 {
+  color: var(--t-accent-strong);
+  font-weight: 700;
+}
+
+.sh-h3 {
+  color: var(--t-accent);
+  font-weight: 700;
+}
+
+.sh-h4,
+.sh-h5,
+.sh-h6 {
+  color: var(--t-accent);
+  font-weight: 600;
+}
+
+.sh-bq {
+  color: var(--t-fg-2);
+  font-style: italic;
+}
+
+.sh-hr {
+  color: var(--t-fg-3);
+}
+
+.sh-fence {
+  color: var(--t-accent);
+}
+
+.sh-code-block {
+  color: var(--t-fg-2);
+}
+
+.sh-code-inline {
+  color: var(--t-accent);
+  background: var(--t-accent-soft);
+  border-radius: 2px;
+}
+
+.sh-list-marker {
+  color: var(--t-accent-strong);
+  font-weight: 700;
+}
+
+.sh-bold {
+  font-weight: 800;
+}
+
+.sh-italic {
+  font-style: italic;
+  color: var(--t-fg-2);
+}
+
+.sh-strike {
+  text-decoration: line-through;
+  opacity: 0.55;
+}
+
+.sh-link,
+.sh-img {
+  color: var(--t-link);
+}
+
 .hljs {
   display: block;
   overflow-x: auto;
@@ -4309,8 +4511,7 @@ mark.__find_hit.__find_active {
   color: #c4b5fd;
 }
 
-/* Lens peel-source: mirror .md hljs token colours so syntax highlighting
-   applies in the source edit view, which sits outside any .md container. */
+/* Lens peel-source: full vivid colours — you're inspecting code detail. */
 .lens-peel-source .hljs-keyword, .lens-peel-source .hljs-selector-tag, .lens-peel-source .hljs-built_in {
   color: var(--t-accent-strong);
   font-weight: 600;
@@ -4374,6 +4575,12 @@ mark.__find_hit.__find_active {
 [data-theme=ink] .lens-peel-source .hljs-variable,
 [data-theme=ink] .lens-peel-source .hljs-template-variable {
   color: #c4b5fd;
+}
+
+/* Editor highlight layer (.hl): HTML blocks keep their hljs colours but are
+   softened via opacity so prose (which has no token class) stays dominant. */
+.hl .sh-html-block {
+  opacity: 0.72;
 }
 
 /* ============================================================

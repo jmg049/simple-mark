@@ -298,9 +298,30 @@
 }
 .editor-inner.with-gutter { padding-left: 76px; }
 
-.hl { display: none; }
+// Syntax-highlight layer — absolutely positioned behind the transparent
+// textarea, same font metrics so every character lines up exactly.
+// NEVER set font-size or line-height here; mismatches cause drift.
+.hl {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  margin: 0;
+  padding: 0;
+  font-family: var(--md-body-font, var(--font-sans));
+  font-size: var(--editor-size, var(--md-body-size, 16px));
+  line-height: var(--editor-line-height, var(--md-line-height, 1.65));
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  overflow: hidden;
+  background: transparent;
+  color: var(--t-fg-1);
+  pointer-events: none;
+  user-select: none;
+  font-variant-ligatures: var(--code-ligatures, normal);
+}
 
 .editor-textarea {
+  position: relative; // stacks above .hl in the positioned context
   width: 100%;
   padding: 0;
   resize: none;
@@ -312,11 +333,14 @@
   overflow: scroll;
   scrollbar-width: none;
   background: transparent;
-  color: var(--t-fg-1);
+  // Text is transparent so the .hl layer shows through; caret and selection
+  // remain visible via caret-color and ::selection background.
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--t-accent);
   font-family: var(--md-body-font, var(--font-sans));
   font-size: var(--editor-size, var(--md-body-size, 16px));
   line-height: var(--editor-line-height, var(--md-line-height, 1.65));
-  caret-color: var(--t-accent);
   white-space: pre-wrap;
   word-wrap: break-word;
   font-variant-ligatures: var(--code-ligatures, normal);

@@ -1181,7 +1181,7 @@ root.innerHTML = `
     <aside class="sidebar" id="sidebar"></aside>
     <div class="main" id="main">
       <div id="formatbar" class="formatbar" hidden>
-        <button class="fmt-btn" data-fmt="bold"   title="Bold"><b>B</b></button>
+        <button class="fmt-btn" data-fmt="bold"   title="Bold (Ctrl+B)"><b>B</b></button>
         <button class="fmt-btn" data-fmt="italic" title="Italic (Ctrl+I)"><i>I</i></button>
         <button class="fmt-btn" data-fmt="strike" title="Strikethrough"><s>S</s></button>
         <button class="fmt-btn fmt-mono" data-fmt="code" title="Inline code">&#96;</button>
@@ -3515,7 +3515,14 @@ function lintMarkdown(content) {
 
     // ATX heading without space after #
     if (/^#{1,6}[^#\s]/.test(ln)) {
-      issues.push({ line: lineNo, msg: "Heading missing space after #", severity: "warning" });
+      const _ln = ln;
+      issues.push({ line: lineNo, msg: "Heading missing space after #", severity: "warning",
+        fix: { label: "Add space after #", apply: (c) => {
+          const ls = c.split("\n");
+          const i = ls.indexOf(_ln);
+          if (i >= 0) ls[i] = ls[i].replace(/^(#{1,6})([^#\s])/, "$1 $2");
+          return ls.join("\n");
+        }}});
     }
 
     // Headings + inconsistent increments
@@ -3554,7 +3561,14 @@ function lintMarkdown(content) {
 
     // Trailing whitespace creating a hard break (silent surprise)
     if (/  +$/.test(ln) && ln.trim() !== "") {
-      issues.push({ line: lineNo, msg: "Trailing spaces form a hard line break — use `\\n` or an explicit `<br>` instead", severity: "info" });
+      const _ln = ln;
+      issues.push({ line: lineNo, msg: "Trailing spaces form a hard line break — use `\\n` or an explicit `<br>` instead", severity: "info",
+        fix: { label: "Remove trailing spaces", apply: (c) => {
+          const ls = c.split("\n");
+          const i = ls.indexOf(_ln);
+          if (i >= 0) ls[i] = ls[i].replace(/  +$/, "");
+          return ls.join("\n");
+        }}});
     }
 
     // Table sanity: header / separator must have the same column count.
@@ -3570,7 +3584,8 @@ function lintMarkdown(content) {
     if (ln.trim() === "") {
       blankRun++;
       if (blankRun === 3) {
-        issues.push({ line: lineNo, msg: "More than two consecutive blank lines", severity: "info" });
+        issues.push({ line: lineNo, msg: "More than two consecutive blank lines", severity: "info",
+          fix: { label: "Collapse to two blank lines", apply: (c) => c.replace(/\n{4,}/g, "\n\n\n") }});
       }
     } else {
       blankRun = 0;
@@ -3659,13 +3674,17 @@ function renderLintPanel() {
   panel.classList.toggle("open", __lintPanelOpen);
   if (!__lintPanelOpen) return;
 
-  const rows = _lintIssues.map(iss => {
+  const rows = _lintIssues.map((iss, idx) => {
     const sev = iss.severity || "warning";
+    const fixBtn = iss.fix
+      ? `<button class="lint-fix-btn" data-lint-fix="${idx}" title="${escapeHtml(iss.fix.label)}">${icon("wrench", 11)}</button>`
+      : "";
     return `
       <div class="lint-row sev-${sev}" data-lint-line="${iss.line}">
         <span class="lint-sev sev-${sev}" title="${sev}">${sev === "error" ? "✕" : sev === "warning" ? "!" : "·"}</span>
         <span class="lint-loc">L${iss.line}</span>
         <span class="lint-msg">${escapeHtml(iss.msg)}</span>
+        ${fixBtn}
       </div>`;
   }).join("");
   const counts = _lintIssues.reduce((acc, x) => {
@@ -3673,12 +3692,17 @@ function renderLintPanel() {
     acc[s] = (acc[s] || 0) + 1;
     return acc;
   }, {});
+  const fixableCount = _lintIssues.filter(i => i.fix).length;
   const summary = _lintIssues.length
     ? `${_lintIssues.length} issue${_lintIssues.length !== 1 ? "s" : ""} (${counts.error || 0} err, ${counts.warning || 0} warn, ${counts.info || 0} info)`
     : "no issues";
+  const fixAllBtn = fixableCount
+    ? `<button class="lint-fix-all-btn" data-lint-fix-all title="Fix all auto-fixable issues">${icon("wrench", 11)} Fix all (${fixableCount})</button>`
+    : "";
   panel.innerHTML = `
     <div class="lint-head">
-      <span>Lint — ${summary}</span>
+      <span class="lint-head-title">Lint — ${summary}</span>
+      ${fixAllBtn}
       <button class="icon-btn" data-lint-close>${icon("x", 13)}</button>
     </div>
     ${rows ? `<div class="lint-body">${rows}</div>` : ""}
@@ -3689,6 +3713,9 @@ function renderLintPanel() {
 (function wireLintPanel() {
   document.addEventListener("click", (e) => {
     if (e.target.closest("[data-lint-close]")) { toggleLintPanel(false); return; }
+    if (e.target.closest("[data-lint-fix-all]")) { applyAllLintFixes(); return; }
+    const fixBtn = e.target.closest("[data-lint-fix]");
+    if (fixBtn) { applyLintFix(+fixBtn.dataset.lintFix); return; }
     const row = e.target.closest("#lint-panel [data-lint-line]");
     if (row) { jumpToLine(+row.dataset.lintLine); toggleLintPanel(false); }
 
@@ -3714,6 +3741,38 @@ function jumpToLine(lineNo) {
     const editor = ta.closest(".editor");
     if (editor) editor.scrollTo({ top: Math.max(0, (lineNo - 1) * lh - editor.clientHeight / 3) });
   });
+}
+
+function _writeLintFix(ta, fixed) {
+  ta.setSelectionRange(0, ta.value.length);
+  document.execCommand("insertText", false, fixed);
+  if (ta.value !== fixed) { ta.value = fixed; ta.dispatchEvent(new Event("input", { bubbles: true })); }
+  flushEdit(ta);
+  scheduleLint();
+}
+
+function applyLintFix(idx) {
+  const iss = _lintIssues[idx];
+  if (!iss?.fix) return;
+  const ta = document.getElementById("editor-area");
+  if (!ta) { showWlToast("Switch to Edit or Split mode to apply fix."); return; }
+  const fixed = iss.fix.apply(ta.value);
+  if (fixed === ta.value) return;
+  _writeLintFix(ta, fixed);
+}
+
+function applyAllLintFixes() {
+  const fixable = _lintIssues.filter(i => i.fix);
+  if (!fixable.length) return;
+  const ta = document.getElementById("editor-area");
+  if (!ta) { showWlToast("Switch to Edit or Split mode to apply fixes."); return; }
+  // Apply bottom-to-top so line-based fixes don't shift each other's targets
+  const sorted = [...fixable].sort((a, b) => b.line - a.line);
+  let content = ta.value;
+  for (const iss of sorted) content = iss.fix.apply(content);
+  if (content === ta.value) return;
+  _writeLintFix(ta, content);
+  showWlToast(`Applied ${fixable.length} fix${fixable.length !== 1 ? "es" : ""}.`);
 }
 
 function renderStatus() {
@@ -4128,20 +4187,26 @@ async function formatDocument() {
   }
   showWlToast("Formatting…");
   try {
-    const formatted = await prettier.format(ta.value, {
+    // Pass 1: markdown structure (headings, lists, blank lines, inline syntax)
+    let result = await prettier.format(ta.value, {
       parser: "markdown",
-      plugins: [window.prettierPlugins.html, window.prettierPlugins.markdown],
+      plugins: [window.prettierPlugins.markdown],
       proseWrap: "preserve",
-      printWidth: 10000,
     });
-    if (formatted === ta.value) {
+    // Pass 2: format each HTML block with the HTML plugin standalone —
+    // the markdown plugin's embedder does not honour htmlWhitespaceSensitivity
+    // so we do it ourselves, block by block.
+    if (window.prettierPlugins?.html) {
+      result = await formatHtmlBlocksInMarkdown(result);
+    }
+    if (result === ta.value) {
       showWlToast("Already clean.");
       return;
     }
     ta.setSelectionRange(0, ta.value.length);
-    document.execCommand("insertText", false, formatted);
-    if (ta.value !== formatted) {
-      ta.value = formatted;
+    document.execCommand("insertText", false, result);
+    if (ta.value !== result) {
+      ta.value = result;
       ta.dispatchEvent(new Event("input", { bubbles: true }));
     }
     flushEdit(ta);
@@ -4150,6 +4215,51 @@ async function formatDocument() {
     showWlToast("Prettier error — see browser console.");
     console.error("formatDocument:", err);
   }
+}
+
+async function formatHtmlBlocksInMarkdown(src) {
+  const lines = src.split("\n");
+  const out = [];
+  let i = 0;
+  let inFence = false;
+  let fenceChar = "";
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Track fenced code blocks so we ignore HTML-looking lines inside them
+    const fenceMatch = line.match(/^(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      if (!inFence) { inFence = true; fenceChar = fenceMatch[1][0]; }
+      else if (fenceMatch[1][0] === fenceChar) { inFence = false; }
+      out.push(line); i++; continue;
+    }
+    if (inFence) { out.push(line); i++; continue; }
+
+    // CommonMark type-6 HTML block: starts with a block-level tag at column 0–3
+    if (/^[ ]{0,3}<[A-Za-z]/.test(line)) {
+      const block = [];
+      while (i < lines.length && lines[i].trim() !== "") {
+        block.push(lines[i]);
+        i++;
+      }
+      try {
+        const formatted = await prettier.format(block.join("\n"), {
+          parser: "html",
+          plugins: [window.prettierPlugins.html],
+          htmlWhitespaceSensitivity: "ignore",
+          printWidth: 10000,
+          singleAttributePerLine: true,
+        });
+        out.push(formatted.trimEnd());
+      } catch {
+        out.push(block.join("\n"));
+      }
+    } else {
+      out.push(line); i++;
+    }
+  }
+  return out.join("\n");
 }
 
 // Status-bar click handlers (delegated through els.app's existing click listener).
@@ -5518,8 +5628,10 @@ els.content.addEventListener("keydown", (e) => {
   const after = ta.value[end] || "";
   const before = ta.value[start - 1] || "";
 
-  const PAIRS = { "[": "]", "(": ")", "{": "}", "`": "`", "*": "*", "_": "_", "~": "~", '"': '"', "'": "'" };
+  const PAIRS = { "[": "]", "(": ")", "{": "}", "`": "`", "*": "*", "_": "_", "~": "~", '"': '"', "'": "'", "$": "$" };
   const CLOSE_SKIP = new Set([")", "`", "}", "]", '"', "'"]);
+  // Keys that only wrap an existing selection; no bare autopair when caret is alone.
+  const SELECTION_ONLY = new Set(["$"]);
 
   if (e.key === "Backspace" && !hasSelection) {
     const ch = ta.value[start - 1];
@@ -5584,6 +5696,8 @@ els.content.addEventListener("keydown", (e) => {
       return;
     }
   }
+
+  if (SELECTION_ONLY.has(e.key) && !hasSelection) return;
 
   e.preventDefault();
   if (hasSelection) {
@@ -6451,7 +6565,8 @@ const SHORTCUTS = [
   { combo: "Mod+2",         cmdId: "split",          label: "Mode: Split",            run: () => setMode("split") },
   { combo: "Mod+3",         cmdId: "edit",           label: "Mode: Edit",             run: () => setMode("edit") },
   { combo: "Mod+4",         cmdId: "lens",           label: "Mode: Lens",             run: () => setMode("lens") },
-  { combo: "Mod+B",         cmdId: "tog-sidebar",    label: "Toggle sidebar",         run: () => setTweak("showSidebar", !state.settings.showSidebar) },
+  { combo: "Mod+B",         cmdId: "fmt-bold",       label: "Bold",                   run: () => wrapSelection("**", "**") },
+  { combo: "Mod+Shift+B",   cmdId: "tog-sidebar",    label: "Toggle sidebar",         run: () => setTweak("showSidebar", !state.settings.showSidebar) },
   { combo: "Mod+\\",        cmdId: "tog-outline",    label: "Toggle outline",         run: () => setTweak("showOutline", !state.settings.showOutline) },
   { combo: "Mod+/",         cmdId: "tog-chrome",     label: "Toggle chrome",          run: () => setTweak("showChrome",  !state.settings.showChrome) },
   { combo: "Mod+Shift+F",  cmdId: "tog-focus",      label: "Toggle focus mode",      run: () => setTweak("focusMode", !state.settings.focusMode) },
@@ -7236,7 +7351,7 @@ const _STATIC_CMDS = [
   { id: "lens",   label: "Mode: Lens (Ctrl+4)",   kw: "lens inline rendered html", run: () => setMode("lens") },
 
   // Panels
-  { id: "tog-sidebar",   label: "Toggle: Sidebar (Ctrl+B)", kw: "sidebar files", run: () => setTweak("showSidebar", !state.settings.showSidebar) },
+  { id: "tog-sidebar",   label: "Toggle: Sidebar", kw: "sidebar files", run: () => setTweak("showSidebar", !state.settings.showSidebar) },
   { id: "tog-outline",   label: "Toggle: Outline (Ctrl+\\)", kw: "outline headings", run: () => setTweak("showOutline", !state.settings.showOutline) },
   { id: "tog-chrome",    label: "Toggle: Chrome (distraction-free)", kw: "chrome focus zen distraction-free", run: () => setTweak("showChrome", !state.settings.showChrome) },
   { id: "tog-gutter",    label: "Toggle: Editor line numbers", kw: "gutter lines numbers", run: () => setTweak("showGutter", !state.settings.showGutter) },
@@ -9470,49 +9585,69 @@ function hlEsc(s) {
 
 function highlightMd(text) {
   let inFence = false;
-  return text.split("\n").map(line => {
-    // Fenced code block boundary
+  let inHtmlBlock = false;
+  let htmlLines = [];
+  const result = [];
+
+  const flushHtmlBlock = () => {
+    if (!htmlLines.length) return;
+    const src = htmlLines.join("\n");
+    let hl;
+    if (window.hljs) {
+      try { hl = hljs.highlight(src, { language: "html", ignoreIllegals: true }).value; }
+      catch { hl = hlEsc(src); }
+    } else { hl = hlEsc(src); }
+    result.push(`<span class="sh-html-block">${hl}</span>`);
+    inHtmlBlock = false;
+    htmlLines = [];
+  };
+
+  for (const line of text.split("\n")) {
+    if (inHtmlBlock) {
+      if (line.trim() === "") { flushHtmlBlock(); result.push(""); }
+      else htmlLines.push(line);
+      continue;
+    }
+
     const fenceM = line.match(/^(`{3,}|~{3,})/);
     if (fenceM) {
       inFence = !inFence;
-      return `<span class="sh-fence">${hlEsc(line)}</span>`;
+      result.push(`<span class="sh-fence">${hlEsc(line)}</span>`);
+      continue;
     }
-    if (inFence) return `<span class="sh-code-block">${hlEsc(line)}</span>`;
+    if (inFence) { result.push(`<span class="sh-code-block">${hlEsc(line)}</span>`); continue; }
 
-    // Heading
+    // HTML block — collected as a unit and hljs-highlighted
+    if (/^[ ]{0,3}<[A-Za-z]/.test(line)) { inHtmlBlock = true; htmlLines = [line]; continue; }
+
     const headM = line.match(/^(#{1,6})([ \t]+)(.*)/);
     if (headM) {
       const lvl = headM[1].length;
-      return `<span class="sh-hashes">${hlEsc(headM[1])}</span>`
-           + `<span class="sh-h${lvl}">${hlEsc(headM[2])}${hlInline(headM[3])}</span>`;
+      result.push(`<span class="sh-hashes">${hlEsc(headM[1])}</span>`
+               + `<span class="sh-h${lvl}">${hlEsc(headM[2])}${hlInline(headM[3])}</span>`);
+      continue;
     }
 
-    // Blockquote
-    if (/^>/.test(line)) return `<span class="sh-bq">${hlEsc(line)}</span>`;
+    if (/^>/.test(line)) { result.push(`<span class="sh-bq">${hlEsc(line)}</span>`); continue; }
+    if (/^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { result.push(`<span class="sh-hr">${hlEsc(line)}</span>`); continue; }
 
-    // HR
-    if (/^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) return `<span class="sh-hr">${hlEsc(line)}</span>`;
-
-    // Unordered list marker
     const ulM = line.match(/^(\s*)([-*+])([ \t]+)(.*)/);
     if (ulM) {
-      return hlEsc(ulM[1])
-        + `<span class="sh-list-marker">${hlEsc(ulM[2])}</span>`
-        + hlEsc(ulM[3])
-        + hlInline(ulM[4]);
+      result.push(hlEsc(ulM[1]) + `<span class="sh-list-marker">${hlEsc(ulM[2])}</span>` + hlEsc(ulM[3]) + hlInline(ulM[4]));
+      continue;
     }
 
-    // Ordered list marker
     const olM = line.match(/^(\s*)(\d+\.)([ \t]+)(.*)/);
     if (olM) {
-      return hlEsc(olM[1])
-        + `<span class="sh-list-marker">${hlEsc(olM[2])}</span>`
-        + hlEsc(olM[3])
-        + hlInline(olM[4]);
+      result.push(hlEsc(olM[1]) + `<span class="sh-list-marker">${hlEsc(olM[2])}</span>` + hlEsc(olM[3]) + hlInline(olM[4]));
+      continue;
     }
 
-    return hlInline(line);
-  }).join("\n");
+    result.push(hlInline(line));
+  }
+
+  flushHtmlBlock(); // flush if document ends without trailing blank line
+  return result.join("\n");
 }
 
 function hlInline(text) {
