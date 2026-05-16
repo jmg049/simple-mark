@@ -8127,7 +8127,7 @@ function buildProviderPayload() {
   return null;
 }
 
-function setActive(providerId, modelId) {
+function setActiveLlm(providerId, modelId) {
   state.settings.llmActive = { providerId, modelId };
   saveSettings();
   renderStatus();
@@ -8142,7 +8142,7 @@ function addProvider(p) {
   const firstModel = entry.kind === "local-custom"
     ? entry.repo + "/" + entry.file
     : (entry.models && entry.models[0]) || entry.model || "";
-  setActive(id, firstModel);
+  setActiveLlm(id, firstModel);
 }
 
 function removeProvider(id) {
@@ -8912,7 +8912,7 @@ async function testProviderConnection() {
       renderLlmSettings();
     } else if (e.target.id === "llm-active-select") {
       const [providerId, modelId] = e.target.value.split("::");
-      setActive(providerId, modelId);
+      setActiveLlm(providerId, modelId);
     } else if (e.target.id === "llm-add-kind") {
       state.__llmEditing = { ...(state.__llmEditing || {}), kind: e.target.value };
       renderLlmSettings();

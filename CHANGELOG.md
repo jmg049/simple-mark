@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Tab switching: clicking a document tab now works — the LLM subsystem had declared a duplicate `setActive` function that silently overrode the tab switcher, making all tab clicks a no-op
 - AI: small models no longer run indefinitely — `max_tokens` (capped at 2048, scaled to selection length) is now sent to both the OpenAI-compatible and local mistral.rs backends; temperature is set to 0.3 for deterministic editing output. The `enrich_html` skill prompt is rewritten with an explicit element allowlist and a hard stop-after-closing-tag instruction, fixing the list-tag runaway seen on sub-7B models
 
 ### Added
