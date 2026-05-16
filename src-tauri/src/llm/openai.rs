@@ -32,6 +32,7 @@ struct StreamChunk {
     choices: Vec<ChunkChoice>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn generate(
     app: &AppHandle,
     state: &LlmState,
@@ -40,6 +41,7 @@ pub async fn generate(
     model: &str,
     stream_id: &str,
     turns: Turns<'_>,
+    max_tokens: u32,
 ) -> Result<usize, String> {
     let url = format!(
         "{}/v1/chat/completions",
@@ -59,6 +61,8 @@ pub async fn generate(
         "model": model,
         "messages": messages,
         "stream": true,
+        "max_tokens": max_tokens,
+        "temperature": 0.3,
     });
 
     let client = Client::builder()

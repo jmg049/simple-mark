@@ -27,6 +27,11 @@ pub struct RunActionArgs {
     pub prior_assistant: Option<String>,
     #[serde(default)]
     pub refine: Option<String>,
+    /// Hard cap on completion tokens. Prevents small models from running
+    /// indefinitely when EOS instincts are weak. Frontend should always supply
+    /// this; backend falls back to 1536 if absent.
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
 }
 
 #[tauri::command]
@@ -45,6 +50,7 @@ pub async fn llm_run_action(
     let prompt_tokens = estimate_tokens(&system, &user, refine_pair.as_ref());
     let action_label = args.label.clone();
     let provider = args.provider.clone();
+    let max_tokens = args.max_tokens;
 
     let app_task = app.clone();
     let id_task = stream_id.clone();
@@ -71,7 +77,7 @@ pub async fn llm_run_action(
             user: &user,
             refine: refine_pair.as_ref().map(|(a, r)| (a.as_str(), r.as_str())),
         };
-        dispatch(&app_task, &st, &id_task, &provider, turns).await;
+        dispatch(&app_task, &st, &id_task, &provider, turns, max_tokens).await;
         st.active.lock().await.remove(&id_task);
     });
     state.active.lock().await.insert(stream_id.clone(), handle);
@@ -186,7 +192,9 @@ async fn dispatch(
     stream_id: &str,
     provider: &ProviderConfig,
     turns: Turns<'_>,
+    max_tokens: Option<u32>,
 ) {
+    let max_tokens = max_tokens.unwrap_or(1536);
     match provider {
         ProviderConfig::OpenaiCompatible {
             base_url,
@@ -202,6 +210,7 @@ async fn dispatch(
                 model,
                 stream_id,
                 turns,
+                max_tokens,
             )
             .await
             {
@@ -236,6 +245,7 @@ async fn dispatch(
                 info.tok_repo,
                 info.label,
                 turns,
+                max_tokens,
             )
             .await;
         }
@@ -245,7 +255,10 @@ async fn dispatch(
             file,
             tok_repo,
         } => {
-            run_local(app, state, stream_id, repo, file, tok_repo, label, turns).await;
+            run_local(
+                app, state, stream_id, repo, file, tok_repo, label, turns, max_tokens,
+            )
+            .await;
         }
     }
 }
@@ -273,13 +286,16 @@ async fn run_local(
     tok_repo: &str,
     label: &str,
     turns: Turns<'_>,
+    max_tokens: u32,
 ) {
     ensure_local_loaded(app, state, stream_id, repo, file, tok_repo, label).await;
     let guard = state.local_model.lock().await;
     let Some(loaded) = guard.as_ref() else {
         return; // load error already emitted
     };
-    if let Err(message) = super::mistral::generate(app, state, loaded, stream_id, turns).await {
+    if let Err(message) =
+        super::mistral::generate(app, state, loaded, stream_id, turns, max_tokens).await
+    {
         emit_error(app, state, stream_id, "generate", message);
     }
 }
@@ -295,6 +311,7 @@ async fn run_local(
     _tok_repo: &str,
     _label: &str,
     _turns: Turns<'_>,
+    _max_tokens: u32,
 ) {
     emit_error(
         app,

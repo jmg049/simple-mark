@@ -7949,9 +7949,10 @@ const BUILTIN_SKILLS = [
     kw: "grammar fix punctuation editor",
     builtIn: true,
     systemPrompt:
-      "You are a careful editor. Fix grammar, punctuation, and minor style issues " +
-      "while preserving the author's voice and every piece of markdown formatting " +
-      "(headings, lists, links, emphasis, citations). Return only the corrected text.",
+      "You are a careful copy editor. Fix grammar, punctuation, and minor style issues " +
+      "while preserving the author's voice and all markdown formatting " +
+      "(headings, lists, links, emphasis, code spans, citations). " +
+      "Output ONLY the corrected text — no preamble, no explanation, no trailing commentary.",
     userPromptTemplate: "Correct the following:\n\n{{input}}",
   },
   {
@@ -7960,9 +7961,15 @@ const BUILTIN_SKILLS = [
     kw: "enrich html css style passthrough",
     builtIn: true,
     systemPrompt:
-      "You are an expert at writing semantic HTML/CSS to enhance markdown content. " +
-      "Return only the HTML; no commentary, no fences, no explanation.",
-    userPromptTemplate: "Rewrite the following markdown region as styled HTML:\n\n{{input}}",
+      "You are an HTML formatter for a markdown editor. " +
+      "Convert the given text into ONE self-contained HTML block using semantic elements: " +
+      "<figure>, <figcaption>, <aside>, <details>/<summary>, <dl>/<dt>/<dd>, " +
+      "<table>/<thead>/<tbody>/<tr>/<th>/<td>, <blockquote>, <ul>/<ol>/<li>, or <p>. " +
+      "Add inline styles only when they materially improve readability. " +
+      "Do NOT wrap in <html>, <body>, <head>, or any document-level tags. " +
+      "Output ONLY the HTML fragment. Stop immediately after the final closing tag — " +
+      "no explanation, no markdown fences, no text after the closing tag.",
+    userPromptTemplate: "Convert the following to a single HTML block:\n\n{{input}}",
   },
   {
     id: "consistency",
@@ -7970,9 +7977,10 @@ const BUILTIN_SKILLS = [
     kw: "consistency acronym terminology capitalisation",
     builtIn: true,
     systemPrompt:
-      "You are a careful editor focused on consistency. Normalise capitalisation " +
-      "of acronyms, terminology, and proper nouns across the passage. Do not change " +
-      "meaning. Preserve all markdown formatting. Return only the corrected text.",
+      "You are a copy editor focused on consistency. Normalise capitalisation of acronyms, " +
+      "terminology, and proper nouns across the passage. Preserve meaning and all markdown " +
+      "formatting. Make no other changes. " +
+      "Output ONLY the corrected text — no preamble, no explanation.",
     userPromptTemplate: "Normalise the following:\n\n{{input}}",
   },
   {
@@ -8222,6 +8230,8 @@ async function runLlmAction(skillId) {
   }
 
   const userMsg = skill.userPromptTemplate.replace("{{input}}", input);
+  // Budget: generous enough not to truncate, capped so small models don't run forever.
+  const maxTokens = Math.min(2048, Math.max(512, input.length));
 
   _llmActive.skill        = skill;
   _llmActive.textarea     = ta;
@@ -8237,7 +8247,8 @@ async function runLlmAction(skillId) {
 
   try {
     _llmActive.streamId = await invoke("llm_run_action", {
-      args: { label: skill.label, system: skill.systemPrompt, user: userMsg, provider },
+      args: { label: skill.label, system: skill.systemPrompt, user: userMsg, provider,
+              maxTokens },
     });
   } catch (err) {
     setLlmPanelError(String(err));
@@ -8269,10 +8280,11 @@ async function refineLlmAction(refineText) {
   document.getElementById("llm-refine").disabled = true;
   document.getElementById("llm-refine").value    = "";
 
+  const maxTokens = Math.min(2048, Math.max(512, input.length));
   try {
     _llmActive.streamId = await invoke("llm_run_action", {
       args: { label: skill.label, system: skill.systemPrompt, user: userMsg, provider,
-              priorAssistant: prior, refine: refineText },
+              priorAssistant: prior, refine: refineText, maxTokens },
     });
   } catch (err) {
     setLlmPanelError(String(err));
