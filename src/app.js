@@ -129,6 +129,18 @@ const TWEAK_DEFAULTS = {
   codeSize: 0,               // 0 = follow CSS default; otherwise px
   editorLineHeight: 0,       // 0 = follow lineHeight; otherwise number
   codeLigatures: false,      // contextual ligatures in code/editor
+  // AI / LLM (opt-in at runtime; entry points and the side panel only
+  // appear when llmEnabled is true). Configuration lives in a dedicated
+  // panel separate from the main settings.
+  llmEnabled:   false,
+  // The currently-active provider + model. `providerId === "curated"` means
+  // a built-in model (modelId is one of `MODELS_CURATED[*].id`). Otherwise
+  // providerId is a uuid into `llmProviders` and modelId is the user's
+  // chosen model within that provider.
+  llmActive:    { providerId: "curated", modelId: "smollm2-1.7b" },
+  // User-added providers. The built-in curated provider is implicit and
+  // not stored here.
+  llmProviders: [],
 };
 
 const TOOLTIPS = {
@@ -1057,6 +1069,7 @@ root.innerHTML = `
       <button class="icon-btn" id="btn-save" title="Save (Ctrl+S)">${icon("save")}</button>
       <button class="icon-btn" id="btn-find" title="Find (Ctrl+F)">${icon("search")}</button>
       <button class="icon-btn" id="btn-outline" title="Outline (Ctrl+\\)">${icon("list")}</button>
+      <button class="icon-btn" id="btn-llm-settings" title="AI settings" hidden>${icon("sparkles")}</button>
       <button class="icon-btn" id="btn-settings" title="Settings (Ctrl+,)">${icon("settings")}</button>
     </div>
   </div>
@@ -1174,12 +1187,46 @@ root.innerHTML = `
     <div class="settings-body" id="settings-body"></div>
   </aside>
 
+  <div class="llm-overlay" id="llm-overlay"></div>
+  <aside class="llm-settings-panel" id="llm-settings-panel" aria-label="AI settings">
+    <div class="llm-settings-head">
+      <span class="llm-settings-icon">${icon("sparkles", 14)}</span>
+      <h3>AI</h3>
+      <button class="icon-btn" id="btn-llm-settings-close" title="Close">${icon("x")}</button>
+    </div>
+    <div class="llm-settings-body" id="llm-settings-body"></div>
+  </aside>
+
   <div class="confirm-overlay" id="confirm-overlay">
     <div class="confirm-box">
       <div class="confirm-msg" id="confirm-msg"></div>
       <div class="confirm-actions" id="confirm-actions"></div>
     </div>
   </div>
+
+  <aside class="llm-panel" id="llm-panel" aria-label="AI assist panel" hidden>
+    <div class="llm-panel-head">
+      <span class="llm-action-title" id="llm-action-title">AI</span>
+      <span class="llm-device-chip" id="llm-panel-device"></span>
+      <button class="llm-close" id="llm-close" title="Close">×</button>
+    </div>
+    <div class="llm-panel-meta">
+      <span id="llm-tokens">— in · — out</span>
+      <span id="llm-tps">— tok/s</span>
+    </div>
+    <details class="llm-reasoning" id="llm-reasoning" hidden>
+      <summary>Reasoning</summary>
+      <pre class="llm-reasoning-body" id="llm-reasoning-body"></pre>
+    </details>
+    <pre class="llm-output" id="llm-output"></pre>
+    <div class="llm-panel-foot">
+      <div class="llm-action-row">
+        <button class="llm-action primary" id="llm-accept" disabled>Accept</button>
+        <button class="llm-action" id="llm-reject">Reject</button>
+      </div>
+      <input class="llm-refine" id="llm-refine" placeholder="Refine (coming soon)" disabled />
+    </div>
+  </aside>
 </div>
 `;
 
@@ -1204,6 +1251,9 @@ const els = {
   replaceInput:  $("replace-input"),
   settingsPanel:    $("settings-panel"),
   settingsOverlay:  $("settings-overlay"),
+  llmPanel:         $("llm-settings-panel"),
+  llmOverlay:       $("llm-overlay"),
+  llmBody:          $("llm-settings-body"),
   settingsBody:     $("settings-body"),
   switcher:         $("switcher-overlay"),
   switcherInput:    $("switcher-input"),
@@ -3647,6 +3697,7 @@ function renderStatus() {
       ${savedSpan}
       ${lintSpan}
       <span class="group">${icon("clock", 11)} ${minutes} min read</span>
+      ${llmStatusChipHtml()}
       <span class="group status-theme" data-status="theme" title="Click to change theme">${THEMES.find(x => x.id === t.theme)?.label || ""}</span>
     </span>
   `;
@@ -3945,6 +3996,10 @@ function handleStatusClick(target) {
       if (a && a._saveState === "failed") showSaveErrorDialog(a, a._saveError || "Save failed");
       return;
     }
+    case "llm": {
+      toggleSettings(true);
+      return;
+    }
     case "path": {
       if (a && a.path && invoke) {
         invoke("reveal_in_os", { path: a.path }).catch(()=>{});
@@ -4161,6 +4216,11 @@ function renderSettings() {
         <input class="tweak-input word-goal-input" type="number" min="0" max="1000000" step="100"
           value="${t.wordGoal || 0}" placeholder="0 = off" data-tk="wordGoal"/>
       `)}
+    </div>
+
+    <div class="tweak-section">
+      <div class="tweak-section-title">AI</div>
+      <div class="hint">AI features (local + remote models, providers) have their own dedicated panel — click <button class="link-btn" id="open-llm-from-settings">Open AI settings</button> or use the ${icon("sparkles", 12)} button in the toolbar.</div>
     </div>
 
     <div class="tweak-section">
@@ -7059,9 +7119,11 @@ const _STATIC_CMDS = [
 ];
 
 function builtinCommands() {
-  // Append dynamic recent-file entries (change on every open) to the static list.
+  // Append dynamic entries (LLM actions, recent files) to the static list.
+  // LLM commands only surface when the feature is compiled in (see llmCommands).
   return [
     ..._STATIC_CMDS,
+    ...llmCommands(),
     ...state.settings.recents.map(r => ({
       id: "recent-" + r.path, label: `Open recent: ${r.name}`, kw: "open recent " + r.name + " " + r.path,
       run: () => openRecent(r.path),
@@ -7809,6 +7871,721 @@ if (tauriEvent) {
   tauriEvent.listen("tauri://drag-drop", onDrop);
   tauriEvent.listen("tauri://file-drop", onDrop);
 }
+
+// ---------- AI (providers + dedicated panel) ----------
+//
+// Philosophy (see project_llm_philosophy memory):
+// - Purely responsive, never predictive. User must intentfully invoke.
+// - All entry points (palette, status-bar chip, sparkles button) funnel
+//   into runLlmAction(actionId) and the AI settings panel.
+// - Full observability: every event lands in <app_log_dir>/llm.log
+//   AND on the llm://stream Tauri channel; the panel surfaces counts + tok/s.
+// - Provider abstraction: a "provider" is either the built-in curated list,
+//   a user-added local GGUF, or an OpenAI-compatible HTTP endpoint. The
+//   backend takes a ProviderConfig per call and is otherwise stateless.
+
+// Probed via `llm_status`. Shape:
+//   { feature_enabled, backend, device, loaded_local_repo, loaded_local_file }
+state.llm = state.llm || null;
+state.llmCurated = state.llmCurated || [];          // built-in models from backend
+state.llmSettingsOpen = false;                       // dedicated panel state
+state.__llmEditing = null;                           // in-progress add/edit form
+
+const _llmActive = {
+  streamId:     null,
+  action:       null,
+  textarea:     null,
+  selStart:     0,
+  selEnd:       0,
+  input:        "",
+  output:       "",
+  reasoning:    "",
+  promptTokens: 0,
+};
+
+// ---- init + status ----
+
+async function initLlm() {
+  if (!invoke) return;
+  try {
+    const [status, curated] = await Promise.all([
+      invoke("llm_status"),
+      invoke("llm_curated_models"),
+    ]);
+    state.llm = status;
+    state.llmCurated = curated || [];
+  } catch (err) {
+    console.warn("llm init failed", err);
+    state.llm = { feature_enabled: false, backend: "n/a", device: "n/a", loaded_local_repo: null, loaded_local_file: null };
+    state.llmCurated = [];
+  }
+  // Migrate old `llmModel` setting from earlier slices.
+  if (state.settings.llmModel && !state.settings.llmActive) {
+    state.settings.llmActive = { providerId: "curated", modelId: state.settings.llmModel };
+    delete state.settings.llmModel;
+    saveSettings();
+  }
+  // Surface sparkles button when feature is compiled in.
+  const btn = document.getElementById("btn-llm-settings");
+  if (btn) btn.hidden = !state.llm.feature_enabled;
+  renderStatus();
+  if (state.llmSettingsOpen) renderLlmSettings();
+}
+
+// Compile-time + runtime gate.
+function llmAvailable() {
+  return !!(state.llm && state.llm.feature_enabled && state.settings.llmEnabled && getActive());
+}
+
+// ---- active provider / model resolution ----
+
+function getActive() {
+  return state.settings.llmActive || null;
+}
+
+function getActiveProviderEntry() {
+  const a = getActive();
+  if (!a) return null;
+  if (a.providerId === "curated") {
+    return { kind: "curated", modelId: a.modelId };
+  }
+  const p = (state.settings.llmProviders || []).find(x => x.id === a.providerId);
+  return p ? { kind: p.kind, provider: p, modelId: a.modelId } : null;
+}
+
+function getActiveLabel() {
+  const e = getActiveProviderEntry();
+  if (!e) return "(none)";
+  if (e.kind === "curated") {
+    const m = state.llmCurated.find(x => x.id === e.modelId);
+    return m ? m.label : e.modelId;
+  }
+  if (e.kind === "local-custom") return `${e.provider.label} (local)`;
+  if (e.kind === "openai-compatible") return `${e.provider.label} · ${e.modelId}`;
+  return "(unknown)";
+}
+
+// Build the JSON the backend expects on llm_run_action.
+function buildProviderPayload() {
+  const e = getActiveProviderEntry();
+  if (!e) return null;
+  if (e.kind === "curated") {
+    return { kind: "local_curated", model_id: e.modelId };
+  }
+  if (e.kind === "local-custom") {
+    return {
+      kind: "local_custom",
+      label: e.provider.label,
+      repo:  e.provider.repo,
+      file:  e.provider.file,
+      tok_repo: e.provider.tokRepo,
+    };
+  }
+  if (e.kind === "openai-compatible") {
+    return {
+      kind: "openai_compatible",
+      label: e.provider.label,
+      base_url: e.provider.baseUrl,
+      api_key: e.provider.apiKey || null,
+      model: e.modelId,
+    };
+  }
+  return null;
+}
+
+function setActive(providerId, modelId) {
+  state.settings.llmActive = { providerId, modelId };
+  saveSettings();
+  renderStatus();
+  if (state.llmSettingsOpen) renderLlmSettings();
+}
+
+function addProvider(p) {
+  const id = "p-" + Math.random().toString(36).slice(2, 10);
+  const entry = { id, ...p };
+  state.settings.llmProviders = [...(state.settings.llmProviders || []), entry];
+  // Auto-select first model of the new provider so the user can use it immediately.
+  const firstModel = entry.kind === "local-custom"
+    ? entry.repo + "/" + entry.file
+    : (entry.models && entry.models[0]) || entry.model || "";
+  setActive(id, firstModel);
+}
+
+function removeProvider(id) {
+  const list = (state.settings.llmProviders || []).filter(p => p.id !== id);
+  state.settings.llmProviders = list;
+  if (state.settings.llmActive && state.settings.llmActive.providerId === id) {
+    state.settings.llmActive = { providerId: "curated", modelId: (state.llmCurated[0] && state.llmCurated[0].id) || "" };
+  }
+  saveSettings();
+  renderStatus();
+  if (state.llmSettingsOpen) renderLlmSettings();
+}
+
+// ---- palette + status chip ----
+
+function llmCommands() {
+  if (!state.llm || !state.llm.feature_enabled) return [];
+  if (!state.settings.llmEnabled) {
+    return [{
+      id:    "ai-enable",
+      label: "AI: Open AI settings (currently disabled)",
+      kw:    "ai llm settings enable open",
+      run:   () => toggleLlmSettings(true),
+    }];
+  }
+  return [
+    { id: "ai-enrich-html",
+      label: "AI: Enrich selection with HTML/CSS",
+      kw:    "ai llm enrich html css style passthrough",
+      run:   () => runLlmAction("enrich_html") },
+    { id: "ai-grammar",
+      label: "AI: Grammar pass on selection",
+      kw:    "ai llm grammar fix punctuation editor",
+      run:   () => runLlmAction("grammar") },
+    { id: "ai-consistency",
+      label: "AI: Consistency pass on selection",
+      kw:    "ai llm consistency acronym terminology capitalisation",
+      run:   () => runLlmAction("consistency") },
+    { id: "ai-settings",
+      label: "AI: Open AI settings",
+      kw:    "ai llm settings provider model configure",
+      run:   () => toggleLlmSettings(true) },
+  ];
+}
+
+function humanActionName(id) {
+  switch (id) {
+    case "enrich_html": return "Enrich with HTML/CSS";
+    case "grammar":     return "Grammar pass";
+    case "consistency": return "Consistency pass";
+    default:            return id;
+  }
+}
+
+function llmStatusChipHtml() {
+  const s = state.llm;
+  if (!s || !s.feature_enabled) return "";
+  if (!state.settings.llmEnabled) {
+    return `<span class="group status-llm" data-status="llm" title="AI features are off. Click to open AI settings.">ai off</span>`;
+  }
+  const tip = `Active: ${getActiveLabel()} · ${s.device} · click for AI settings`;
+  return `<span class="group status-llm loaded" data-status="llm" title="${escapeHtml(tip)}">${escapeHtml(s.device)}</span>`;
+}
+
+// ---- action invocation ----
+
+async function runLlmAction(actionId) {
+  if (!llmAvailable()) {
+    if (state.llm && state.llm.feature_enabled) {
+      showWlToast("Enable AI in the AI settings panel first.");
+      toggleLlmSettings(true);
+    } else {
+      showWlToast("Local AI not compiled in. Rebuild with --features llm or add a remote provider.");
+    }
+    return;
+  }
+  const provider = buildProviderPayload();
+  if (!provider) {
+    showWlToast("No active model — pick one in AI settings.");
+    toggleLlmSettings(true);
+    return;
+  }
+  const ta = document.getElementById("editor-area");
+  if (!ta) {
+    showWlToast("Switch to edit mode first.");
+    return;
+  }
+  const start = ta.selectionStart, end = ta.selectionEnd;
+  const input = ta.value.slice(start, end);
+  if (!input.trim()) {
+    showWlToast("Select some text to send to the model.");
+    return;
+  }
+
+  _llmActive.action       = actionId;
+  _llmActive.textarea     = ta;
+  _llmActive.selStart     = start;
+  _llmActive.selEnd       = end;
+  _llmActive.input        = input;
+  _llmActive.output       = "";
+  _llmActive.reasoning    = "";
+  _llmActive.promptTokens = 0;
+  _llmActive.streamId     = null;
+
+  openLlmPanel(actionId);
+
+  try {
+    _llmActive.streamId = await invoke("llm_run_action", {
+      args: { action: actionId, input, provider },
+    });
+  } catch (err) {
+    setLlmPanelError(String(err));
+  }
+}
+
+async function refineLlmAction(refineText) {
+  if (!_llmActive.action || !_llmActive.output) return;
+  const provider = buildProviderPayload();
+  if (!provider) {
+    showWlToast("No active model.");
+    return;
+  }
+  const prior  = _llmActive.output;
+  const action = _llmActive.action;
+  const input  = _llmActive.input || "";
+
+  _llmActive.output       = "";
+  _llmActive.reasoning    = "";
+  _llmActive.promptTokens = 0;
+  _llmActive.streamId     = null;
+
+  const out = document.getElementById("llm-output");
+  out.textContent = "";
+  out.classList.add("streaming");
+  setReasoningText("");
+  document.getElementById("llm-accept").disabled = true;
+  document.getElementById("llm-refine").disabled = true;
+  document.getElementById("llm-refine").value    = "";
+
+  try {
+    _llmActive.streamId = await invoke("llm_run_action", {
+      args: { action, input, provider, priorAssistant: prior, refine: refineText },
+    });
+  } catch (err) {
+    setLlmPanelError(String(err));
+  }
+}
+
+// ---- action panel (slide-out, right side) ----
+
+function openLlmPanel(actionId) {
+  const panel = document.getElementById("llm-panel");
+  panel.hidden = false;
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => panel.classList.add("open"))
+  );
+  document.getElementById("llm-action-title").textContent = humanActionName(actionId);
+  document.getElementById("llm-output").textContent = "";
+  document.getElementById("llm-output").classList.add("streaming");
+  setReasoningText("");
+  document.getElementById("llm-accept").disabled = true;
+  document.getElementById("llm-tokens").textContent = "— in · — out";
+  document.getElementById("llm-tps").textContent    = "— tok/s";
+  document.getElementById("llm-panel-device").textContent =
+    (state.llm && state.llm.device) || "";
+}
+
+function closeLlmPanel() {
+  const id = _llmActive.streamId;
+  if (id && invoke) {
+    invoke("llm_cancel", { streamId: id }).catch(() => {});
+  }
+  const panel = document.getElementById("llm-panel");
+  panel.classList.remove("open");
+  setTimeout(() => { panel.hidden = true; }, 220);
+  _llmActive.streamId = null;
+  _llmActive.textarea = null;
+  _llmActive.output   = "";
+  _llmActive.reasoning = "";
+}
+
+function setLlmPanelError(msg) {
+  const out = document.getElementById("llm-output");
+  out.classList.remove("streaming");
+  out.textContent = "Error: " + msg;
+  document.getElementById("llm-accept").disabled = true;
+}
+
+function setReasoningText(text) {
+  const wrap = document.getElementById("llm-reasoning");
+  const body = document.getElementById("llm-reasoning-body");
+  if (!wrap || !body) return;
+  if (!text) {
+    wrap.hidden = true;
+    body.textContent = "";
+  } else {
+    wrap.hidden = false;
+    body.textContent = text;
+    body.scrollTop = body.scrollHeight;
+  }
+}
+
+function handleLlmEvent(ev) {
+  if (!_llmActive.streamId || ev.stream_id !== _llmActive.streamId) return;
+
+  const out      = document.getElementById("llm-output");
+  const toksEl   = document.getElementById("llm-tokens");
+  const tpsEl    = document.getElementById("llm-tps");
+  const acceptEl = document.getElementById("llm-accept");
+
+  if (ev.kind === "loading") {
+    out.textContent = ev.message;
+    out.classList.add("streaming");
+    return;
+  }
+  if (ev.kind === "request") {
+    _llmActive.promptTokens = ev.prompt_tokens;
+    toksEl.textContent = `${ev.prompt_tokens} in · 0 out`;
+    out.textContent = "";
+    if (state.llm && ev.model) {
+      // Track newly-loaded local model on the status side.
+      if (ev.backend && ev.backend.startsWith("local")) {
+        state.llm.loaded_local_repo = ev.model;
+      }
+    }
+  } else if (ev.kind === "token") {
+    if (ev.token_kind === "reasoning") {
+      _llmActive.reasoning += ev.text;
+      setReasoningText(_llmActive.reasoning);
+    } else {
+      _llmActive.output += ev.text;
+      out.textContent = _llmActive.output;
+      out.scrollTop = out.scrollHeight;
+    }
+    toksEl.textContent = `${_llmActive.promptTokens} in · ${ev.index + 1} out`;
+  } else if (ev.kind === "done") {
+    out.classList.remove("streaming");
+    toksEl.textContent = `${_llmActive.promptTokens} in · ${ev.completion_tokens} out`;
+    tpsEl.textContent  = `${ev.tokens_per_sec.toFixed(1)} tok/s`;
+    if (_llmActive.output) {
+      acceptEl.disabled = false;
+      const refineEl = document.getElementById("llm-refine");
+      refineEl.disabled = false;
+      refineEl.placeholder = "Refine: e.g. make it warmer";
+    }
+  } else if (ev.kind === "cancelled") {
+    out.classList.remove("streaming");
+    out.textContent = out.textContent + "\n\n[cancelled]";
+    acceptEl.disabled = true;
+  } else if (ev.kind === "error") {
+    setLlmPanelError(`${ev.stage}: ${ev.message}`);
+  }
+}
+
+function acceptLlmOutput() {
+  const ta = _llmActive.textarea;
+  if (!ta || !_llmActive.output) return;
+  const v = ta.value;
+  ta.value = v.slice(0, _llmActive.selStart) + _llmActive.output + v.slice(_llmActive.selEnd);
+  const caret = _llmActive.selStart + _llmActive.output.length;
+  ta.setSelectionRange(caret, caret);
+  flushEdit(ta);
+  closeLlmPanel();
+}
+
+// ---- dedicated AI settings panel ----
+
+function toggleLlmSettings(force) {
+  state.llmSettingsOpen = (typeof force === "boolean") ? force : !state.llmSettingsOpen;
+  els.llmPanel.classList.toggle("open", state.llmSettingsOpen);
+  els.llmOverlay.classList.toggle("open", state.llmSettingsOpen);
+  if (state.llmSettingsOpen) renderLlmSettings();
+}
+
+function renderLlmSettings() {
+  if (!els.llmBody) return;
+  const t = state.settings;
+  if (!state.llm) {
+    els.llmBody.innerHTML = `<div class="hint">Probing AI subsystem…</div>`;
+    return;
+  }
+
+  const featureBanner = state.llm.feature_enabled
+    ? `<div class="hint">Local backend compiled in (mistral.rs · device: <strong>${esc(state.llm.device)}</strong>). Remote backends are always available.</div>`
+    : `<div class="hint">Local backend <strong>not</strong> compiled in. To run models on this machine, rebuild with <code>cargo tauri dev -- --features llm</code> (or <code>llm-cuda</code> / <code>llm-metal</code>). You can still add remote providers below.</div>`;
+
+  const enableToggle = `
+    <div class="llm-row">
+      <label class="llm-toggle">
+        <input type="checkbox" id="llm-enable-toggle"${t.llmEnabled ? " checked" : ""}/>
+        <span>Enable AI</span>
+      </label>
+      <div class="hint">Until this is on, no model loads and no AI palette entries appear. Off by default — the editor never reaches out unless you ask.</div>
+    </div>
+  `;
+
+  return (els.llmBody.innerHTML = `
+    ${featureBanner}
+    ${enableToggle}
+    ${renderLlmActiveSection()}
+    ${renderLlmCuratedSection()}
+    ${renderLlmProvidersSection()}
+    ${renderLlmAddProvider()}
+  `, undefined);
+}
+
+function renderLlmActiveSection() {
+  const t = state.settings;
+  if (!t.llmEnabled) return "";
+  const active = getActive();
+  const options = [];
+
+  if (state.llm && state.llm.feature_enabled) {
+    options.push(`<optgroup label="Curated (local)">${
+      state.llmCurated.map(m => {
+        const sel = (active && active.providerId === "curated" && active.modelId === m.id) ? " selected" : "";
+        return `<option value="curated::${esc(m.id)}"${sel}>${esc(m.label)} — ~${m.approx_mb} MB${m.gpu_recommended ? " · GPU" : ""}</option>`;
+      }).join("")
+    }</optgroup>`);
+  }
+
+  for (const p of (t.llmProviders || [])) {
+    if (p.kind === "local-custom") {
+      const id = p.repo + "/" + p.file;
+      const sel = (active && active.providerId === p.id) ? " selected" : "";
+      options.push(`<optgroup label="${esc(p.label)} (custom local)">
+        <option value="${esc(p.id)}::${esc(id)}"${sel}>${esc(p.file)}</option>
+      </optgroup>`);
+    } else if (p.kind === "openai-compatible") {
+      const models = (p.models && p.models.length ? p.models : (p.model ? [p.model] : []));
+      options.push(`<optgroup label="${esc(p.label)} (remote)">${
+        models.map(m => {
+          const sel = (active && active.providerId === p.id && active.modelId === m) ? " selected" : "";
+          return `<option value="${esc(p.id)}::${esc(m)}"${sel}>${esc(m)}</option>`;
+        }).join("")
+      }</optgroup>`);
+    }
+  }
+
+  return `
+    <div class="llm-section">
+      <div class="llm-section-title">Active model</div>
+      <select class="tweak-select" id="llm-active-select">
+        ${options.join("") || "<option disabled>(no models available)</option>"}
+      </select>
+      <div class="hint">Current: <strong>${esc(getActiveLabel())}</strong></div>
+    </div>
+  `;
+}
+
+function renderLlmCuratedSection() {
+  if (!state.llm || !state.llm.feature_enabled || !state.llmCurated.length) return "";
+  return `
+    <div class="llm-section">
+      <div class="llm-section-title">Built-in models</div>
+      <div class="hint">Curated GGUFs we know download cleanly via HuggingFace. First use of any model downloads ~its size from HF and caches it.</div>
+      <ul class="llm-model-list">
+        ${state.llmCurated.map(m => `
+          <li>
+            <strong>${esc(m.label)}</strong> <span class="llm-mb">~${m.approx_mb} MB${m.gpu_recommended ? " · GPU recommended" : ""}</span>
+            <div class="hint">${esc(m.description)}</div>
+          </li>
+        `).join("")}
+      </ul>
+    </div>
+  `;
+}
+
+function renderLlmProvidersSection() {
+  const list = state.settings.llmProviders || [];
+  if (!list.length) return "";
+  return `
+    <div class="llm-section">
+      <div class="llm-section-title">Your providers</div>
+      ${list.map(p => `
+        <div class="llm-provider-card" data-pid="${esc(p.id)}">
+          <div class="llm-provider-head">
+            <strong>${esc(p.label)}</strong>
+            <span class="llm-provider-kind">${p.kind === "local-custom" ? "local · custom GGUF" : "remote · OpenAI-compatible"}</span>
+            <button class="llm-provider-remove" data-remove="${esc(p.id)}" title="Remove this provider">${icon("trash", 13)}</button>
+          </div>
+          ${p.kind === "local-custom"
+            ? `<div class="hint"><code>${esc(p.repo)}</code> / <code>${esc(p.file)}</code></div>`
+            : `<div class="hint"><code>${esc(p.baseUrl)}</code> · ${p.models && p.models.length ? p.models.length + " model" + (p.models.length === 1 ? "" : "s") : "(no models yet — edit to add)"}</div>`}
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderLlmAddProvider() {
+  const e = state.__llmEditing;
+  if (!e) {
+    return `
+      <div class="llm-section">
+        <button class="llm-add-btn" id="llm-add-btn">${icon("plus", 12)} Add a provider</button>
+        <div class="hint">Add a custom local GGUF (anything mistral.rs can load) or any OpenAI-compatible HTTP endpoint (Ollama, llama-server, vLLM, hosted APIs).</div>
+      </div>
+    `;
+  }
+  const isLocal = e.kind === "local-custom";
+  return `
+    <div class="llm-section">
+      <div class="llm-section-title">Add provider</div>
+      <div class="llm-add-form">
+        <label class="llm-field">
+          <span>Kind</span>
+          <select id="llm-add-kind">
+            <option value="local-custom"${isLocal ? " selected" : ""}>Local — custom GGUF</option>
+            <option value="openai-compatible"${!isLocal ? " selected" : ""}>Remote — OpenAI-compatible HTTP</option>
+          </select>
+        </label>
+        <label class="llm-field">
+          <span>Display name</span>
+          <input id="llm-add-label" value="${esc(e.label || "")}" placeholder="${isLocal ? "e.g. My fine-tuned model" : "e.g. Local Ollama"}"/>
+        </label>
+        ${isLocal ? `
+          <label class="llm-field">
+            <span>HuggingFace repo</span>
+            <input id="llm-add-repo" value="${esc(e.repo || "")}" placeholder="e.g. bartowski/Mistral-7B-Instruct-v0.3-GGUF"/>
+          </label>
+          <label class="llm-field">
+            <span>GGUF filename</span>
+            <input id="llm-add-file" value="${esc(e.file || "")}" placeholder="e.g. Mistral-7B-Instruct-v0.3-Q4_K_M.gguf"/>
+          </label>
+          <label class="llm-field">
+            <span>Tokenizer repo</span>
+            <input id="llm-add-tokrepo" value="${esc(e.tokRepo || "")}" placeholder="e.g. mistralai/Mistral-7B-Instruct-v0.3"/>
+          </label>
+        ` : `
+          <label class="llm-field">
+            <span>Base URL</span>
+            <input id="llm-add-baseurl" value="${esc(e.baseUrl || "")}" placeholder="e.g. http://localhost:11434"/>
+          </label>
+          <label class="llm-field">
+            <span>API key <small>(optional)</small></span>
+            <input id="llm-add-apikey" type="password" value="${esc(e.apiKey || "")}" placeholder="leave blank for local endpoints"/>
+          </label>
+          <label class="llm-field">
+            <span>Models <small>(comma-separated, or use Test connection)</small></span>
+            <input id="llm-add-models" value="${esc((e.models || []).join(", "))}" placeholder="e.g. qwen2.5-coder:7b, llama3.3:70b"/>
+          </label>
+          <div class="llm-add-row">
+            <button class="llm-test-btn" id="llm-add-test">Test connection</button>
+            <span class="hint" id="llm-add-test-result">${esc(e.testResult || "")}</span>
+          </div>
+        `}
+        <div class="llm-add-row">
+          <button class="llm-action primary" id="llm-add-save">Save</button>
+          <button class="llm-action" id="llm-add-cancel">Cancel</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function startAddProvider(kind) {
+  state.__llmEditing = { kind: kind || "local-custom" };
+  renderLlmSettings();
+}
+
+function cancelAddProvider() {
+  state.__llmEditing = null;
+  renderLlmSettings();
+}
+
+function commitAddProvider() {
+  const e = state.__llmEditing;
+  if (!e) return;
+  const $get = (id) => (document.getElementById(id) || {}).value || "";
+  const label = $get("llm-add-label").trim();
+  if (!label) { showWlToast("Give the provider a display name."); return; }
+
+  if (e.kind === "local-custom") {
+    const repo = $get("llm-add-repo").trim();
+    const file = $get("llm-add-file").trim();
+    const tokRepo = $get("llm-add-tokrepo").trim() || repo.replace(/-GGUF$/i, "");
+    if (!repo || !file) { showWlToast("Repo + filename are required."); return; }
+    addProvider({ kind: "local-custom", label, repo, file, tokRepo });
+  } else {
+    const baseUrl = $get("llm-add-baseurl").trim().replace(/\/+$/, "");
+    const apiKey  = $get("llm-add-apikey");
+    const modelsStr = $get("llm-add-models");
+    const models = modelsStr.split(",").map(s => s.trim()).filter(Boolean);
+    if (!baseUrl) { showWlToast("Base URL is required."); return; }
+    if (!models.length) { showWlToast("List at least one model (or use Test connection to discover)."); return; }
+    addProvider({ kind: "openai-compatible", label, baseUrl, apiKey, model: models[0], models });
+  }
+  state.__llmEditing = null;
+  renderLlmSettings();
+}
+
+async function testProviderConnection() {
+  const e = state.__llmEditing;
+  if (!e || e.kind !== "openai-compatible") return;
+  const baseUrl = (document.getElementById("llm-add-baseurl") || {}).value || "";
+  const apiKey  = (document.getElementById("llm-add-apikey") || {}).value || "";
+  const resultEl = document.getElementById("llm-add-test-result");
+  if (resultEl) resultEl.textContent = "Testing…";
+  try {
+    const r = await invoke("llm_test_provider", { args: { baseUrl, apiKey } });
+    if (r.ok) {
+      e.testResult = `✓ ${r.models.length} model${r.models.length === 1 ? "" : "s"} discovered`;
+      const modelsInput = document.getElementById("llm-add-models");
+      if (modelsInput && !modelsInput.value.trim()) {
+        modelsInput.value = r.models.join(", ");
+      }
+    } else {
+      e.testResult = `✗ ${r.error || "failed"}`;
+    }
+  } catch (err) {
+    e.testResult = "✗ " + err;
+  }
+  if (resultEl) resultEl.textContent = e.testResult;
+}
+
+// ---- one-time wiring ----
+
+(function wireLlm() {
+  document.getElementById("llm-close").onclick  = closeLlmPanel;
+  document.getElementById("llm-reject").onclick = closeLlmPanel;
+  document.getElementById("llm-accept").onclick = acceptLlmOutput;
+  const refineEl = document.getElementById("llm-refine");
+  refineEl.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || refineEl.disabled) return;
+    e.preventDefault();
+    const txt = refineEl.value.trim();
+    if (!txt) return;
+    refineLlmAction(txt);
+  });
+
+  // Toolbar + close + overlay-click wire-up for the dedicated AI panel.
+  document.getElementById("btn-llm-settings").onclick = () => toggleLlmSettings();
+  document.getElementById("btn-llm-settings-close").onclick = () => toggleLlmSettings(false);
+  els.llmOverlay.onclick = () => toggleLlmSettings(false);
+
+  // Pointer from main settings → dedicated AI panel (event delegation since
+  // settings body is re-rendered).
+  els.settingsBody.addEventListener("click", (e) => {
+    if (e.target.closest("#open-llm-from-settings")) {
+      toggleSettings(false);
+      toggleLlmSettings(true);
+    }
+  });
+
+  // AI panel body: all controls handled via delegation since the body is
+  // re-rendered every time the panel opens or state changes.
+  els.llmBody.addEventListener("change", (e) => {
+    if (e.target.id === "llm-enable-toggle") {
+      state.settings.llmEnabled = e.target.checked;
+      saveSettings();
+      renderStatus();
+      renderLlmSettings();
+    } else if (e.target.id === "llm-active-select") {
+      const [providerId, modelId] = e.target.value.split("::");
+      setActive(providerId, modelId);
+    } else if (e.target.id === "llm-add-kind") {
+      state.__llmEditing = { ...(state.__llmEditing || {}), kind: e.target.value };
+      renderLlmSettings();
+    }
+  });
+  els.llmBody.addEventListener("click", (e) => {
+    const remove = e.target.closest("[data-remove]");
+    if (remove) { removeProvider(remove.dataset.remove); return; }
+    if (e.target.closest("#llm-add-btn"))     { startAddProvider(); return; }
+    if (e.target.closest("#llm-add-save"))    { commitAddProvider(); return; }
+    if (e.target.closest("#llm-add-cancel"))  { cancelAddProvider(); return; }
+    if (e.target.closest("#llm-add-test"))    { testProviderConnection(); return; }
+  });
+
+  if (tauriEvent) {
+    tauriEvent.listen("llm://stream", (e) => {
+      if (e && e.payload) handleLlmEvent(e.payload);
+    });
+  }
+  initLlm();
+})();
 
 // ---------- Confirm dialog ----------
 // @param htmlMsg {string} Pre-sanitized HTML for the message body. All
