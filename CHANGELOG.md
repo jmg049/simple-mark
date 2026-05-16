@@ -193,6 +193,8 @@ All notable changes to this project will be documented in this file.
 - App failed to load (blank window) due to raw backticks in the code block button label breaking the HTML template literal
 - Print output rendered with dark theme backgrounds; all CSS theme tokens are now overridden to neutral light values in @media print
 - Ctrl+P now triggers Print / Export PDF; Ctrl+Shift+P opens the command palette
+- Find & Replace: searching in edit/split mode no longer steals focus from the search input on every keystroke (caused typed characters to land in the editor instead of the query, and locked up tab switching in WebKitGTK)
+- Find & Replace: regex patterns with capture groups (e.g. `(\w+)-(\w+)`) now highlight correctly in view mode; the previous `String.replace` callback misread the match offset when groups were present
 - Editor: line-number gutter now stays aligned on wrapped lines — each gutter row mirrors the textarea's actual line text (rendered transparent) so CSS wrapping is identical; numbers are supplied by CSS counters
 - Quick file switcher: `state.files[id]` lookup bug meant the "open" badge never showed; now resolves IDs correctly, surfaces unsaved drafts, and routes Enter through a helper that re-uses existing tabs
 

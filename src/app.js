@@ -141,6 +141,8 @@ const TWEAK_DEFAULTS = {
   // User-added providers. The built-in curated provider is implicit and
   // not stored here.
   llmProviders: [],
+  // Skill overrides (built-in) and custom skills. See resolveSkills().
+  llmSkills: [],
 };
 
 const TOOLTIPS = {
@@ -777,6 +779,22 @@ function slug(text) {
   return text.toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-");
 }
 
+// Strip inline markdown and HTML from a heading string for plain-text display.
+function stripHeadingText(text) {
+  return text
+    .replace(/<[^>]+>/g, "")                       // HTML tags
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")      // images ![alt](url)
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")       // links [text](url)
+    .replace(/\[([^\]]*)\]\[[^\]]*\]/g, "$1")      // ref links [text][ref]
+    .replace(/\*\*([^*]+)\*\*/g, "$1")             // bold **text**
+    .replace(/__([^_]+)__/g, "$1")                 // bold __text__
+    .replace(/\*([^*]+)\*/g, "$1")                 // italic *text*
+    .replace(/_([^_]+)_/g, "$1")                   // italic _text_
+    .replace(/~~([^~]+)~~/g, "$1")                 // strikethrough ~~text~~
+    .replace(/`([^`]+)`/g, "$1")                   // inline code `code`
+    .trim();
+}
+
 // ---------- Frontmatter ----------
 // Hand-rolled tolerant parser. NOT a full YAML spec implementation — covers
 // the keys 95% of markdown documents actually use: scalars, inline lists
@@ -1214,6 +1232,10 @@ root.innerHTML = `
       <span id="llm-tokens">— in · — out</span>
       <span id="llm-tps">— tok/s</span>
     </div>
+    <div class="llm-loading-state" id="llm-loading-state" hidden>
+      <span class="llm-loading-pulse"></span>
+      <span class="llm-loading-msg" id="llm-loading-msg">Loading model…</span>
+    </div>
     <details class="llm-reasoning" id="llm-reasoning" hidden>
       <summary>Reasoning</summary>
       <pre class="llm-reasoning-body" id="llm-reasoning-body"></pre>
@@ -1533,7 +1555,7 @@ function setTweak(key, value) {
   state.settings[key] = value;
   saveSettings();
   applySettings();
-  if (key === "density" || key === "showGutter") renderContent();
+  if (key === "density" || key === "showGutter") { saveScrollPos(); renderContent(); restoreScrollPos(); }
   if (key === "theme") { initMermaid(); rerunMermaidOnExisting(); }
   renderTabs();
   renderSettings();
@@ -1806,7 +1828,9 @@ async function reloadFromDisk(f) {
     f.dirty = false;
     saveDraftsThrottled();
     if (f.id === state.activeId) {
+      saveScrollPos();
       renderContent();
+      restoreScrollPos();
       renderOutline();
       renderStatus();
       renderTitle();
@@ -2143,12 +2167,14 @@ function restoreScrollPos() {
     const editor = document.querySelector(".editor");
     const ta = document.getElementById("editor-area");
     if (reader && a._readerScroll != null) reader.scrollTop = a._readerScroll;
-    if (editor && a._editorScroll != null) editor.scrollTop = a._editorScroll;
     if (ta && a._caret != null) {
       try {
         ta.setSelectionRange(a._caret, a._selEnd != null ? a._selEnd : a._caret);
       } catch (_) {}
     }
+    // Set editor scroll last — setSelectionRange scrolls the editor to the caret,
+    // so we override that after the fact to restore the saved position.
+    if (editor && a._editorScroll != null) editor.scrollTop = a._editorScroll;
   });
 }
 
@@ -3019,7 +3045,7 @@ function renderOutline() {
           <div class="outline-item h${h.level}${h.id === state.activeHeading ? " active" : ""}"
                data-jump="${h.id}" title="${h.words} words">
             ${caret}
-            <span class="outline-name">${escapeHtml(h.text)}</span>
+            <span class="outline-name">${escapeHtml(stripHeadingText(h.text))}</span>
             <span class="outline-count">${h.words}</span>
           </div>`;
       }).join("")
@@ -3198,7 +3224,7 @@ function renderContent() {
     ta.value = a.content;
     ta.style.whiteSpace = state.settings.wordWrap !== false ? "pre-wrap" : "pre";
     updateHighlight();
-    ta.focus();
+    ta.focus({ preventScroll: true });
   } else if (state.mode === "lens") {
     els.content.innerHTML = `
       <div class="single">
@@ -3208,7 +3234,7 @@ function renderContent() {
       </div>
     `;
     const lens = document.getElementById("lens-area");
-    if (lens) lens.focus();
+    if (lens) lens.focus({ preventScroll: true });
   } else {
     // split
     const _sr = Math.min(0.8, Math.max(0.2, t.splitRatio || 0.5));
@@ -6735,7 +6761,9 @@ function highlightFind() {
   const re = buildFindRegex();
   if (!re) { els.findCount.textContent = "invalid"; return; }
 
-  // Edit / split mode: use the editor highlight layer.
+  // Edit / split mode: paint all matches in the overlay layer.
+  // Do NOT call ta.focus() here — stealing focus from a setTimeout breaks
+  // WebKitGTK event routing and locks up tabs/buttons.
   const ta = document.getElementById("editor-area");
   if (ta) {
     const allMatches = collectMatches(ta.value, re);
@@ -6744,22 +6772,13 @@ function highlightFind() {
       updateEditorFindLayer([], -1);
       return;
     }
-    // Highlight all matches; jump to the nearest one after the cursor.
-    updateEditorFindLayer(allMatches, 0);
-    els.findCount.textContent = `1 / ${allMatches.length}`;
-    // Navigate to first match without re-running the full collectMatches.
-    const hit = allMatches[0];
-    ta.focus();
-    ta.setSelectionRange(hit.index, hit.end);
-    const before = ta.value.slice(0, hit.index);
-    const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
-    const line = (before.match(/\n/g) || []).length;
-    const editor = ta.closest(".editor");
-    if (editor) editor.scrollTo({ top: Math.max(0, ta.offsetTop + line * lh - editor.clientHeight / 2) });
+    updateEditorFindLayer(allMatches, -1);
+    els.findCount.textContent = String(allMatches.length);
     return;
   }
 
   // View mode: highlight matches inside .reader-inner with <mark> elements.
+  // Use re.exec loop so the offset is always correct even with capture groups.
   const reader = document.querySelector(".reader-inner");
   if (!reader) { els.findCount.textContent = "—"; return; }
   let count = 0;
@@ -6770,16 +6789,17 @@ function highlightFind() {
       if (!re.test(text)) return;
       re.lastIndex = 0;
       const frag = document.createDocumentFragment();
-      let last = 0;
-      text.replace(re, (m, idx) => {
-        frag.appendChild(document.createTextNode(text.slice(last, idx)));
+      let last = 0, m;
+      while ((m = re.exec(text)) !== null) {
+        frag.appendChild(document.createTextNode(text.slice(last, m.index)));
         const mk = document.createElement("mark");
         mk.className = "__find_hit";
-        mk.textContent = m;
+        mk.textContent = m[0];
         frag.appendChild(mk);
-        last = idx + m.length;
+        last = m.index + m[0].length;
         count++;
-      });
+        if (m[0].length === 0) re.lastIndex++;
+      }
       frag.appendChild(document.createTextNode(text.slice(last)));
       node.parentNode.replaceChild(frag, node);
     } else if (node.nodeType === 1 && node.childNodes && !node.classList?.contains("__find_hit")) {
@@ -7872,28 +7892,101 @@ if (tauriEvent) {
   tauriEvent.listen("tauri://file-drop", onDrop);
 }
 
-// ---------- AI (providers + dedicated panel) ----------
+// ---------- AI (providers, skills, + dedicated panel) ----------
 //
 // Philosophy (see project_llm_philosophy memory):
 // - Purely responsive, never predictive. User must intentfully invoke.
 // - All entry points (palette, status-bar chip, sparkles button) funnel
-//   into runLlmAction(actionId) and the AI settings panel.
+//   into runLlmAction(skillId) and the AI settings panel.
 // - Full observability: every event lands in <app_log_dir>/llm.log
 //   AND on the llm://stream Tauri channel; the panel surfaces counts + tok/s.
 // - Provider abstraction: a "provider" is either the built-in curated list,
 //   a user-added local GGUF, or an OpenAI-compatible HTTP endpoint. The
 //   backend takes a ProviderConfig per call and is otherwise stateless.
+// - Skill abstraction: prompts live in JS as data (BUILTIN_SKILLS + user
+//   overrides/custom entries in state.settings.llmSkills). The Rust backend
+//   receives (label, system, user) and is prompt-agnostic.
+
+// Built-in skill definitions. Prompts intentionally verbose — local models
+// benefit from explicit constraints. User overrides are merged in resolveSkills().
+const BUILTIN_SKILLS = [
+  {
+    id: "grammar",
+    label: "Grammar pass",
+    kw: "grammar fix punctuation editor",
+    builtIn: true,
+    systemPrompt:
+      "You are a careful editor. Fix grammar, punctuation, and minor style issues " +
+      "while preserving the author's voice and every piece of markdown formatting " +
+      "(headings, lists, links, emphasis, citations). Return only the corrected text.",
+    userPromptTemplate: "Correct the following:\n\n{{input}}",
+  },
+  {
+    id: "enrich_html",
+    label: "Enrich with HTML/CSS",
+    kw: "enrich html css style passthrough",
+    builtIn: true,
+    systemPrompt:
+      "You are an expert at writing semantic HTML/CSS to enhance markdown content. " +
+      "Return only the HTML; no commentary, no fences, no explanation.",
+    userPromptTemplate: "Rewrite the following markdown region as styled HTML:\n\n{{input}}",
+  },
+  {
+    id: "consistency",
+    label: "Consistency pass",
+    kw: "consistency acronym terminology capitalisation",
+    builtIn: true,
+    systemPrompt:
+      "You are a careful editor focused on consistency. Normalise capitalisation " +
+      "of acronyms, terminology, and proper nouns across the passage. Do not change " +
+      "meaning. Preserve all markdown formatting. Return only the corrected text.",
+    userPromptTemplate: "Normalise the following:\n\n{{input}}",
+  },
+  {
+    id: "skill_writer",
+    label: "Write / refine a skill",
+    kw: "skill write create refine prompt engineering assistant",
+    builtIn: true,
+    systemPrompt:
+      "You are an expert prompt engineer for simple-mark, a markdown editor with an " +
+      "LLM skill system. Each skill has a system prompt (role + hard constraints) and " +
+      "a user template (the per-invocation message, with {{input}} where selected text goes). " +
+      "The editor renders standard markdown plus inline HTML/CSS: semantic elements " +
+      "(blockquote, figure, aside, details, dl, table) and inline styles are all permitted. " +
+      "When writing prompts, be explicit about output format (e.g. 'return only …', " +
+      "'no preamble', 'preserve all markdown formatting'). One skill = one clear task. " +
+      "Output ONLY the following structure, no other text:\n\n" +
+      "SYSTEM:\n<system prompt>\n\nUSER TEMPLATE:\n<user template using {{input}}>",
+    userPromptTemplate:
+      "Write or refine this skill description into a system prompt and user template:\n\n{{input}}",
+  },
+];
+
+// Returns the live skill list: built-ins merged with any user overrides,
+// followed by user-created custom skills.
+function resolveSkills() {
+  const saved = state.settings.llmSkills || [];
+  const builtinIds = new Set(BUILTIN_SKILLS.map(b => b.id));
+  const overrideMap = new Map(saved.filter(s => builtinIds.has(s.id)).map(s => [s.id, s]));
+  const customs = saved.filter(s => !builtinIds.has(s.id));
+  const builtIns = BUILTIN_SKILLS.map(b => {
+    const ov = overrideMap.get(b.id) || {};
+    return { ...b, ...ov, builtIn: true, modified: overrideMap.has(b.id) };
+  });
+  return [...builtIns, ...customs];
+}
 
 // Probed via `llm_status`. Shape:
 //   { feature_enabled, backend, device, loaded_local_repo, loaded_local_file }
 state.llm = state.llm || null;
 state.llmCurated = state.llmCurated || [];          // built-in models from backend
 state.llmSettingsOpen = false;                       // dedicated panel state
-state.__llmEditing = null;                           // in-progress add/edit form
+state.__llmEditing = null;                           // in-progress provider add/edit form
+state.__llmEditingSkill = null;                      // in-progress skill edit state
 
 const _llmActive = {
   streamId:     null,
-  action:       null,
+  skill:        null,   // resolved skill object for the running action
   textarea:     null,
   selStart:     0,
   selEnd:       0,
@@ -8035,32 +8128,21 @@ function llmCommands() {
     }];
   }
   return [
-    { id: "ai-enrich-html",
-      label: "AI: Enrich selection with HTML/CSS",
-      kw:    "ai llm enrich html css style passthrough",
-      run:   () => runLlmAction("enrich_html") },
-    { id: "ai-grammar",
-      label: "AI: Grammar pass on selection",
-      kw:    "ai llm grammar fix punctuation editor",
-      run:   () => runLlmAction("grammar") },
-    { id: "ai-consistency",
-      label: "AI: Consistency pass on selection",
-      kw:    "ai llm consistency acronym terminology capitalisation",
-      run:   () => runLlmAction("consistency") },
-    { id: "ai-settings",
+    ...resolveSkills().map(s => ({
+      id:    `ai-skill-${s.id}`,
+      label: `AI: ${s.label}`,
+      kw:    `ai llm ${s.kw}`,
+      run:   () => runLlmAction(s.id),
+    })),
+    { id:    "ai-settings",
       label: "AI: Open AI settings",
       kw:    "ai llm settings provider model configure",
       run:   () => toggleLlmSettings(true) },
+    { id:    "ai-skills",
+      label: "AI: Manage skills",
+      kw:    "ai llm skill prompt manage edit custom",
+      run:   () => toggleLlmSettings(true) },
   ];
-}
-
-function humanActionName(id) {
-  switch (id) {
-    case "enrich_html": return "Enrich with HTML/CSS";
-    case "grammar":     return "Grammar pass";
-    case "consistency": return "Consistency pass";
-    default:            return id;
-  }
 }
 
 function llmStatusChipHtml() {
@@ -8075,7 +8157,7 @@ function llmStatusChipHtml() {
 
 // ---- action invocation ----
 
-async function runLlmAction(actionId) {
+async function runLlmAction(skillId) {
   if (!llmAvailable()) {
     if (state.llm && state.llm.feature_enabled) {
       showWlToast("Enable AI in the AI settings panel first.");
@@ -8091,6 +8173,9 @@ async function runLlmAction(actionId) {
     toggleLlmSettings(true);
     return;
   }
+  const skill = resolveSkills().find(s => s.id === skillId);
+  if (!skill) { showWlToast("Unknown skill: " + skillId); return; }
+
   const ta = document.getElementById("editor-area");
   if (!ta) {
     showWlToast("Switch to edit mode first.");
@@ -8103,7 +8188,9 @@ async function runLlmAction(actionId) {
     return;
   }
 
-  _llmActive.action       = actionId;
+  const userMsg = skill.userPromptTemplate.replace("{{input}}", input);
+
+  _llmActive.skill        = skill;
   _llmActive.textarea     = ta;
   _llmActive.selStart     = start;
   _llmActive.selEnd       = end;
@@ -8113,11 +8200,11 @@ async function runLlmAction(actionId) {
   _llmActive.promptTokens = 0;
   _llmActive.streamId     = null;
 
-  openLlmPanel(actionId);
+  openLlmPanel(skill);
 
   try {
     _llmActive.streamId = await invoke("llm_run_action", {
-      args: { action: actionId, input, provider },
+      args: { label: skill.label, system: skill.systemPrompt, user: userMsg, provider },
     });
   } catch (err) {
     setLlmPanelError(String(err));
@@ -8125,15 +8212,16 @@ async function runLlmAction(actionId) {
 }
 
 async function refineLlmAction(refineText) {
-  if (!_llmActive.action || !_llmActive.output) return;
+  if (!_llmActive.skill || !_llmActive.output) return;
   const provider = buildProviderPayload();
   if (!provider) {
     showWlToast("No active model.");
     return;
   }
-  const prior  = _llmActive.output;
-  const action = _llmActive.action;
-  const input  = _llmActive.input || "";
+  const prior   = _llmActive.output;
+  const skill   = _llmActive.skill;
+  const input   = _llmActive.input || "";
+  const userMsg = skill.userPromptTemplate.replace("{{input}}", input);
 
   _llmActive.output       = "";
   _llmActive.reasoning    = "";
@@ -8150,7 +8238,8 @@ async function refineLlmAction(refineText) {
 
   try {
     _llmActive.streamId = await invoke("llm_run_action", {
-      args: { action, input, provider, priorAssistant: prior, refine: refineText },
+      args: { label: skill.label, system: skill.systemPrompt, user: userMsg, provider,
+              priorAssistant: prior, refine: refineText },
     });
   } catch (err) {
     setLlmPanelError(String(err));
@@ -8159,15 +8248,16 @@ async function refineLlmAction(refineText) {
 
 // ---- action panel (slide-out, right side) ----
 
-function openLlmPanel(actionId) {
+function openLlmPanel(skill) {
   const panel = document.getElementById("llm-panel");
   panel.hidden = false;
   requestAnimationFrame(() =>
     requestAnimationFrame(() => panel.classList.add("open"))
   );
-  document.getElementById("llm-action-title").textContent = humanActionName(actionId);
+  document.getElementById("llm-action-title").textContent = skill.label;
   document.getElementById("llm-output").textContent = "";
   document.getElementById("llm-output").classList.add("streaming");
+  document.getElementById("llm-loading-state").hidden = true;
   setReasoningText("");
   document.getElementById("llm-accept").disabled = true;
   document.getElementById("llm-tokens").textContent = "— in · — out";
@@ -8212,19 +8302,29 @@ function setReasoningText(text) {
 }
 
 function handleLlmEvent(ev) {
+  // Loading events arrive before the invoke promise resolves (and before
+  // _llmActive.streamId is set), so guard only on panel visibility for them.
+  const loadingEl = document.getElementById("llm-loading-state");
+  const loadingMsg = document.getElementById("llm-loading-msg");
+  if (ev.kind === "loading") {
+    if (!loadingEl) return;
+    const msg = ev.message || "Loading model…";
+    const isDownload = /download/i.test(msg) || /first use/i.test(msg);
+    loadingMsg.textContent = isDownload
+      ? msg + " This may take several minutes."
+      : msg;
+    loadingEl.hidden = false;
+    return;
+  }
+
   if (!_llmActive.streamId || ev.stream_id !== _llmActive.streamId) return;
 
   const out      = document.getElementById("llm-output");
   const toksEl   = document.getElementById("llm-tokens");
   const tpsEl    = document.getElementById("llm-tps");
   const acceptEl = document.getElementById("llm-accept");
-
-  if (ev.kind === "loading") {
-    out.textContent = ev.message;
-    out.classList.add("streaming");
-    return;
-  }
   if (ev.kind === "request") {
+    if (loadingEl) loadingEl.hidden = true;
     _llmActive.promptTokens = ev.prompt_tokens;
     toksEl.textContent = `${ev.prompt_tokens} in · 0 out`;
     out.textContent = "";
@@ -8255,10 +8355,12 @@ function handleLlmEvent(ev) {
       refineEl.placeholder = "Refine: e.g. make it warmer";
     }
   } else if (ev.kind === "cancelled") {
+    if (loadingEl) loadingEl.hidden = true;
     out.classList.remove("streaming");
     out.textContent = out.textContent + "\n\n[cancelled]";
     acceptEl.disabled = true;
   } else if (ev.kind === "error") {
+    if (loadingEl) loadingEl.hidden = true;
     setLlmPanelError(`${ev.stage}: ${ev.message}`);
   }
 }
@@ -8309,10 +8411,211 @@ function renderLlmSettings() {
     ${featureBanner}
     ${enableToggle}
     ${renderLlmActiveSection()}
+    ${renderLlmSkillsSection()}
     ${renderLlmCuratedSection()}
     ${renderLlmProvidersSection()}
     ${renderLlmAddProvider()}
   `, undefined);
+}
+
+// ---- skill management ----
+
+const SKILL_GUIDE = `
+Writing good skills comes down to two prompts:
+
+**System prompt** — sets the model's role and hard constraints. Be specific about
+what to return and what NOT to do. "Return only the corrected text" beats "improve
+the text." Smaller local models need more explicit rules than large hosted ones.
+
+**User template** — the message sent per invocation. Use \`{{input}}\` exactly where
+the editor selection should appear. Everything around it is context and framing.
+
+Tips:
+- One skill = one clearly-defined task. Don't combine grammar + rewording.
+- "Preserve all markdown formatting" is almost always worth saying.
+- "Return only …" eliminates preamble noise from smaller models.
+- The enrich_html skill needs awareness of what HTML the app can render —
+  mention semantic elements (blockquote, figure, aside, details) and that
+  inline CSS is permitted.
+- The skill_writer skill can help you draft prompts — select a description
+  of what you want, run it, and paste the output into a new skill.
+`.trim();
+
+function renderSkillGuideHtml() {
+  // Render SKILL_GUIDE mini-markdown: bold, inline-code, bullet lines, paragraphs.
+  const lines = SKILL_GUIDE.split("\n");
+  let html = "";
+  let inList = false;
+  for (const raw of lines) {
+    const line = escapeHtml(raw)
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");  // backticks safe here (not in template literal)
+    if (line.startsWith("- ")) {
+      if (!inList) { html += "<ul>"; inList = true; }
+      html += `<li>${line.slice(2)}</li>`;
+    } else {
+      if (inList) { html += "</ul>"; inList = false; }
+      html += line === "" ? "<br>" : `<p>${line}</p>`;
+    }
+  }
+  if (inList) html += "</ul>";
+  return html;
+}
+
+function renderLlmSkillsSection() {
+  if (!state.settings.llmEnabled) return "";
+  const e = state.__llmEditingSkill;
+  if (e) return renderLlmSkillEditor(e);
+
+  const skills = resolveSkills();
+  const rows = skills.map(s => {
+    const modBadge = s.modified
+      ? `<span class="llm-skill-badge modified" title="Prompt customised">edited</span>`
+      : "";
+    const builtBadge = `<span class="llm-skill-badge${s.builtIn ? "" : " custom"}">${s.builtIn ? "built-in" : "custom"}</span>`;
+    const resetBtn = s.modified
+      ? `<button class="llm-skill-btn" data-skill-reset="${esc(s.id)}" title="Reset to default prompt">reset</button>`
+      : "";
+    const deleteBtn = !s.builtIn
+      ? `<button class="llm-skill-btn danger" data-skill-delete="${esc(s.id)}" title="Delete skill">${icon("trash", 12)}</button>`
+      : "";
+    return `
+      <div class="llm-skill-row${s.modified ? " modified" : ""}">
+        <span class="llm-skill-name">${escapeHtml(s.label)}</span>
+        ${builtBadge}${modBadge}
+        <div class="llm-skill-actions">
+          ${resetBtn}
+          <button class="llm-skill-btn" data-skill-edit="${esc(s.id)}" title="Edit skill">${icon("edit", 12)}</button>
+          ${deleteBtn}
+        </div>
+      </div>`;
+  }).join("");
+
+  return `
+    <div class="llm-section">
+      <div class="llm-section-head">
+        <span class="llm-section-title">Skills</span>
+        <button class="llm-add-btn compact" id="llm-skill-new">${icon("plus", 11)} New skill</button>
+      </div>
+      <div class="llm-skill-list">${rows}</div>
+      <details class="llm-skill-guide">
+        <summary>How to write skills</summary>
+        <div class="llm-skill-guide-body">${renderSkillGuideHtml()}</div>
+      </details>
+    </div>`;
+}
+
+function renderLlmSkillEditor(e) {
+  const isNew = !e.id;
+  const title = isNew ? "New skill" : (e.builtIn ? "Edit built-in skill" : "Edit skill");
+  const canReset = !isNew && e.builtIn && e.modified;
+  return `
+    <div class="llm-section">
+      <div class="llm-section-head">
+        <span class="llm-section-title">${escapeHtml(title)}</span>
+        <button class="llm-skill-btn" id="llm-skill-cancel" title="Back to list">${icon("x", 12)}</button>
+      </div>
+      <div class="llm-add-form">
+        <label class="llm-field">
+          <span>Label</span>
+          <input id="llm-skill-label" value="${esc(e.label || "")}" placeholder="e.g. Reword for clarity"/>
+        </label>
+        <label class="llm-field">
+          <span>Palette keywords <small>(space-separated, for search)</small></span>
+          <input id="llm-skill-kw" value="${esc(e.kw || "")}" placeholder="e.g. reword rephrase clarity tone"/>
+        </label>
+        <div class="llm-prompt-field">
+          <span class="llm-prompt-label">System prompt</span>
+          <textarea id="llm-skill-system" class="llm-prompt-textarea system" rows="7" spellcheck="false">${escapeHtml(e.systemPrompt || "")}</textarea>
+          <span class="llm-prompt-hint">Sets the model role and constraints — what to do and what not to do.</span>
+        </div>
+        <div class="llm-prompt-field">
+          <span class="llm-prompt-label">User prompt template</span>
+          <textarea id="llm-skill-user" class="llm-prompt-textarea template" rows="5" spellcheck="false">${escapeHtml(e.userPromptTemplate || "")}</textarea>
+          <span class="llm-prompt-hint">Use <code>{{input}}</code> where the selected text should appear.</span>
+        </div>
+        <div class="llm-add-row">
+          <button class="llm-action primary" id="llm-skill-save">Save</button>
+          <button class="llm-action" id="llm-skill-cancel-foot">Cancel</button>
+          ${canReset ? `<button class="llm-action" id="llm-skill-reset-inline" title="Discard edits and restore original prompts">Reset to default</button>` : ""}
+        </div>
+      </div>
+    </div>`;
+}
+
+function startEditSkill(id) {
+  const skill = resolveSkills().find(s => s.id === id);
+  if (!skill) return;
+  state.__llmEditingSkill = { ...skill };
+  renderLlmSettings();
+}
+
+function startNewSkill() {
+  state.__llmEditingSkill = {
+    id: null,
+    label: "",
+    kw: "",
+    builtIn: false,
+    modified: false,
+    systemPrompt: "",
+    userPromptTemplate: "{{input}}",
+  };
+  renderLlmSettings();
+}
+
+function cancelEditSkill() {
+  state.__llmEditingSkill = null;
+  renderLlmSettings();
+}
+
+function commitEditSkill() {
+  const e = state.__llmEditingSkill;
+  if (!e) return;
+  const get = id => (document.getElementById(id) || {}).value || "";
+  const label = get("llm-skill-label").trim();
+  const kw    = get("llm-skill-kw").trim();
+  const sys   = get("llm-skill-system").trim();
+  const tmpl  = get("llm-skill-user").trim();
+  if (!label)             { showWlToast("Give the skill a label."); return; }
+  if (!sys)               { showWlToast("System prompt is required."); return; }
+  if (!tmpl)              { showWlToast("User template is required."); return; }
+  if (!tmpl.includes("{{input}}")) { showWlToast("User template must contain {{input}}."); return; }
+
+  const saved = [...(state.settings.llmSkills || [])];
+
+  if (e.builtIn) {
+    // Store only the override fields for built-ins.
+    const idx = saved.findIndex(s => s.id === e.id);
+    const override = { id: e.id, label, kw, systemPrompt: sys, userPromptTemplate: tmpl };
+    if (idx >= 0) saved[idx] = override; else saved.push(override);
+  } else if (e.id) {
+    // Update existing custom skill.
+    const idx = saved.findIndex(s => s.id === e.id);
+    const updated = { id: e.id, label, kw, builtIn: false, systemPrompt: sys, userPromptTemplate: tmpl };
+    if (idx >= 0) saved[idx] = updated; else saved.push(updated);
+  } else {
+    // New custom skill.
+    const id = "skill-" + Math.random().toString(36).slice(2, 10);
+    saved.push({ id, label, kw, builtIn: false, systemPrompt: sys, userPromptTemplate: tmpl });
+  }
+
+  state.settings.llmSkills = saved;
+  saveSettings();
+  state.__llmEditingSkill = null;
+  renderLlmSettings();
+}
+
+function deleteSkill(id) {
+  if (!confirm(`Delete skill "${resolveSkills().find(s => s.id === id)?.label || id}"?`)) return;
+  state.settings.llmSkills = (state.settings.llmSkills || []).filter(s => s.id !== id);
+  saveSettings();
+  renderLlmSettings();
+}
+
+function resetSkill(id) {
+  state.settings.llmSkills = (state.settings.llmSkills || []).filter(s => s.id !== id);
+  saveSettings();
+  renderLlmSettings();
 }
 
 function renderLlmActiveSection() {
@@ -8577,6 +8880,22 @@ async function testProviderConnection() {
     if (e.target.closest("#llm-add-save"))    { commitAddProvider(); return; }
     if (e.target.closest("#llm-add-cancel"))  { cancelAddProvider(); return; }
     if (e.target.closest("#llm-add-test"))    { testProviderConnection(); return; }
+
+    const skillEdit   = e.target.closest("[data-skill-edit]");
+    const skillReset  = e.target.closest("[data-skill-reset]");
+    const skillDelete = e.target.closest("[data-skill-delete]");
+    if (skillEdit)   { startEditSkill(skillEdit.dataset.skillEdit); return; }
+    if (skillReset)  { resetSkill(skillReset.dataset.skillReset); return; }
+    if (skillDelete) { deleteSkill(skillDelete.dataset.skillDelete); return; }
+    if (e.target.closest("#llm-skill-new"))         { startNewSkill(); return; }
+    if (e.target.closest("#llm-skill-save"))        { commitEditSkill(); return; }
+    if (e.target.closest("#llm-skill-cancel") ||
+        e.target.closest("#llm-skill-cancel-foot")) { cancelEditSkill(); return; }
+    if (e.target.closest("#llm-skill-reset-inline")) {
+      const id = state.__llmEditingSkill && state.__llmEditingSkill.id;
+      if (id) resetSkill(id);
+      return;
+    }
   });
 
   if (tauriEvent) {
