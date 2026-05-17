@@ -194,6 +194,17 @@ const state = {
   findCase: false,
   findWhole: false,
   settingsOpen: false,
+  shareOpen: false,
+  sharing: {
+    enabled: false,
+    identity: null,          // NodeIdentity from get_node_identity
+    sendStatus: null,        // { status, message, ticket } — current outbound state
+    isReceiving: false,      // receive in-flight
+    receiveError: null,
+    pendingRequest: null,    // ConnectionRequestEvent from share-connection-request
+    blockList: [],           // BlockedPeer[] from get_block_list
+    _pendingTicket: "",
+  },
   settings: loadSettings(),
   activeHeading: null,
   navHistory: [],   // { path, mode, scroll } back-stack for jumps (batch 6 wiring)
@@ -1098,6 +1109,7 @@ root.innerHTML = `
       <button class="icon-btn" id="btn-find" title="Find (Ctrl+F)">${icon("search")}</button>
       <button class="icon-btn" id="btn-outline" title="Outline (Ctrl+\\)">${icon("list")}</button>
       <button class="icon-btn" id="btn-llm-settings" title="AI settings" hidden>${icon("sparkles")}</button>
+      <button class="icon-btn" id="btn-share" title="Share document" style="display:none">${icon("share")}</button>
       <button class="icon-btn" id="btn-settings" title="Settings (Ctrl+,)">${icon("settings")}</button>
     </div>
   </div>
@@ -1225,6 +1237,15 @@ root.innerHTML = `
     <div class="llm-settings-body" id="llm-settings-body"></div>
   </aside>
 
+  <div class="share-overlay" id="share-overlay"></div>
+  <aside class="share-panel" id="share-panel">
+    <div class="share-head">
+      <h3>${icon("share", 15)} Share</h3>
+      <button class="icon-btn" id="btn-share-close">${icon("x")}</button>
+    </div>
+    <div class="share-body" id="share-body"></div>
+  </aside>
+
   <div class="confirm-overlay" id="confirm-overlay">
     <div class="confirm-box">
       <div class="confirm-msg" id="confirm-msg"></div>
@@ -1295,6 +1316,9 @@ const els = {
   gsearchResults:   $("gsearch-results"),
   paletteInput:     $("palette-input"),
   paletteList:      $("palette-list"),
+  sharePanel:       $("share-panel"),
+  shareOverlay:     $("share-overlay"),
+  shareBody:        $("share-body"),
 };
 
 // ---------- Window controls + geometry persistence ----------
@@ -4755,6 +4779,9 @@ els.content.addEventListener("drop", (e) => {
 document.getElementById("btn-settings").onclick = () => toggleSettings();
 document.getElementById("btn-settings-close").onclick = () => toggleSettings(false);
 els.settingsOverlay.onclick = () => toggleSettings(false);
+document.getElementById("btn-share").onclick = () => toggleShare();
+document.getElementById("btn-share-close").onclick = () => toggleShare(false);
+els.shareOverlay.onclick = () => toggleShare(false);
 document.getElementById("btn-sidebar").onclick = () => setTweak("showSidebar", !state.settings.showSidebar);
 document.getElementById("btn-outline").onclick = () => setTweak("showOutline", !state.settings.showOutline);
 document.getElementById("btn-find").onclick = () => toggleFind();
@@ -6373,7 +6400,8 @@ window.addEventListener("keydown", (e) => {
     if (__swOpen)                { toggleSwitcher(false); return; }
     if (__gsOpen)                { toggleGSearch(false); return; }
     if (__palOpen)               { togglePalette(false); return; }
-    if (state.settingsOpen)        { toggleSettings(false); return; }
+    if (state.settingsOpen)      { toggleSettings(false); return; }
+    if (state.shareOpen)         { toggleShare(false); return; }
     if (state.findOpen)          { toggleFind(false); return; }
     return;
   }
@@ -6550,6 +6578,289 @@ function createBlank() {
 function toggleSettings(force) {
   state.settingsOpen = (typeof force === "boolean") ? force : !state.settingsOpen;
   renderSettings();
+}
+
+// ---------- Share panel ----------
+
+function toggleShare(force) {
+  state.shareOpen = (typeof force === "boolean") ? force : !state.shareOpen;
+  if (state.shareOpen && state.settingsOpen) toggleSettings(false);
+  renderSharePanel();
+}
+
+function renderSharePanel() {
+  els.sharePanel.classList.toggle("open", state.shareOpen);
+  els.shareOverlay.classList.toggle("open", state.shareOpen);
+  if (!state.shareOpen) return;
+
+  const { enabled, identity, sendStatus, isReceiving, receiveError, pendingRequest, blockList } = state.sharing;
+
+  if (!enabled) {
+    els.shareBody.innerHTML = `<div class="share-disabled-note">
+      Sharing is not enabled in this build.<br>
+      Rebuild with <code>--features sharing</code> to activate P2P document transfer.
+    </div>`;
+    return;
+  }
+
+  const displayName = identity ? (identity.display_name || identity.pet_name) : "…";
+  const petName     = identity ? identity.pet_name : "…";
+  const fullId      = identity ? identity.endpoint_id : "";
+
+  // ── Connection request banner ─────────────────────────────────────────────
+  const connReqHtml = pendingRequest ? `
+    <div class="share-conn-request">
+      <div class="share-conn-request-title">${icon("share", 13)} Incoming connection</div>
+      <div class="share-conn-request-peer">
+        <span class="share-pet-name">${esc(pendingRequest.pet_name)}</span>
+        <span class="share-id-text">${esc(pendingRequest.peer_id_short)}…</span>
+      </div>
+      <div style="font-size:11.5px;color:var(--t-fg-2);margin-bottom:10px">
+        This peer wants to receive your document.
+      </div>
+      <div class="share-conn-request-actions">
+        <button class="share-btn" id="btn-conn-accept">${icon("check", 13)} Accept</button>
+        <button class="share-btn-cancel" id="btn-conn-deny">Deny</button>
+        <button class="share-btn-block" id="btn-conn-block">${icon("x", 13)} Block</button>
+      </div>
+    </div>
+  ` : "";
+
+  // ── Send status ───────────────────────────────────────────────────────────
+  const sendStatusHtml = (() => {
+    if (!sendStatus) return "";
+    const cls = `share-status-box status-${sendStatus.status}`;
+    let inner = "";
+    if (sendStatus.status === "waiting") {
+      inner = `<div>Waiting for a receiver to connect…</div>
+        <div class="share-ticket-row">
+          <span class="share-ticket-mono">${esc(sendStatus.ticket)}</span>
+          <button class="share-copy-btn" id="btn-copy-ticket">${icon("copy", 12)} Copy</button>
+        </div>
+        <div style="font-size:11px;color:var(--t-fg-3)">Give this ID to the recipient — they paste it in the Receive field.</div>`;
+    } else if (sendStatus.status === "connecting") {
+      inner = `<div>Peer connecting…</div>`;
+    } else if (sendStatus.status === "transferring") {
+      inner = `<div>Sending document…</div>`;
+    } else if (sendStatus.status === "done") {
+      inner = `<div>${icon("check", 13)} Document sent successfully.</div>`;
+    } else if (sendStatus.status === "error") {
+      inner = `<div>Error: ${esc(sendStatus.message || "unknown error")}</div>`;
+    } else if (sendStatus.status === "cancelled") {
+      inner = `<div>Share cancelled.</div>`;
+    }
+    return `<div class="${cls}">${inner}</div>`;
+  })();
+
+  const isSending = sendStatus && ["waiting","connecting","transferring"].includes(sendStatus.status);
+
+  // ── Receive status ────────────────────────────────────────────────────────
+  const receiveStatusHtml = isReceiving
+    ? `<div class="share-status-box status-waiting"><div>Waiting for sender to accept…</div></div>`
+    : receiveError
+      ? `<div class="share-status-box status-error"><div>${esc(receiveError)}</div></div>`
+      : "";
+
+  // ── Block list ────────────────────────────────────────────────────────────
+  const blockListHtml = (() => {
+    if (!blockList || blockList.length === 0) {
+      return `<div style="font-size:11.5px;color:var(--t-fg-3)">No blocked peers.</div>`;
+    }
+    return blockList.map(p => `
+      <div class="share-block-row" data-peer-id="${esc(p.peer_id)}">
+        <span class="share-block-name">${esc(p.peer_name)}</span>
+        <span class="share-block-id">${esc(p.peer_id.slice(0,8))}…</span>
+        <button class="share-copy-btn" data-unblock="${esc(p.peer_id)}">Unblock</button>
+      </div>
+    `).join("");
+  })();
+
+  els.shareBody.innerHTML = `
+    ${connReqHtml}
+
+    <div class="share-section">
+      <div class="share-section-title">Your Identity</div>
+      <div class="share-identity-card">
+        <div class="share-name-row">
+          <span class="share-pet-name">${esc(displayName)}</span>
+        </div>
+        <input class="share-display-name-input" id="share-display-name"
+          type="text"
+          value="${esc(identity ? (identity.display_name || "") : "")}"
+          placeholder="Display name (default: ${esc(petName)})" />
+        <div class="share-id-row">
+          <span class="share-id-text" title="${esc(fullId)}">${esc(fullId)}</span>
+          <button class="share-copy-btn" id="btn-copy-id">${icon("copy", 12)} Copy ID</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="share-section">
+      <div class="share-section-title">Send Current Document</div>
+      <div class="share-send-area">
+        ${sendStatusHtml}
+        ${isSending
+          ? `<button class="share-btn-cancel" id="btn-share-cancel">Cancel</button>`
+          : `<button class="share-btn" id="btn-share-send">${icon("send", 13)} Share Document</button>`
+        }
+      </div>
+    </div>
+
+    <div class="share-section">
+      <div class="share-section-title">Receive a Document</div>
+      <div class="share-receive-row">
+        <input class="share-ticket-input" id="share-ticket-input"
+          type="text" placeholder="Paste sender ID here…"
+          value="${esc(state.sharing._pendingTicket || "")}" />
+        <button class="share-btn" id="btn-share-receive" ${isReceiving ? "disabled" : ""}>${icon("download", 13)} Connect</button>
+      </div>
+      ${receiveStatusHtml}
+    </div>
+
+    <div class="share-section">
+      <div class="share-section-title">Blocked Peers</div>
+      <div id="share-block-list">${blockListHtml}</div>
+    </div>
+  `;
+
+  // ── Wire events ───────────────────────────────────────────────────────────
+
+  // Connection request
+  document.getElementById("btn-conn-accept")?.addEventListener("click", async () => {
+    if (!invoke || !pendingRequest) return;
+    try { await invoke("accept_connection", { peerId: pendingRequest.peer_id }); } catch (_) {}
+    state.sharing.pendingRequest = null;
+    renderSharePanel();
+  });
+  document.getElementById("btn-conn-deny")?.addEventListener("click", async () => {
+    if (!invoke || !pendingRequest) return;
+    try { await invoke("deny_connection", { peerId: pendingRequest.peer_id, andBlock: false }); } catch (_) {}
+    state.sharing.pendingRequest = null;
+    renderSharePanel();
+  });
+  document.getElementById("btn-conn-block")?.addEventListener("click", async () => {
+    if (!invoke || !pendingRequest) return;
+    try { await invoke("deny_connection", { peerId: pendingRequest.peer_id, andBlock: true }); } catch (_) {}
+    state.sharing.pendingRequest = null;
+    await refreshBlockList();
+    renderSharePanel();
+  });
+
+  // Identity
+  document.getElementById("share-display-name").addEventListener("change", async (e) => {
+    if (!invoke) return;
+    const name = e.target.value.trim();
+    try {
+      await invoke("set_display_name", { name });
+      if (state.sharing.identity) state.sharing.identity.display_name = name || null;
+      renderSharePanel();
+    } catch (err) { console.error("set_display_name failed:", err); }
+  });
+
+  document.getElementById("btn-copy-id").addEventListener("click", () => {
+    navigator.clipboard.writeText(fullId).then(() => {
+      const btn = document.getElementById("btn-copy-id");
+      if (btn) { btn.classList.add("copied"); btn.innerHTML = `${icon("check", 12)} Copied!`; }
+      setTimeout(() => { const b = document.getElementById("btn-copy-id"); if (b) { b.classList.remove("copied"); b.innerHTML = `${icon("copy", 12)} Copy ID`; } }, 1800);
+    });
+  });
+
+  document.getElementById("btn-copy-ticket")?.addEventListener("click", () => {
+    const ticket = sendStatus && sendStatus.ticket ? sendStatus.ticket : "";
+    navigator.clipboard.writeText(ticket).then(() => {
+      const btn = document.getElementById("btn-copy-ticket");
+      if (btn) { btn.classList.add("copied"); btn.innerHTML = `${icon("check", 12)} Copied!`; }
+      setTimeout(() => { const b = document.getElementById("btn-copy-ticket"); if (b) { b.classList.remove("copied"); b.innerHTML = `${icon("copy", 12)} Copy`; } }, 1800);
+    });
+  });
+
+  // Send
+  document.getElementById("btn-share-send")?.addEventListener("click", async () => {
+    if (!invoke) return;
+    const af = activeFile();
+    if (!af) return;
+    try {
+      const ticket = await invoke("share_document_start", { content: af.content, filename: af.name });
+      state.sharing.sendStatus = { status: "waiting", ticket, message: null };
+      renderSharePanel();
+    } catch (err) {
+      state.sharing.sendStatus = { status: "error", ticket: null, message: String(err) };
+      renderSharePanel();
+    }
+  });
+
+  document.getElementById("btn-share-cancel")?.addEventListener("click", async () => {
+    if (!invoke) return;
+    try { await invoke("cancel_share"); } catch (_) {}
+  });
+
+  // Receive
+  document.getElementById("share-ticket-input").addEventListener("input", (e) => {
+    state.sharing._pendingTicket = e.target.value;
+  });
+
+  document.getElementById("btn-share-receive").addEventListener("click", async () => {
+    if (!invoke) return;
+    const ticket = document.getElementById("share-ticket-input").value.trim();
+    if (!ticket) return;
+    state.sharing.isReceiving = true;
+    state.sharing.receiveError = null;
+    renderSharePanel();
+    try {
+      const doc = await invoke("receive_document", { ticket });
+      state.sharing.isReceiving = false;
+      state.sharing._pendingTicket = "";
+      const f = newFile({ name: doc.filename || "received.md", content: doc.content });
+      state.files.push(f);
+      state.openTabs.push(f.id);
+      state.activeId = f.id;
+      toggleShare(false);
+      renderAll();
+    } catch (err) {
+      state.sharing.isReceiving = false;
+      state.sharing.receiveError = String(err);
+      renderSharePanel();
+    }
+  });
+
+  // Block list — unblock buttons
+  document.getElementById("share-block-list")?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-unblock]");
+    if (!btn || !invoke) return;
+    const peerId = btn.dataset.unblock;
+    try {
+      await invoke("unblock_peer", { peerId });
+      await refreshBlockList();
+      renderSharePanel();
+    } catch (err) { console.error("unblock_peer failed:", err); }
+  });
+}
+
+async function refreshBlockList() {
+  if (!invoke) return;
+  try {
+    state.sharing.blockList = await invoke("get_block_list");
+  } catch (_) {}
+}
+
+async function initSharing() {
+  if (!invoke) return;
+  try {
+    const enabled = await invoke("sharing_enabled");
+    state.sharing.enabled = enabled;
+    const btn = document.getElementById("btn-share");
+    if (btn) btn.style.display = enabled ? "" : "none";
+    if (enabled) {
+      const [identity, blockList] = await Promise.all([
+        invoke("get_node_identity"),
+        invoke("get_block_list"),
+      ]);
+      state.sharing.identity  = identity;
+      state.sharing.blockList = blockList;
+    }
+  } catch (_) {
+    state.sharing.enabled = false;
+  }
 }
 
 function toggleFind(force) {
@@ -7079,6 +7390,7 @@ const _STATIC_CMDS = [
   // Find / palette / settings
   { id: "find",     label: "Find (Ctrl+F)",       kw: "find search", run: () => toggleFind(true) },
   { id: "settings",   label: "Open Settings panel (Ctrl+,)", kw: "settings preferences settings", run: () => toggleSettings(true) },
+  { id: "share",    label: "Share: Open share panel", kw: "share send receive p2p transfer document", run: () => toggleShare(true) },
   { id: "palette",  label: "Show command palette (Ctrl+Shift+P)", kw: "command palette", run: () => togglePalette(true) },
   { id: "switcher", label: "File: Quick switcher", kw: "jump open file switch", run: () => toggleSwitcher() },
   { id: "lint",    label: "View: Lint issues (Ctrl+Shift+L)", kw: "lint issues errors warnings markdown", run: () => toggleLintPanel() },
@@ -7923,6 +8235,49 @@ if (tauriEvent) {
   };
   tauriEvent.listen("tauri://drag-drop", onDrop);
   tauriEvent.listen("tauri://file-drop", onDrop);
+
+  tauriEvent.listen("share-status", (e) => {
+    const ev = e.payload;
+    if (!ev) return;
+    if (ev.status === "waiting") {
+      // peer_id on "waiting" is our own EndpointId — use it as the ticket for the send section
+      const ticket = ev.peer_id || (state.sharing.sendStatus && state.sharing.sendStatus.ticket) || "";
+      state.sharing.sendStatus = { status: "waiting", ticket, message: null };
+      // Back to waiting means the pending request was resolved
+      if (!ev.peer_id) state.sharing.pendingRequest = null;
+    } else {
+      state.sharing.sendStatus = {
+        status: ev.status,
+        ticket: (state.sharing.sendStatus && state.sharing.sendStatus.ticket) || "",
+        message: ev.message || null,
+      };
+      if (["done","error","cancelled"].includes(ev.status)) {
+        state.sharing.pendingRequest = null;
+      }
+    }
+    if (state.shareOpen) renderSharePanel();
+  });
+
+  tauriEvent.listen("share-connection-request", (e) => {
+    const ev = e.payload;
+    if (!ev) return;
+    state.sharing.pendingRequest = ev;
+    // Auto-open the share panel so the user sees the request
+    if (!state.shareOpen) toggleShare(true);
+    else renderSharePanel();
+  });
+
+  tauriEvent.listen("share-auto-blocked", (e) => {
+    const ev = e.payload;
+    if (!ev) return;
+    // Briefly show a toast-style note in the share status (non-intrusive)
+    if (state.shareOpen) renderSharePanel();
+  });
+
+  tauriEvent.listen("block-list-changed", async () => {
+    await refreshBlockList();
+    if (state.shareOpen) renderSharePanel();
+  });
 }
 
 // ---------- AI (providers, skills, + dedicated panel) ----------
@@ -9959,7 +10314,7 @@ restoreSession().finally(async () => {
   scheduleMermaid();
   restoreScrollPos();
 
-  // Refresh the saved-Xs-ago indicator (from main) every 20 s.
+  // Refresh the saved-Xs-ago indicator every 20 s.
   setInterval(() => { if (_lastSaveTime) renderStatus(); }, 20000);
 
   if (state.findText) {
@@ -9982,6 +10337,8 @@ restoreSession().finally(async () => {
   }
   // Background: detect missing recent files and dim them.
   probeRecents();
+  // Init sharing feature (no-op if the feature is compiled out).
+  initSharing();
 });
 
 // Save session opportunistically before unload as a final flush.

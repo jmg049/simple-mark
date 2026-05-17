@@ -4,6 +4,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "sharing")]
+mod sharing;
+
+/// Always compiled. Returns true only when the binary was built with
+/// `--features sharing`, letting the frontend gate all sharing UI in one place.
+#[tauri::command]
+fn sharing_enabled() -> bool {
+    cfg!(feature = "sharing")
+}
+
 use base64::Engine;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
@@ -881,44 +891,98 @@ fn read_welcome() -> &'static str {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(WatcherState::default())
-        .manage(llm::LlmState::default())
-        .invoke_handler(tauri::generate_handler![
-            open_file_at,
-            pick_and_open,
-            save_file,
-            pick_save_path,
-            read_text_file,
-            read_file_as_base64,
-            pick_save_json,
-            pick_save_html,
-            pick_open_json,
-            save_asset_next_to,
-            watch_file,
-            unwatch_file,
-            list_dir,
-            pick_folder,
-            search_folder,
-            rename_file,
-            file_exists,
-            read_welcome,
-            paths_exist,
-            collect_bib_keys,
-            create_file,
-            create_folder,
-            rename_path,
-            duplicate_path,
-            delete_path,
-            reveal_in_os,
-            llm::commands::llm_run_action,
-            llm::commands::llm_status,
-            llm::commands::llm_cancel,
-            llm::commands::llm_curated_models,
-            llm::commands::llm_test_provider,
-        ])
+        .manage(llm::LlmState::default());
+
+    // Two invoke_handler! blocks — identical base commands, the sharing build
+    // additionally registers sharing commands and manages ShareState.
+    // Keeping them separate avoids cfg() inside generate_handler! (unsupported).
+    #[cfg(not(feature = "sharing"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        sharing_enabled,
+        open_file_at,
+        pick_and_open,
+        save_file,
+        pick_save_path,
+        read_text_file,
+        read_file_as_base64,
+        pick_save_json,
+        pick_save_html,
+        pick_open_json,
+        save_asset_next_to,
+        watch_file,
+        unwatch_file,
+        list_dir,
+        pick_folder,
+        search_folder,
+        rename_file,
+        file_exists,
+        read_welcome,
+        paths_exist,
+        collect_bib_keys,
+        create_file,
+        create_folder,
+        rename_path,
+        duplicate_path,
+        delete_path,
+        reveal_in_os,
+        llm::commands::llm_run_action,
+        llm::commands::llm_status,
+        llm::commands::llm_cancel,
+        llm::commands::llm_curated_models,
+        llm::commands::llm_test_provider,
+    ]);
+
+    #[cfg(feature = "sharing")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        sharing_enabled,
+        open_file_at,
+        pick_and_open,
+        save_file,
+        pick_save_path,
+        read_text_file,
+        read_file_as_base64,
+        pick_save_json,
+        pick_save_html,
+        pick_open_json,
+        save_asset_next_to,
+        watch_file,
+        unwatch_file,
+        list_dir,
+        pick_folder,
+        search_folder,
+        rename_file,
+        file_exists,
+        read_welcome,
+        paths_exist,
+        collect_bib_keys,
+        create_file,
+        create_folder,
+        rename_path,
+        duplicate_path,
+        delete_path,
+        reveal_in_os,
+        llm::commands::llm_run_action,
+        llm::commands::llm_status,
+        llm::commands::llm_cancel,
+        llm::commands::llm_curated_models,
+        llm::commands::llm_test_provider,
+        sharing::get_node_identity,
+        sharing::set_display_name,
+        sharing::share_document_start,
+        sharing::receive_document,
+        sharing::cancel_share,
+        sharing::accept_connection,
+        sharing::deny_connection,
+        sharing::block_peer,
+        sharing::unblock_peer,
+        sharing::get_block_list,
+    ]);
+
+    builder
         .setup(|app| {
             // Linux/X11 reads the window icon from _NET_WM_ICON. Bundle icons
             // are only used by the installer / .desktop launcher — for a
@@ -939,6 +1003,19 @@ pub fn run() {
                     }
                 });
             }
+
+            // Lazily create ShareState here so we have access to the resolved
+            // app data directory. The endpoint itself is not opened until the
+            // first sharing command is invoked.
+            #[cfg(feature = "sharing")]
+            {
+                let data_dir = app
+                    .path()
+                    .app_data_dir()
+                    .expect("app data directory unavailable");
+                app.manage(sharing::ShareState::new(data_dir));
+            }
+
             Ok(())
         })
         .run(tauri::generate_context!())

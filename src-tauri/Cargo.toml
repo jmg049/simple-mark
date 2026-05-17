@@ -5,6 +5,18 @@ description = "simple-mark --- a reader-first markdown editor"
 authors = ["Jack Geraghty (jmg049) <jgeraghty049@gmail.com>"]
 edition = "2021"
 
+[features]
+default = []
+# Compile in P2P document sharing (iroh transport, peer discovery, live sessions).
+# Without this flag the binary is smaller and has no network dependencies.
+sharing = ["dep:iroh"]
+# Enable the local LLM backend. Heavy compile; off by default so contributors
+# without an ML toolchain can build the editor in seconds.
+llm = ["dep:mistralrs"]
+# Opt-in accelerator backends, both imply `llm`.
+llm-cuda = ["llm", "mistralrs/cuda"]
+llm-metal = ["llm", "mistralrs/metal"]
+
 [lib]
 name = "simple_mark_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
@@ -22,23 +34,13 @@ notify = "8.2.0"
 base64 = "0.22"
 trash = "5"
 tokio = { version = "1", features = ["time", "rt", "sync"] }
-# HTTP provider (Ollama / llama-server / any OpenAI-compatible endpoint) is
-# always compiled in so that users on hardware that can't run mistral.rs
-# locally can still reach a remote model.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
+# Sharing feature deps — not compiled into the default binary.
+iroh = { version = "0.98.2", optional = true, features = ["default"] }
 
 mistralrs = { git = "https://github.com/ericlbuehler/mistral.rs", default-features = false, optional = true }
-
-[features]
-default = []
-# Enable the local LLM backend. Heavy compile; off by default so contributors
-# without an ML toolchain can build the editor in seconds.
-llm = ["dep:mistralrs"]
-# Opt-in accelerator backends, both imply `llm`.
-llm-cuda = ["llm", "mistralrs/cuda"]
-llm-metal = ["llm", "mistralrs/metal"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "2", features = ["v2_38"] }
