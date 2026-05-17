@@ -30,9 +30,9 @@
   --ink-200: #d8d4cd;
   --ink-100: #e9e5dd;
   /* Fonts — app chrome uses system fonts; Inter/Poppins load on demand via Google Fonts */
-  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  --font-display: system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, 'SF Mono', 'Menlo', 'Cascadia Mono', 'Roboto Mono', monospace;
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-display: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Menlo", "Cascadia Mono", "Roboto Mono", monospace;
 }
 
 /* ============================================================
@@ -78,7 +78,9 @@
   color-scheme: light;
 }
 
-[data-theme=eggshell] { /* default */ }
+[data-theme=eggshell] {
+  /* default */
+}
 
 [data-theme=eggshell-warm] {
   --t-app-bg: #efece4;
@@ -2583,13 +2585,50 @@ mark.__find_hit.__find_active {
   margin-bottom: 22px;
 }
 
+details.tweak-section > summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+details.tweak-section > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.tweak-section > summary::marker {
+  display: none;
+}
+
 .tweak-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 10.5px;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.1em;
   color: var(--t-accent-strong);
   margin-bottom: 10px;
+}
+
+details.tweak-section > summary.tweak-section-title::before {
+  content: "▸";
+  font-size: 9px;
+  transition: transform 0.15s;
+  color: var(--t-fg-3);
+  flex-shrink: 0;
+}
+
+details.tweak-section[open] > summary.tweak-section-title::before {
+  transform: rotate(90deg);
+}
+
+.spell-words-input {
+  height: auto;
+  resize: vertical;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .tweak-row {
@@ -3536,9 +3575,9 @@ mark.__find_hit.__find_active {
     color-scheme: light !important;
   }
   .titlebar, .toolbar, .formatbar, .statusbar,
-  .sidebar, .outline, .findbar,
-  .settings-overlay, .palette-overlay,
-  .switcher-overlay, .gsearch-overlay {
+.sidebar, .outline, .findbar,
+.settings-overlay, .palette-overlay,
+.switcher-overlay, .gsearch-overlay {
     display: none !important;
   }
   html, body {
@@ -4651,12 +4690,12 @@ mark.__find_hit.__find_active {
 .lens-html {
   position: relative;
   /* No border, no background, no card. The rendered HTML
-     carries its own visual. We only add a hair of breathing
-     space so adjacent prose doesn't crowd it. */
+   carries its own visual. We only add a hair of breathing
+   space so adjacent prose doesn't crowd it. */
   padding: 4px 0;
   /* a faint left-margin glyph indicates "richer representation
-     available". Sits in the inner padding so it never touches
-     the content. */
+   available". Sits in the inner padding so it never touches
+   the content. */
 }
 .lens-html .lens-glyph {
   position: absolute;

@@ -6,6 +6,15 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Spell check setting now takes effect immediately and custom dictionary words (set in Settings → Behaviour) are written to the Enchant personal dictionary so the OS-level checker respects them; spell check is off by default until enabled
+- Settings panel sections are now collapsible; Appearance, Layout, and Behaviour are open by default, all others closed to reduce scroll length
+- File watcher no longer shows stale content after an external write — a 100 ms settle delay is applied before re-reading
+- Outline navigation from headings now scrolls the editor textarea when no preview pane is visible
+- Tab right-click menu now includes a Copy path entry for saved files
+- `Ctrl`/`Cmd`+`.` opens the command palette (was previously unbound); emoji picker shortcut removed
+- Snippet and command placeholders support `${input}` and `${input:label}` to prompt the user at run time; insertions are now undoable via `execCommand`
+- AI toolbar button is removed from the DOM entirely in non-LLM builds
+
 - Tab switching: clicking a document tab now works — the LLM subsystem had declared a duplicate `setActive` function that silently overrode the tab switcher, making all tab clicks a no-op
 - AI: small models no longer run indefinitely — `max_tokens` (capped at 2048, scaled to selection length) is now sent to both the OpenAI-compatible and local mistral.rs backends; temperature is set to 0.3 for deterministic editing output. The `enrich_html` skill prompt is rewritten with an explicit element allowlist and a hard stop-after-closing-tag instruction, fixing the list-tag runaway seen on sub-7B models
 

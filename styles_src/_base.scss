@@ -1165,13 +1165,35 @@ mark.__find_hit.__find_active {
   padding: 14px 16px 32px;
 }
 .tweak-section { margin-bottom: 22px; }
+details.tweak-section > summary { cursor: pointer; user-select: none; }
+details.tweak-section > summary::-webkit-details-marker { display: none; }
+details.tweak-section > summary::marker { display: none; }
 .tweak-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 10.5px;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.1em;
   color: var(--t-accent-strong);
   margin-bottom: 10px;
+}
+details.tweak-section > summary.tweak-section-title::before {
+  content: "▸";
+  font-size: 9px;
+  transition: transform 0.15s;
+  color: var(--t-fg-3);
+  flex-shrink: 0;
+}
+details.tweak-section[open] > summary.tweak-section-title::before { transform: rotate(90deg); }
+.spell-words-input {
+  height: auto;
+  resize: vertical;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
 }
 .tweak-row { margin-bottom: 12px; }
 .tweak-label {

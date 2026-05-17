@@ -102,6 +102,7 @@ const TWEAK_DEFAULTS = {
   autopair: true,            // auto-close bracket and delimiter pairs as you type
   smartPunctuation: false,   // convert straight quotes to curly, -- to em-dash, and ... to ellipsis
   spellcheck: false,         // browser spell-check underlines in the editor
+  spellcheckWords: "",       // newline-separated custom dictionary words
   wordGoal: 0,               // target word count shown as progress in the status bar; 0 = disabled
   wordWrap: true,            // wrap long lines in the editor textarea
   vimMode: false,            // vim-style modal editing in the editor textarea
@@ -914,9 +915,9 @@ function parseFrontmatter(src) {
   // First three chars must end with a newline immediately.
   const headerEnd = src.indexOf("\n");
   if (headerEnd === -1 || src.slice(0, headerEnd).trim() !== "---") return out;
-  // Find closing fence at line start.
+  // Find closing fence at line start; tolerate trailing spaces/CR (Windows editors).
   const after = src.slice(headerEnd + 1);
-  const closeMatch = after.match(/(^|\n)---(\r?\n|$)/);
+  const closeMatch = after.match(/(^|\n)---[ \t]*(\r?\n|$)/);
   if (!closeMatch) {
     out.matched = true;
     out.issues.push({ line: 0, severity: "error", msg: "Frontmatter is missing its closing ---" });
@@ -1559,6 +1560,11 @@ function applySettings() {
     ta.spellcheck = t.spellcheck;
     ta.style.whiteSpace = t.wordWrap !== false ? "pre-wrap" : "pre";
   }
+  if (invoke) {
+    invoke("set_spell_checking", { enabled: !!t.spellcheck }).catch(() => {});
+    const words = (t.spellcheckWords || "").split("\n").map(w => w.trim()).filter(Boolean);
+    invoke("update_spell_dict", { words }).catch(() => {});
+  }
 }
 
 function hexToRgb(hex) {
@@ -1928,6 +1934,7 @@ function muteExternalChange(ms = 600) {
 }
 
 async function reloadFromDisk(f) {
+  await new Promise(r => setTimeout(r, 100));
   try {
     const fresh = await invoke("open_file_at", { path: f.path });
     f.content = fresh.content;
@@ -2744,9 +2751,13 @@ function showTabMenu(id, pinned, x, y) {
   const otherCount = state.openTabs.filter(t => {
     const f = state.files.find(x => x.id === t); return t !== id && f && !f.pinned;
   }).length;
+  const f = state.files.find(x => x.id === id);
+  const filePath = f && f.path;
 
   buildCtxMenu(x, y, [
     { label: pinned ? "Unpin tab" : "Pin tab", run: () => pinned ? unpinTab(id) : pinTab(id) },
+    { separator: true },
+    { label: "Copy path", disabled: !filePath, run: () => navigator.clipboard.writeText(filePath).catch(() => {}) },
     { separator: true },
     { label: "Close tab", disabled: pinned, run: () => closeTab(id) },
     { label: `Close other tabs (${otherCount})`, disabled: otherCount === 0, run: () => closeOtherTabs(id) },
@@ -4755,8 +4766,8 @@ function renderSettings() {
       <input id="settings-search-input" type="text" placeholder="Search settings…" autocomplete="off" spellcheck="false" value="${esc(state.__settingsQuery || "")}"/>
       ${state.__settingsQuery ? `<button class="icon-btn" id="settings-search-clear" title="Clear">${icon("x", 12)}</button>` : ""}
     </div>
-    <div class="tweak-section">
-      <div class="tweak-section-title">Appearance</div>
+    <details class="tweak-section" open>
+      <summary class="tweak-section-title">Appearance</summary>
       ${row("Theme", TOOLTIPS.theme, `
         <select class="tweak-select" data-tk="theme" title="${esc(TOOLTIPS.theme)}">
           ${THEMES.map(x => `<option value="${x.id}"${x.id === t.theme ? " selected" : ""}>${x.label} — ${x.mood}</option>`).join("")}
@@ -4778,10 +4789,10 @@ function renderSettings() {
           ${t.customAccent ? `<button class="icon-btn" data-clear-accent title="Clear custom accent">${icon("x")}</button>` : ""}
         </div>
       `)}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Theme preview</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Theme preview</summary>
       <div class="hint">Live sample of every surface affected by the active theme + accent. Anything that looks wrong here will look wrong in real documents.</div>
       <div class="theme-preview md reader-inner">
         <h2>Heading 2 — section</h2>
@@ -4802,10 +4813,10 @@ function renderSettings() {
           <div class="callout-body"><p>Callouts carry their hue through the active theme.</p></div>
         </div>
       </div>
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Saved themes</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Saved themes</summary>
       <div class="hint">Save the current theme + accent combination under a name so you can recall it instantly.</div>
       ${(t.savedThemes || []).length > 0 ? `
         <div class="saved-theme-list">
@@ -4819,10 +4830,10 @@ function renderSettings() {
         </div>
       ` : `<div class="cmd-empty">No saved themes yet.</div>`}
       <button class="ghost-btn" id="btn-save-theme">${icon("bookmark", 12)} Save current as…</button>
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Custom theme</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Custom theme</summary>
       <div class="hint">Override individual colours. Any value left blank inherits from <em>${THEMES.find(x => x.id === t.theme)?.label || "the chosen theme"}</em>.</div>
       <div class="theme-grid">
         ${themeKeys.map(([k, label]) => {
@@ -4841,10 +4852,10 @@ function renderSettings() {
         }).join("")}
         ${Object.keys(t.customTheme).length ? `<button class="ghost-btn" id="reset-theme">Reset all overrides</button>` : ""}
       </div>
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Typography</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Typography</summary>
       ${row("Body font", TOOLTIPS.bodyFont, `
         <select class="tweak-select" data-tk="bodyFont" title="${esc(TOOLTIPS.bodyFont)}">
           ${bodyFonts.map(f => `<option value="${f.id}"${f.id === t.bodyFont ? " selected" : ""}>${f.label}</option>`).join("")}
@@ -4888,10 +4899,10 @@ function renderSettings() {
         <input class="tweak-slider" type="range" min="0" max="2.2" step="0.05" value="${t.editorLineHeight}" data-tk="editorLineHeight" title="0 = follow body line height"/>
       `)}
       ${toggleRow("Code ligatures", "codeLigatures", t.codeLigatures, "Enable contextual ligatures (=>, ->, ==, !==) in code and the editor textarea — requires a code font that ships them.")}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Layout</div>
+    <details class="tweak-section" open>
+      <summary class="tweak-section-title">Layout</summary>
       ${row(`Content width <span class="val">${t.contentWidth}px</span>`, TOOLTIPS.contentWidth, `
         <input class="tweak-slider" type="range" min="520" max="1200" step="10" value="${t.contentWidth}" data-tk="contentWidth" title="${esc(TOOLTIPS.contentWidth)}"/>
       `)}
@@ -4904,16 +4915,19 @@ function renderSettings() {
       ${toggleRow("Outline",  "showOutline", t.showOutline, TOOLTIPS.showOutline)}
       ${toggleRow("Show chrome", "showChrome", t.showChrome, TOOLTIPS.showChrome)}
       ${toggleRow("Line numbers (editor)", "showGutter", t.showGutter, TOOLTIPS.showGutter)}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Behaviour</div>
+    <details class="tweak-section" open>
+      <summary class="tweak-section-title">Behaviour</summary>
       ${toggleRow("Auto-save",       "autoSave",    t.autoSave,   TOOLTIPS.autoSave)}
       ${toggleRow("Typewriter mode", "typewriter",  t.typewriter, TOOLTIPS.typewriter)}
       ${toggleRow("Focus mode", "focusMode", t.focusMode, TOOLTIPS.focusMode)}
       ${toggleRow("Auto-pair delimiters", "autopair", t.autopair, TOOLTIPS.autopair)}
       ${toggleRow("Smart punctuation", "smartPunctuation", t.smartPunctuation, TOOLTIPS.smartPunctuation)}
       ${toggleRow("Spell check", "spellcheck", t.spellcheck, TOOLTIPS.spellcheck)}
+      ${row("Custom dictionary", "Words to add to the spell-check dictionary, one per line. Requires spell check to be enabled.", `
+        <textarea class="tweak-input spell-words-input" data-tk="spellcheckWords" rows="4" placeholder="word&#10;another-word">${escapeHtml(t.spellcheckWords || "")}</textarea>
+      `)}
       ${toggleRow("Word wrap", "wordWrap", t.wordWrap !== false, TOOLTIPS.wordWrap)}
       ${toggleRow("Vim mode", "vimMode", t.vimMode, "Modal editing: Normal, Insert, and Visual modes with standard vim keybindings.")}
       ${toggleRow("Scroll sync (split)", "scrollSync", t.scrollSync, TOOLTIPS.scrollSync)}
@@ -4924,10 +4938,10 @@ function renderSettings() {
         <input class="tweak-input word-goal-input" type="number" min="0" max="1000000" step="100"
           value="${t.wordGoal || 0}" placeholder="0 = off" data-tk="wordGoal"/>
       `)}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Prose checker</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Prose checker</summary>
       <div class="hint">Spelling and rule-based style checks. Pure-local, no AI involved. Right-click (or <kbd>Alt</kbd>+<kbd>Enter</kbd>) on an underlined word for suggestions and to add it to the document's terminology list.</div>
       ${toggleRow("Enable prose checker", "proseEnabled", t.proseEnabled, "Master switch. Turning this off hides all spell-check and style underlines.")}
       ${toggleProseRule("Spelling", "spell", t.proseChecks?.spell !== false, "Hunspell-backed (en-GB) word check. Words in the document's terminology bypass.")}
@@ -4935,10 +4949,10 @@ function renderSettings() {
       ${toggleProseRule("Indefinite articles", "article", t.proseChecks?.article !== false, "\"a apple\" / \"an cat\". Heuristic; mostly right.")}
       ${toggleProseRule("Banned words", "banned", t.proseChecks?.banned !== false, "Flag words listed under <code>terminology-banned</code> in the document frontmatter.")}
       ${toggleProseRule("Whitespace", "whitespace", t.proseChecks?.whitespace !== false, "Multiple consecutive spaces.")}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Review</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Review</summary>
       <div class="hint">CriticMarkup tracks insertions, deletions, substitutions and comments in plain text. Interoperable with nvUltra, MultiMarkdown, Obsidian.</div>
       ${row("Reviewer name", TOOLTIPS.reviewerName, `
         <input class="tweak-input" type="text" data-tk="reviewerName"
@@ -4947,37 +4961,37 @@ function renderSettings() {
       `)}
       ${toggleRow("Default to markup view", "criticAutoMarkup", t.criticAutoMarkup, TOOLTIPS.criticAutoMarkup)}
       ${toggleRow("Show annotations panel", "showAnnotations", t.showAnnotations, TOOLTIPS.showAnnotations)}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">AI</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">AI</summary>
       <div class="hint">AI features (local + remote models, providers) have their own dedicated panel — click <button class="link-btn" id="open-llm-from-settings">Open AI settings</button> or use the ${icon("sparkles", 12)} button in the toolbar.</div>
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Snippets</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Snippets</summary>
       <div class="hint">Type a trigger word then <kbd>Space</kbd> to expand it. Placeholders: <code>\${date}</code>, <code>\${time}</code>, <code>\${file.name}</code>, <code>\${selection}</code>.</div>
       ${renderSnippetsList()}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Custom commands</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Custom commands</summary>
       <div class="hint">Press <kbd>Ctrl</kbd>+<kbd>P</kbd> to open the palette. Add your own commands here — placeholders <code>\${date}</code>, <code>\${time}</code>, <code>\${file.name}</code>, <code>\${file.path}</code>, <code>\${selection}</code> are substituted at run time.</div>
       ${renderCommandsList()}
       ${renderCommandEditor()}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Settings</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Settings</summary>
       <div class="settings-actions">
         <button class="ghost-btn" id="btn-export-settings" title="Save your settings as a JSON file">${icon("save", 12)} Export…</button>
         <button class="ghost-btn" id="btn-import-settings" title="Load settings from a JSON file">${icon("folder-open", 12)} Import…</button>
         <button class="ghost-btn" id="btn-reset-settings" title="Reset all customisation to defaults">${icon("x", 12)} Reset all</button>
       </div>
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Support simple-mark</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Support simple-mark</summary>
       <div class="hint">simple-mark is free and open source. If it saves you time, a coffee or a sponsor goes a long way.</div>
       <div class="support-links">
         <button class="support-btn kofi-btn" data-open-url="https://ko-fi.com/TODO" title="Buy me a coffee on Ko-fi">
@@ -4987,7 +5001,7 @@ function renderSettings() {
           ${icon("heart", 13)} GitHub Sponsors
         </button>
       </div>
-    </div>
+    </details>
   `;
   applySettingsFilter();
   wireSettingsSearchInput();
@@ -5049,6 +5063,7 @@ function applySettingsFilter() {
       if (match) anyVisible = true;
     });
     section.style.display = anyVisible ? "" : "none";
+    if (anyVisible && section.open === false) section.open = true;
   });
 }
 
@@ -5675,6 +5690,11 @@ els.settingsBody.addEventListener("input", (e) => {
   } else if (el.type === "number") {
     const val = Math.max(0, parseInt(el.value, 10) || 0);
     setTweak(k, val);
+  } else if (el.tagName === "TEXTAREA") {
+    // Avoid renderSettings() (loses focus); just persist and apply without re-render.
+    state.settings[k] = el.value;
+    saveSettings();
+    applySettings();
   }
 });
 
@@ -6465,7 +6485,8 @@ els.content.addEventListener("keydown", (e) => {
   e.preventDefault();
   const wordStart = pos - trigger.length;
   ta.setSelectionRange(wordStart, pos);
-  const expanded = interpolate(snip.body) + " ";
+  let expanded;
+  try { expanded = interpolate(snip.body) + " "; } catch { return; }
   document.execCommand("insertText", false, expanded);
   flushEdit(ta);
 });
@@ -7058,6 +7079,7 @@ const SHORTCUTS = [
   { combo: "Mod+,",         cmdId: "settings",         label: "Settings panel",           run: () => toggleSettings() },
   { combo: "Mod+P",         cmdId: "print",          label: "Print / Export PDF",     run: () => printDocument() },
   { combo: "Mod+Shift+P",   cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
+  { combo: "Mod+.",         cmdId: "palette-dot",    label: "Command palette",        run: () => togglePalette() },
   { combo: "Mod+Shift+E",   cmdId: "switcher",       label: "Quick file switcher",    run: () => toggleSwitcher() },
   { combo: "Mod+Shift+L",   cmdId: "lint",           label: "Lint panel",             run: () => toggleLintPanel() },
   { combo: "Mod+Shift+G",   cmdId: "gsearch",        label: "Folder search",          run: () => toggleGSearch() },
@@ -7634,7 +7656,16 @@ function jumpToHeading(id) {
   }
 
   const el = document.querySelector(`.reader-inner [id="${cssEscape(id)}"]`);
-  if (!el) return;
+  if (!el) {
+    // No preview element (e.g. pure edit mode) — scroll editor to heading line.
+    const a = activeFile();
+    if (a) {
+      const headings = extractHeadings(a.content);
+      const h = headings.find(x => x.id === id);
+      if (h) jumpToLine(h.line + 1);
+    }
+    return;
+  }
   const reader = el.closest(".reader");
   if (!reader) return;
   const readerRect = reader.getBoundingClientRect();
@@ -7984,7 +8015,9 @@ function allCommands() {
 
 function executeUserCommand(c) {
   if (c.kind === "wrap") {
-    wrapSelection(interpolate(c.prefix || ""), interpolate(c.suffix || ""));
+    let prefix, suffix;
+    try { prefix = interpolate(c.prefix || ""); suffix = interpolate(c.suffix || ""); } catch { return; }
+    wrapSelection(prefix, suffix);
   } else {
     // default: snippet
     insertAtCursor(c.text || "");
@@ -8015,24 +8048,28 @@ function interpolate(s) {
   const now = new Date();
   const pad = n => String(n).padStart(2, "0");
   const sel = getEditorSelection();
-  return String(s)
+  let result = String(s)
     .replace(/\$\{date\}/g, `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}`)
     .replace(/\$\{time\}/g, `${pad(now.getHours())}:${pad(now.getMinutes())}`)
     .replace(/\$\{file\.name\}/g, a ? a.name.replace(/\.\w+$/, "") : "")
     .replace(/\$\{file\.path\}/g, a ? (a.path || "") : "")
     .replace(/\$\{selection\}/g, sel)
     .replace(/\$\{selection\|([^}]*)\}/g, sel ? sel : "$1");
+  // ${input} / ${input:label} — prompt user at run time.
+  result = result.replace(/\$\{input(?::([^}]*))?\}/g, (_, label) => {
+    const val = window.prompt(label || "Enter value:");
+    if (val === null) throw new Error("cancelled");
+    return val;
+  });
+  return result;
 }
 
 function insertAtCursor(textRaw) {
   const ta = ensureEditorFocus();
   if (!ta) return;
-  const text = interpolate(textRaw);
-  const start = ta.selectionStart, end = ta.selectionEnd;
-  ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
-  const caret = start + text.length;
-  ta.setSelectionRange(caret, caret);
-  flushEdit(ta);
+  let text;
+  try { text = interpolate(textRaw); } catch { return; }
+  document.execCommand("insertText", false, text);
 }
 
 function wrapSelection(prefix, suffix) {
@@ -8047,9 +8084,9 @@ function wrapSelection(prefix, suffix) {
     const tail = value.slice(end - suffix.length, end);
     if (head === prefix && tail === suffix) {
       const inner = value.slice(start + prefix.length, end - suffix.length);
-      ta.value = value.slice(0, start) + inner + value.slice(end);
+      ta.setSelectionRange(start, end);
+      document.execCommand("insertText", false, inner);
       ta.setSelectionRange(start, start + inner.length);
-      flushEdit(ta);
       return;
     }
   }
@@ -8058,9 +8095,10 @@ function wrapSelection(prefix, suffix) {
     const head = value.slice(start - prefix.length, start);
     const tail = value.slice(end, end + suffix.length);
     if (head === prefix && tail === suffix) {
-      ta.value = value.slice(0, start - prefix.length) + value.slice(start, end) + value.slice(end + suffix.length);
-      ta.setSelectionRange(start - prefix.length, end - prefix.length);
-      flushEdit(ta);
+      const inner = value.slice(start, end);
+      ta.setSelectionRange(start - prefix.length, end + suffix.length);
+      document.execCommand("insertText", false, inner);
+      ta.setSelectionRange(start - prefix.length, start - prefix.length + inner.length);
       return;
     }
   }
@@ -8075,18 +8113,15 @@ function wrapSelection(prefix, suffix) {
 
   // 4. Empty selection: insert markers and place caret between them.
   if (start === end) {
-    const insert = prefix + suffix;
-    ta.value = value.slice(0, start) + insert + value.slice(end);
-    const caret = start + prefix.length;
-    ta.setSelectionRange(caret, caret);
-    flushEdit(ta);
+    ta.setSelectionRange(start, end);
+    document.execCommand("insertText", false, prefix + suffix);
+    ta.setSelectionRange(start + prefix.length, start + prefix.length);
     return;
   }
 
-  const out = prefix + sel + suffix;
-  ta.value = value.slice(0, start) + out + value.slice(end);
+  ta.setSelectionRange(start, end);
+  document.execCommand("insertText", false, prefix + sel + suffix);
   ta.setSelectionRange(start + prefix.length, start + prefix.length + sel.length);
-  flushEdit(ta);
 }
 
 function toggleLinePrefix(prefix) {
@@ -8843,9 +8878,12 @@ async function initLlm() {
     delete state.settings.llmModel;
     saveSettings();
   }
-  // Surface sparkles button when feature is compiled in.
+  // Surface sparkles button when feature is compiled in; remove it entirely when not.
   const btn = document.getElementById("btn-llm-settings");
-  if (btn) btn.hidden = !state.llm.feature_enabled;
+  if (btn) {
+    if (state.llm.feature_enabled) btn.hidden = false;
+    else btn.remove();
+  }
   renderStatus();
   if (state.llmSettingsOpen) renderLlmSettings();
 }
