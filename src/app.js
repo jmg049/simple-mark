@@ -533,18 +533,31 @@ function scheduleMermaid() {
 }
 
 let __renderTimer = null;
+// Scale the debounce delay with document size so the parser is never
+// triggered faster than it can complete. Thresholds are conservative:
+//   < 500 lines  → 150 ms (feels instant)
+//   500–2000     → 300 ms (noticeable but acceptable)
+//   > 2000 lines → 500 ms (large academic doc; user expects a pause)
+function _previewDelay(content) {
+  const lines = (content.match(/\n/g) || []).length;
+  if (lines > 2000) return 500;
+  if (lines > 500)  return 300;
+  return 150;
+}
 function schedulePreviewRender() {
   clearTimeout(__renderTimer);
+  const a = activeFile();
+  const delay = a ? _previewDelay(a.content) : 150;
   __renderTimer = setTimeout(() => {
-    const a = activeFile();
-    if (!a) return;
+    const af = activeFile();
+    if (!af) return;
     const preview = document.getElementById("preview-inner");
     if (preview) {
-      preview.innerHTML = renderMarkdown(a.content, a.path).html;
+      preview.innerHTML = renderMarkdown(af.content, af.path).html;
       scheduleMermaid();
     }
     renderOutline();
-  }, 150);
+  }, delay);
 }
 
 let __hlRaf = null;
