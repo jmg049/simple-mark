@@ -1163,7 +1163,7 @@ root.innerHTML = `
           <div class="findbar-input-wrap" id="find-input-wrap">
             <textarea id="find-input" placeholder="Find in document…" rows="1" autocomplete="off" spellcheck="false"></textarea>
           </div>
-          <span class="count" id="find-count">—</span>
+          <span class="count" id="find-count" aria-live="polite" aria-atomic="true">—</span>
           <button class="icon-btn" id="btn-find-case"  title="Match case"                         aria-label="Match case"               aria-pressed="false">Aa</button>
           <button class="icon-btn" id="btn-find-whole" title="Whole word"                         aria-label="Whole word"               aria-pressed="false">ab|</button>
           <button class="icon-btn" id="btn-find-regex" title="Use regular expression (Alt+R)"     aria-label="Use regular expression"   aria-pressed="false">${icon("regex", 13)}</button>
@@ -1289,6 +1289,8 @@ root.innerHTML = `
       <input class="llm-refine" id="llm-refine" placeholder="Refine (coming soon)" disabled />
     </div>
   </aside>
+  <!-- Visually-hidden live region for screen-reader status announcements (WCAG 4.1.3) -->
+  <div id="sr-status" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 </div>
 `;
 
@@ -7303,6 +7305,13 @@ async function openFileDialog() {
   }
 }
 
+function _announceStatus(msg) {
+  const el = document.getElementById("sr-status");
+  if (!el) return;
+  el.textContent = "";
+  requestAnimationFrame(() => { el.textContent = msg; });
+}
+
 async function saveActive(opts) {
   const silent = opts && opts.silent;
   const a = activeFile();
@@ -7325,6 +7334,7 @@ async function saveActive(opts) {
     _lastSaveTime = Date.now();
     a._saveState = "saved";
     a._savedAt = Date.now();
+    _announceStatus("Saved");
     pushRecent(a.path, a.name);
     watchActive();
     saveSessionThrottled();
@@ -7332,6 +7342,7 @@ async function saveActive(opts) {
   } catch (err) {
     console.error("save failed", err);
     a._saveState = "failed";
+    _announceStatus("Save failed");
     a._saveError = classifySaveError(err);
     renderTitle(); renderTabs(); renderStatus();
     if (!silent) showSaveErrorDialog(a, err);
