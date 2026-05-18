@@ -4168,9 +4168,10 @@ function renderSettings() {
 
   els.settingsBody.innerHTML = `
     <div class="settings-search">
+      <label for="settings-search-input" class="visually-hidden">Search settings</label>
       ${icon("search", 13)}
       <input id="settings-search-input" type="text" placeholder="Search settings…" autocomplete="off" spellcheck="false" value="${esc(state.__settingsQuery || "")}"/>
-      ${state.__settingsQuery ? `<button class="icon-btn" id="settings-search-clear" title="Clear">${icon("x", 12)}</button>` : ""}
+      ${state.__settingsQuery ? `<button class="icon-btn" id="settings-search-clear" title="Clear" aria-label="Clear search">${icon("x", 12)}</button>` : ""}
     </div>
     <div class="tweak-section">
       <div class="tweak-section-title">Appearance</div>
@@ -4517,11 +4518,11 @@ function renderCommandEditor() {
   return `
     <div class="cmd-editor" data-kind="${kind}">
       <div class="tweak-row">
-        <div class="tweak-label">Label</div>
+        <label class="tweak-label" for="cmd-label">Label</label>
         <input type="text" class="tweak-input" id="cmd-label" value="${escapeHtml(cur.label || "")}" placeholder="e.g. Insert today's date"/>
       </div>
       <div class="tweak-row">
-        <div class="tweak-label">Keywords (optional)</div>
+        <label class="tweak-label" for="cmd-keywords">Keywords (optional)</label>
         <input type="text" class="tweak-input" id="cmd-keywords" value="${escapeHtml(cur.keywords || "")}" placeholder="comma or space separated"/>
       </div>
       <div class="tweak-row">
@@ -4533,17 +4534,17 @@ function renderCommandEditor() {
       </div>
       <div class="cmd-kind-pane" data-kind-pane="snippet">
         <div class="tweak-row">
-          <div class="tweak-label">Text to insert</div>
+          <label class="tweak-label" for="cmd-text">Text to insert</label>
           <textarea class="tweak-input cmd-text" id="cmd-text" rows="5" placeholder="Hello \${file.name}, today is \${date}.">${escapeHtml(cur.text || "")}</textarea>
         </div>
       </div>
       <div class="cmd-kind-pane" data-kind-pane="wrap">
         <div class="tweak-row">
-          <div class="tweak-label">Prefix</div>
+          <label class="tweak-label" for="cmd-prefix">Prefix</label>
           <input type="text" class="tweak-input mono-input" id="cmd-prefix" value="${escapeHtml(cur.prefix || "")}" placeholder="e.g. **"/>
         </div>
         <div class="tweak-row">
-          <div class="tweak-label">Suffix</div>
+          <label class="tweak-label" for="cmd-suffix">Suffix</label>
           <input type="text" class="tweak-input mono-input" id="cmd-suffix" value="${escapeHtml(cur.suffix || "")}" placeholder="e.g. **"/>
         </div>
       </div>
@@ -4599,11 +4600,16 @@ function deleteCommand(id) {
   renderSettings();
 }
 
+let _rowIdSeq = 0;
 function row(label, tooltip, body) {
+  // Inject a unique id into the first form control so the <label for> can link to it.
+  const uid = `tk-ctrl-${++_rowIdSeq}`;
+  const linkedBody = body.replace(/(<(?:input|select|textarea)\b(?![^>]*\bid=))/, `$1 id="${uid}"`);
+  const forAttr = linkedBody !== body ? ` for="${uid}"` : "";
   return `
     <div class="tweak-row" title="${esc(tooltip || "")}">
-      <div class="tweak-label">${label}</div>
-      ${body}
+      <label class="tweak-label"${forAttr}>${label}</label>
+      ${linkedBody}
     </div>
   `;
 }

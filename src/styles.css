@@ -1520,6 +1520,19 @@ body.dragging-resizer, body.dragging-resizer * {
     scroll-behavior: auto !important;
   }
 }
+/* Visually hidden but available to screen readers (WCAG 1.3.1) */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* Focus visibility — WCAG 2.4.7 (Focus Visible) and 1.4.11 (Non-text Contrast).
    Provides a universal fallback ring for every interactive element.
    Elements with a clearly-visible border-based indicator may suppress this
