@@ -200,6 +200,7 @@ All notable changes to this project will be documented in this file.
 - Status bar interactive items (file path, line endings, encoding, word count, task counter, theme, save-failed) are now `<button>` elements, making them keyboard-navigable and screen-reader-announced
 - Screen readers now announce find result counts as you type, and hear "Saved" or "Save failed" after each save operation via `aria-live` regions
 - Muted text colour (`--ink-400`) darkened to achieve 4.7:1 contrast on light backgrounds, meeting WCAG 1.4.3 AA for normal-size text
+- Theme now follows the OS dark/light preference automatically on first launch and whenever the OS setting changes; manually picking a theme from Settings or the palette locks in that choice
 
 ### Changed
 

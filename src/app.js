@@ -78,6 +78,7 @@ let _vim = {
 
 const TWEAK_DEFAULTS = {
   theme: "eggshell",
+  themeAuto: true,   // follow OS prefers-color-scheme until user explicitly picks a theme
   accent: "emerald",
   bodyFont: "system",
   headingFont: "system",
@@ -228,7 +229,8 @@ function loadSettings() {
   } catch (_) {}
   // First-time launch: start as minimal as possible so the welcome doc has
   // the spotlight. Sidebar and outline stay closed until explicitly opened.
-  return { ...TWEAK_DEFAULTS, showSidebar: false, showOutline: false };
+  const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  return { ...TWEAK_DEFAULTS, showSidebar: false, showOutline: false, theme: prefersDark ? "nocturne" : "eggshell" };
 }
 function saveSettings() {
   try { localStorage.setItem("jmg.settings", JSON.stringify(state.settings)); } catch (_) {}
@@ -1609,6 +1611,7 @@ function removeCustomFont(id) {
 
 function setTweak(key, value) {
   state.settings[key] = value;
+  if (key === "theme") state.settings.themeAuto = false;
   saveSettings();
   applySettings();
   if (key === "density" || key === "showGutter") { saveScrollPos(); renderContent(); restoreScrollPos(); }
@@ -5103,6 +5106,7 @@ els.settingsBody.addEventListener("click", (e) => {
     const st = (state.settings.savedThemes || []).find(x => x.id === loadThemeBtn.dataset.loadTheme);
     if (st) {
       state.settings.theme = st.theme;
+      state.settings.themeAuto = false;
       state.settings.accent = st.accent;
       state.settings.customAccent = st.customAccent || "";
       state.settings.customTheme = { ...(st.customTheme || {}) };
@@ -10533,6 +10537,25 @@ restoreSession().finally(async () => {
   probeRecents();
   // Init sharing feature (no-op if the feature is compiled out).
   initSharing();
+
+  // Honour OS dark/light preference when the user hasn't manually picked a theme.
+  if (window.matchMedia) {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const applyAutoTheme = (dark) => {
+      if (!state.settings.themeAuto) return;
+      const want = dark ? "nocturne" : "eggshell";
+      if (state.settings.theme === want) return;
+      state.settings.theme = want;
+      saveSettings();
+      applySettings();
+      initMermaid();
+      rerunMermaidOnExisting();
+      renderTabs();
+      renderStatus();
+    };
+    mq.addEventListener("change", (e) => applyAutoTheme(e.matches));
+    applyAutoTheme(mq.matches);
+  }
 });
 
 // Save session opportunistically before unload as a final flush.
