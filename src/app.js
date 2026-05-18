@@ -1110,7 +1110,7 @@ root.innerHTML = `
       <button class="mode-seg" data-mode="view">${icon("eye")} View</button>
       <button class="mode-seg" data-mode="split">${icon("columns")} Split</button>
       <button class="mode-seg" data-mode="edit">${icon("edit")} Edit</button>
-      <button class="mode-seg" data-mode="lens" title="Lens (Ctrl+4) — render rich blocks inline"><span class="mode-glyph">&#9676;</span> Lens</button>
+      <button class="mode-seg" data-mode="lens" title="Lens (Ctrl+4) — preview rendered HTML and math blocks inline while keeping markdown prose directly editable"><span class="mode-glyph">&#9676;</span> Lens</button>
     </div>
     <div class="tb-right-toolbar">
       <button class="icon-btn" id="btn-open" title="Open file (Ctrl+O)">${icon("folder-open")}</button>
@@ -1336,7 +1336,18 @@ const els = {
   if (!winApi) return;
   const win = (winApi.getCurrentWindow || winApi.getCurrent).call(winApi);
 
-  $("btn-win-close").addEventListener("click", () => win.close());
+  $("btn-win-close").addEventListener("click", async () => {
+    const unsaved = state.files.filter(f => f.dirty && !f.path && !f.ephemeral);
+    if (unsaved.length) {
+      const names = unsaved.map(f => escapeHtml(f.name)).join(", ");
+      const choice = await showDialog(
+        `<strong>${unsaved.length} unsaved draft${unsaved.length !== 1 ? "s" : ""}</strong> (${names}) will be recovered on next launch from local storage. Close anyway?`,
+        ["Close", "Cancel"]
+      );
+      if (choice !== 0) return;
+    }
+    win.close();
+  });
   $("btn-win-min").addEventListener("click",   () => win.minimize());
   $("btn-win-max").addEventListener("click",   () => win.toggleMaximize());
 
@@ -1564,7 +1575,7 @@ async function addCustomFont(file) {
   const buf = await file.arrayBuffer();
   // Reject obviously-too-large files (localStorage is ~5–10MB total).
   if (buf.byteLength > 2 * 1024 * 1024) {
-    alert(`That font is ${(buf.byteLength/1024/1024).toFixed(1)} MB — too large to embed. Use a smaller .woff2.`);
+    showWlToast(`Font is ${(buf.byteLength/1024/1024).toFixed(1)} MB — too large to embed. Use a smaller .woff2.`);
     return null;
   }
   const family = file.name.replace(/\.(ttf|otf|woff2?|TTF|OTF|WOFF2?)$/i, "").trim() || "Custom Font";
@@ -1577,7 +1588,7 @@ async function addCustomFont(file) {
     await face.load();
     document.fonts.add(face);
   } catch (err) {
-    alert("Could not load that font file: " + err);
+    showWlToast("Could not load font: " + err);
     return null;
   }
   state.settings.customFonts.push(entry);
@@ -1711,7 +1722,7 @@ async function openRecent(path) {
         adoptOpenedFile(file);
         return;
       } catch (err2) {
-        alert(`Could not open ${path}: ${err2}`);
+        showWlToast(`Could not open ${path.split(/[\\/]/).pop()}: ${err2}`);
         return;
       }
     }
@@ -1719,7 +1730,7 @@ async function openRecent(path) {
     state.settings.recents = state.settings.recents.filter(r => r.path !== path);
     saveSettings();
     renderSidebar();
-    alert(`Could not open ${path}: ${err}`);
+    showWlToast(`Could not open ${path.split(/[\\/]/).pop()}: ${err}`);
   }
 }
 
@@ -2488,7 +2499,7 @@ body { margin: 0; }
     await invoke("save_file", { path, content: doc });
     showWlToast("Exported to " + path.split(/[\\/]/).pop());
   } catch (err) {
-    alert("HTML export failed: " + err);
+    showWlToast("HTML export failed: " + err);
   }
 }
 
@@ -2550,7 +2561,7 @@ async function exportPortableMarkdown() {
     await invoke("save_file", { path, content: portable });
     showWlToast("Portable copy saved to " + path.split(/[\\/]/).pop());
   } catch (err) {
-    alert("Portable export failed: " + err);
+    showWlToast("Portable export failed: " + err);
   }
 }
 
@@ -2562,7 +2573,7 @@ async function exportSettings() {
     const payload = JSON.stringify(state.settings, null, 2);
     await invoke("save_file", { path, content: payload });
   } catch (err) {
-    alert("Export failed: " + err);
+    showWlToast("Settings export failed: " + err);
   }
 }
 async function importSettings() {
@@ -2578,7 +2589,7 @@ async function importSettings() {
     await loadCustomFonts();
     renderAll();
   } catch (err) {
-    alert("Import failed: " + err);
+    showWlToast("Settings import failed: " + err);
   }
 }
 
@@ -2760,7 +2771,7 @@ function showFileTreeMenu(path, isFolder, x, y) {
           await invoke("create_file", { path: newPath });
           await refreshFolder();
           openRecent(newPath);
-        } catch (err) { alert(err); }
+        } catch (err) { showWlToast("Could not create file: " + err); }
       } },
     { label: "New folder…", run: async () => {
         const name = await promptInline("New folder name", "folder");
@@ -2770,7 +2781,7 @@ function showFileTreeMenu(path, isFolder, x, y) {
           await invoke("create_folder", { path: newPath });
           if (state.folder) state.folder.expanded.add(newPath);
           await refreshFolder();
-        } catch (err) { alert(err); }
+        } catch (err) { showWlToast("Could not create folder: " + err); }
       } },
     { separator: true },
     { label: "Rename…", run: async () => {
@@ -2786,14 +2797,14 @@ function showFileTreeMenu(path, isFolder, x, y) {
           await maybeUpdateLinksOnRename(path, newPath, oldName, newName);
           await refreshFolder();
           renderAll();
-        } catch (err) { alert(err); }
+        } catch (err) { showWlToast("Rename failed: " + err); }
       } },
     { label: "Duplicate", run: async () => {
         try {
           const newPath = await invoke("duplicate_path", { path });
           await refreshFolder();
           if (!isFolder) openRecent(newPath);
-        } catch (err) { alert(err); }
+        } catch (err) { showWlToast("Duplicate failed: " + err); }
       } },
     { label: "Move to trash", run: async () => {
         const name = path.replace(/^.*[\/\\]/, "");
@@ -2811,11 +2822,11 @@ function showFileTreeMenu(path, isFolder, x, y) {
           if (!state.openTabs.includes(state.activeId)) state.activeId = state.openTabs[state.openTabs.length - 1] || null;
           await refreshFolder();
           renderAll();
-        } catch (err) { alert(err); }
+        } catch (err) { showWlToast("Move to trash failed: " + err); }
       } },
     { separator: true },
     { label: "Reveal in file manager", run: async () => {
-        try { await invoke("reveal_in_os", { path }); } catch (err) { alert(err); }
+        try { await invoke("reveal_in_os", { path }); } catch (err) { showWlToast("Reveal failed: " + err); }
       } },
     { label: "Copy absolute path", run: () => navigator.clipboard.writeText(path).catch(()=>{}) },
     { label: "Copy relative path",
