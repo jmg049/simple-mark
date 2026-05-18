@@ -1094,39 +1094,39 @@ root.innerHTML = `
     <div class="tb-title" id="tb-title">
       <span class="tb-app-name">simple-mark</span>
     </div>
-    <div class="tb-wincontrols">
-      <button class="wc-btn wc-min"   id="btn-win-min"   title="Minimize">${icon("win-min",   13)}</button>
-      <button class="wc-btn wc-max"   id="btn-win-max"   title="Maximize">${icon("win-max",   13)}</button>
-      <button class="wc-btn wc-close" id="btn-win-close" title="Close"   >${icon("x",         13)}</button>
+    <div class="tb-wincontrols" role="group" aria-label="Window controls">
+      <button class="wc-btn wc-min"   id="btn-win-min"   title="Minimize" aria-label="Minimize">${icon("win-min",   13)}</button>
+      <button class="wc-btn wc-max"   id="btn-win-max"   title="Maximize" aria-label="Maximize">${icon("win-max",   13)}</button>
+      <button class="wc-btn wc-close" id="btn-win-close" title="Close"    aria-label="Close"   >${icon("x",         13)}</button>
     </div>
   </div>
-  <div class="toolbar" id="toolbar">
+  <div class="toolbar" id="toolbar" role="toolbar" aria-label="Main toolbar">
     <div class="tb-left">
-      <button class="icon-btn" id="btn-sidebar" title="Toggle sidebar (Ctrl+Shift+B)">${icon("sidebar")}</button>
+      <button class="icon-btn" id="btn-sidebar" title="Toggle sidebar (Ctrl+Shift+B)" aria-label="Toggle sidebar">${icon("sidebar")}</button>
       <div class="tabs" id="tabs"></div>
-      <button class="icon-btn" id="btn-newtab" title="New file">${icon("plus")}</button>
+      <button class="icon-btn" id="btn-newtab" title="New file" aria-label="New file">${icon("plus")}</button>
     </div>
-    <div class="mode-toggle">
+    <div class="mode-toggle" role="group" aria-label="Editor mode">
       <button class="mode-seg" data-mode="view">${icon("eye")} View</button>
       <button class="mode-seg" data-mode="split">${icon("columns")} Split</button>
       <button class="mode-seg" data-mode="edit">${icon("edit")} Edit</button>
       <button class="mode-seg" data-mode="lens" title="Lens (Ctrl+4) — preview rendered HTML and math blocks inline while keeping markdown prose directly editable"><span class="mode-glyph">&#9676;</span> Lens</button>
     </div>
-    <div class="tb-right-toolbar">
-      <button class="icon-btn" id="btn-open" title="Open file (Ctrl+O)">${icon("folder-open")}</button>
-      <button class="icon-btn" id="btn-save" title="Save (Ctrl+S)">${icon("save")}</button>
-      <button class="icon-btn" id="btn-find" title="Find (Ctrl+F)">${icon("search")}</button>
-      <button class="icon-btn" id="btn-outline" title="Outline (Ctrl+\\)">${icon("list")}</button>
-      <button class="icon-btn" id="btn-llm-settings" title="AI settings" hidden>${icon("sparkles")}</button>
-      <button class="icon-btn" id="btn-share" title="Share document" style="display:none">${icon("share")}</button>
-      <button class="icon-btn" id="btn-settings" title="Settings (Ctrl+,)">${icon("settings")}</button>
+    <div class="tb-right-toolbar" role="group" aria-label="File and panel controls">
+      <button class="icon-btn" id="btn-open" title="Open file (Ctrl+O)" aria-label="Open file">${icon("folder-open")}</button>
+      <button class="icon-btn" id="btn-save" title="Save (Ctrl+S)" aria-label="Save">${icon("save")}</button>
+      <button class="icon-btn" id="btn-find" title="Find (Ctrl+F)" aria-label="Find">${icon("search")}</button>
+      <button class="icon-btn" id="btn-outline" title="Outline (Ctrl+\\)" aria-label="Toggle outline">${icon("list")}</button>
+      <button class="icon-btn" id="btn-llm-settings" title="AI settings" aria-label="AI settings" hidden>${icon("sparkles")}</button>
+      <button class="icon-btn" id="btn-share" title="Share document" aria-label="Share document" style="display:none">${icon("share")}</button>
+      <button class="icon-btn" id="btn-settings" title="Settings (Ctrl+,)" aria-label="Settings">${icon("settings")}</button>
     </div>
   </div>
 
   <div class="body">
     <aside class="sidebar" id="sidebar"></aside>
     <div class="main" id="main">
-      <div id="formatbar" class="formatbar" hidden>
+      <div id="formatbar" class="formatbar" role="toolbar" aria-label="Formatting" hidden>
         <button class="fmt-btn" data-fmt="bold"   title="Bold (Ctrl+B)"><b>B</b></button>
         <button class="fmt-btn" data-fmt="italic" title="Italic (Ctrl+I)"><i>I</i></button>
         <button class="fmt-btn" data-fmt="strike" title="Strikethrough"><s>S</s></button>
