@@ -840,6 +840,18 @@ body.dragging-resizer, body.dragging-resizer * { cursor: ew-resize !important; }
 .statusbar.chrome-hidden { display: none; }
 .statusbar .sep { width: 1px; height: 12px; background: rgba(255,255,255,0.25); }
 .statusbar .group { display: inline-flex; align-items: center; gap: 6px; }
+/* status-btn resets <button> chrome to match the span-like .group appearance */
+.statusbar .status-btn {
+  font: inherit;
+  font-size: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  line-height: inherit;
+  cursor: pointer;
+}
 .statusbar svg { width: 12px; height: 12px; opacity: 0.85; }
 .statusbar .right { margin-left: auto; display: inline-flex; gap: 14px; }
 /* Word-goal progress bar */

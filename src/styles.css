@@ -1901,6 +1901,19 @@ body.dragging-resizer, body.dragging-resizer * {
   gap: 6px;
 }
 
+/* status-btn resets <button> chrome to match the span-like .group appearance */
+.statusbar .status-btn {
+  font: inherit;
+  font-size: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  line-height: inherit;
+  cursor: pointer;
+}
+
 .statusbar svg {
   width: 12px;
   height: 12px;

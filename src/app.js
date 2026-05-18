@@ -3681,11 +3681,11 @@ function renderStatus() {
     const done = words >= goal;
     const near = !done && pct >= 80;
     const cls = done ? "goal-done" : near ? "goal-near" : "";
-    wordSpan = `<span class="group word-goal-group ${cls}" id="status-words" data-status="words" title="Word goal: ${goal.toLocaleString()} — click for document statistics" style="cursor:pointer">` +
+    wordSpan = `<button class="group status-btn word-goal-group ${cls}" id="status-words" data-status="words" title="Word goal: ${goal.toLocaleString()} — click for document statistics" aria-label="Word goal ${pct}% — open document statistics">` +
       `<span class="goal-bar"><span class="goal-fill" style="width:${pct}%"></span></span>` +
-      `${words.toLocaleString()} / ${goal.toLocaleString()} words · ${pct}%</span>`;
+      `${words.toLocaleString()} / ${goal.toLocaleString()} words · ${pct}%</button>`;
   } else {
-    wordSpan = `<span class="group" id="status-words" data-status="words" title="Click for document statistics" style="cursor:pointer">${words.toLocaleString()} words · ${chars.toLocaleString()} chars</span>`;
+    wordSpan = `<button class="group status-btn" id="status-words" data-status="words" title="Click for document statistics" aria-label="Word count: ${words.toLocaleString()} words — open document statistics">${words.toLocaleString()} words · ${chars.toLocaleString()} chars</button>`;
   }
 
   // Line/column + selected word count (from the live textarea when present).
@@ -3750,7 +3750,7 @@ function renderStatus() {
 
   let saveState = "";
   if (a._saveState === "saving") saveState = `<span class="group save-state saving">Saving…</span>`;
-  else if (a._saveState === "failed") saveState = `<span class="group save-state failed" data-status="save-failed" title="Click for details">Save failed</span>`;
+  else if (a._saveState === "failed") saveState = `<button class="group status-btn save-state failed" data-status="save-failed" title="Click for details" aria-label="Save failed — click for details">Save failed</button>`;
   else if (a._saveState === "saved" || a._savedAt) saveState = `<span class="group save-state saved" title="Last saved ${new Date(a._savedAt || Date.now()).toLocaleTimeString()}">Saved ${relativeTime(a._savedAt || Date.now())}</span>`;
 
   const eolLabel = (a.eol || "lf").toUpperCase();
@@ -3758,7 +3758,7 @@ function renderStatus() {
 
   const tasks = countTasks(a.content);
   const taskSpan = tasks.total > 0
-    ? `<span class="group status-tasks${tasks.total - tasks.done === 0 ? " complete" : ""}" data-status="tasks" title="${tasks.done}/${tasks.total} tasks done">☑ ${tasks.done}/${tasks.total}</span>`
+    ? `<button class="group status-btn status-tasks${tasks.total - tasks.done === 0 ? " complete" : ""}" data-status="tasks" title="${tasks.done}/${tasks.total} tasks done" aria-label="${tasks.done} of ${tasks.total} tasks done — move completed to Done section">☑ ${tasks.done}/${tasks.total}</button>`
     : "";
 
   // Citation pill — only when the doc has @key references.
@@ -3768,12 +3768,12 @@ function renderStatus() {
     : "";
 
   els.statusbar.innerHTML = `
-    <span class="group status-path" data-status="path" title="Reveal in file manager">${icon("file-text", 12)} ${escapeHtml(a.path || a.name)}</span>
+    <button class="group status-btn status-path" data-status="path" title="Reveal in file manager" aria-label="Reveal ${escapeHtml(a.path || a.name)} in file manager">${icon("file-text", 12)} ${escapeHtml(a.path || a.name)}</button>
     ${saveState ? `<span class="sep"></span>${saveState}` : ""}
     <span class="sep"></span>
-    <span class="group" data-status="eol" title="Toggle line endings (LF ↔ CRLF)">${eolLabel}</span>
+    <button class="group status-btn" data-status="eol" title="Toggle line endings (LF ↔ CRLF)" aria-label="Line endings: ${eolLabel} — click to toggle">${eolLabel}</button>
     <span class="sep"></span>
-    <span class="group" data-status="bom" title="UTF-8${bomLabel ? " with byte-order mark" : ""}">UTF-8${bomLabel}</span>
+    <button class="group status-btn" data-status="bom" title="UTF-8${bomLabel ? " with byte-order mark" : ""}" aria-label="Encoding: UTF-8${bomLabel} — click to toggle BOM">UTF-8${bomLabel}</button>
     ${headingPath ? `<span class="sep"></span>${headingPath}` : ""}
     ${posLabel ? `<span class="sep"></span>${posLabel}` : ""}
     <span class="right">
@@ -3786,7 +3786,7 @@ function renderStatus() {
       ${lintSpan}
       <span class="group">${icon("clock", 11)} ${minutes} min read</span>
       ${llmStatusChipHtml()}
-      <span class="group status-theme" data-status="theme" title="Click to change theme">${THEMES.find(x => x.id === t.theme)?.label || ""}</span>
+      <button class="group status-btn status-theme" data-status="theme" title="Click to change theme" aria-label="Theme: ${THEMES.find(x => x.id === t.theme)?.label || ""} — click to change">${THEMES.find(x => x.id === t.theme)?.label || ""}</button>
     </span>
   `;
 }

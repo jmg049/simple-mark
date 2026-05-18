@@ -197,6 +197,7 @@ All notable changes to this project will be documented in this file.
 - Toggle buttons (View/Split/Edit/Lens modes, sidebar, outline, find panel, match-case, whole-word, regex) now carry `aria-pressed` that updates dynamically, so screen readers announce whether each toggle is on or off
 - Settings and Share panels are now proper dialogs (`role=dialog`, `aria-modal`): keyboard focus is trapped inside while open, moves to the first control on open, and returns to the triggering button on close
 - All settings form controls (theme, fonts, word goal, custom commands, etc.) are now properly labelled so screen readers announce what each field is for
+- Status bar interactive items (file path, line endings, encoding, word count, task counter, theme, save-failed) are now `<button>` elements, making them keyboard-navigable and screen-reader-announced
 
 ### Changed
 
