@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, endpoint::presets};
+use iroh::{endpoint::presets, Endpoint, EndpointAddr, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{oneshot, Mutex};
 
 const ALPN: &[u8] = b"simplemark/transfer/1";
 const MAX_DOC_BYTES: usize = 50 * 1024 * 1024;
@@ -19,7 +19,7 @@ const RECV_TIMEOUT: Duration = Duration::from_secs(120); // covers connect + dec
 const DECISION_TIMEOUT: Duration = Duration::from_secs(60);
 
 const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(120); // 2-minute sliding window
-const RATE_LIMIT_MAX: usize = 5;   // > 5 within the window → rate-limited
+const RATE_LIMIT_MAX: usize = 5; // > 5 within the window → rate-limited
 const AUTO_BLOCK_AFTER: usize = 15; // ≥ 15 attempts → automatically blocked
 
 // ---------------------------------------------------------------------------
@@ -28,41 +28,33 @@ const AUTO_BLOCK_AFTER: usize = 15; // ≥ 15 attempts → automatically blocked
 // ---------------------------------------------------------------------------
 
 static ADJECTIVES: &[&str] = &[
-    "amber", "ancient", "arctic", "ashen", "azure", "bare", "bold", "brave",
-    "brisk", "broad", "calm", "clean", "clear", "clever", "cold", "cool",
-    "coral", "crisp", "cyan", "dark", "dawn", "deep", "dim", "dry",
-    "dusk", "dusty", "early", "even", "fair", "faint", "fast", "fine",
-    "firm", "fleet", "free", "fresh", "full", "gilt", "gold", "good",
-    "grand", "gray", "green", "grim", "hard", "hazy", "high", "hollow",
-    "iron", "jade", "just", "keen", "kind", "late", "lean", "light",
-    "live", "lone", "long", "lost", "loud", "low", "mild", "misty",
-    "near", "neat", "new", "nice", "noble", "north", "odd", "open",
-    "pale", "pink", "plain", "pure", "quiet", "rare", "raw", "real",
-    "red", "rich", "rough", "round", "royal", "safe", "sage", "salt",
-    "sharp", "short", "silent", "slim", "slow", "small", "smart", "soft",
-    "solid", "still", "stone", "strong", "sure", "swift", "tall", "thick",
-    "thin", "tidal", "tight", "true", "vast", "warm", "west", "wide",
-    "wild", "wise", "young", "blue", "teal", "bronze", "cedar", "chalk",
+    "amber", "ancient", "arctic", "ashen", "azure", "bare", "bold", "brave", "brisk", "broad",
+    "calm", "clean", "clear", "clever", "cold", "cool", "coral", "crisp", "cyan", "dark", "dawn",
+    "deep", "dim", "dry", "dusk", "dusty", "early", "even", "fair", "faint", "fast", "fine",
+    "firm", "fleet", "free", "fresh", "full", "gilt", "gold", "good", "grand", "gray", "green",
+    "grim", "hard", "hazy", "high", "hollow", "iron", "jade", "just", "keen", "kind", "late",
+    "lean", "light", "live", "lone", "long", "lost", "loud", "low", "mild", "misty", "near",
+    "neat", "new", "nice", "noble", "north", "odd", "open", "pale", "pink", "plain", "pure",
+    "quiet", "rare", "raw", "real", "red", "rich", "rough", "round", "royal", "safe", "sage",
+    "salt", "sharp", "short", "silent", "slim", "slow", "small", "smart", "soft", "solid", "still",
+    "stone", "strong", "sure", "swift", "tall", "thick", "thin", "tidal", "tight", "true", "vast",
+    "warm", "west", "wide", "wild", "wise", "young", "blue", "teal", "bronze", "cedar", "chalk",
     "ember", "flint", "frost", "grove", "ivory", "lunar", "maple", "slate",
 ];
 
 static NOUNS: &[&str] = &[
-    "arc", "ash", "bay", "beam", "bell", "blade", "blaze", "bloom",
-    "bolt", "bond", "brook", "brush", "cape", "cave", "claw", "clay",
-    "cliff", "cloud", "coast", "cog", "coil", "crest", "crown", "dale",
-    "dash", "deck", "den", "depth", "dock", "dome", "door", "drift",
-    "drop", "dune", "edge", "fall", "fern", "field", "fire", "flag",
-    "flame", "flare", "fleet", "flow", "foam", "fold", "forge", "form",
-    "gale", "gate", "glade", "glow", "grain", "grove", "gulf", "hand",
-    "hatch", "heath", "helm", "hill", "hold", "hook", "hull", "isle",
-    "key", "knot", "lake", "lark", "leaf", "lens", "link", "lock",
-    "loop", "marsh", "mast", "maze", "mill", "mist", "moon", "mount",
-    "nook", "oak", "orb", "path", "peak", "pine", "plain", "pool",
-    "port", "pulse", "rail", "rift", "rim", "rise", "road", "rock",
-    "root", "rope", "sage", "sand", "seed", "shade", "shore", "sky",
-    "slate", "snow", "spark", "spire", "star", "stem", "stone", "storm",
-    "stream", "surge", "thorn", "tide", "torch", "trail", "vale", "veil",
-    "vein", "wake", "wave", "web", "well", "wheel", "wind", "wire",
+    "arc", "ash", "bay", "beam", "bell", "blade", "blaze", "bloom", "bolt", "bond", "brook",
+    "brush", "cape", "cave", "claw", "clay", "cliff", "cloud", "coast", "cog", "coil", "crest",
+    "crown", "dale", "dash", "deck", "den", "depth", "dock", "dome", "door", "drift", "drop",
+    "dune", "edge", "fall", "fern", "field", "fire", "flag", "flame", "flare", "fleet", "flow",
+    "foam", "fold", "forge", "form", "gale", "gate", "glade", "glow", "grain", "grove", "gulf",
+    "hand", "hatch", "heath", "helm", "hill", "hold", "hook", "hull", "isle", "key", "knot",
+    "lake", "lark", "leaf", "lens", "link", "lock", "loop", "marsh", "mast", "maze", "mill",
+    "mist", "moon", "mount", "nook", "oak", "orb", "path", "peak", "pine", "plain", "pool", "port",
+    "pulse", "rail", "rift", "rim", "rise", "road", "rock", "root", "rope", "sage", "sand", "seed",
+    "shade", "shore", "sky", "slate", "snow", "spark", "spire", "star", "stem", "stone", "storm",
+    "stream", "surge", "thorn", "tide", "torch", "trail", "vale", "veil", "vein", "wake", "wave",
+    "web", "well", "wheel", "wind", "wire",
 ];
 
 /// Stable human-readable alias for a peer, derived from the first two bytes of
@@ -159,7 +151,9 @@ struct RateLimiter {
 
 impl RateLimiter {
     fn new() -> Self {
-        Self { attempts: HashMap::new() }
+        Self {
+            attempts: HashMap::new(),
+        }
     }
 
     /// Returns `(is_rate_limited, should_auto_block)`.
@@ -185,7 +179,11 @@ impl RateLimiter {
 // Pending connection — oneshot resolved by accept_connection / deny_connection
 // ---------------------------------------------------------------------------
 
-enum Decision { Accept, Deny, Block }
+enum Decision {
+    Accept,
+    Deny,
+    Block,
+}
 
 struct PendingDecision {
     peer_id: String,
@@ -324,7 +322,11 @@ pub async fn set_display_name(
 ) -> Result<(), String> {
     let trimmed = name.trim().to_string();
     let mut config = load_config(&state.data_dir);
-    config.display_name = if trimmed.is_empty() { None } else { Some(trimmed) };
+    config.display_name = if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    };
     save_config(&state.data_dir, &config)
 }
 
@@ -355,7 +357,11 @@ pub async fn block_peer(
             .map(|id| pet_name_for(&id))
             .unwrap_or_else(|_| peer_id.chars().take(8).collect())
     });
-    let entry = BlockedPeer { peer_id: peer_id.clone(), peer_name: name, blocked_at: unix_now() };
+    let entry = BlockedPeer {
+        peer_id: peer_id.clone(),
+        peer_name: name,
+        blocked_at: unix_now(),
+    };
     {
         let mut list = state.block_list.lock().await;
         list.insert(peer_id.clone(), entry);
@@ -417,7 +423,11 @@ pub async fn deny_connection(
     let mut pd = state.pending_decision.lock().await;
     if let Some(p) = pd.take() {
         if p.peer_id == peer_id {
-            let decision = if and_block { Decision::Block } else { Decision::Deny };
+            let decision = if and_block {
+                Decision::Block
+            } else {
+                Decision::Deny
+            };
             let _ = p.tx.send(decision);
             return Ok(());
         }
@@ -450,8 +460,7 @@ pub async fn share_document_start(
         sender_id: our_id.clone(),
         sender_name,
     };
-    let payload: Arc<Vec<u8>> =
-        Arc::new(serde_json::to_vec(&message).map_err(|e| e.to_string())?);
+    let payload: Arc<Vec<u8>> = Arc::new(serde_json::to_vec(&message).map_err(|e| e.to_string())?);
 
     // Cancel any in-progress outbound task and clear stale pending decision.
     if let Some(t) = state.active_task.lock().await.take() {
@@ -466,7 +475,7 @@ pub async fn share_document_start(
     //   Arc<Endpoint> — Send + 'static
     //   Arc<Vec<u8>> — Send + 'static
     let app_c = app.clone();
-    let id_c  = our_id.clone();
+    let id_c = our_id.clone();
 
     let task = tokio::spawn(async move {
         let _ = app_c.emit(
@@ -485,14 +494,17 @@ pub async fn share_document_start(
             Err(e) => {
                 let _ = app_c.emit(
                     "share-status",
-                    ShareStatusEvent { status: "error".into(), message: Some(e), peer_id: None },
+                    ShareStatusEvent {
+                        status: "error".into(),
+                        message: Some(e),
+                        peer_id: None,
+                    },
                 );
                 return;
             }
         };
 
-        let result =
-            tokio::time::timeout(SEND_TIMEOUT, accept_loop(&ep, &payload, &app_c)).await;
+        let result = tokio::time::timeout(SEND_TIMEOUT, accept_loop(&ep, &payload, &app_c)).await;
 
         let event = match result {
             Ok(Ok(())) => ShareStatusEvent {
@@ -532,7 +544,11 @@ async fn accept_loop(ep: &Endpoint, payload: &[u8], app: &AppHandle) -> Result<(
         // Emit "connecting" so the toolbar can show activity.
         let _ = app.emit(
             "share-status",
-            ShareStatusEvent { status: "connecting".into(), message: None, peer_id: None },
+            ShareStatusEvent {
+                status: "connecting".into(),
+                message: None,
+                peer_id: None,
+            },
         );
 
         // Complete the QUIC handshake — at this point we learn the peer's identity.
@@ -542,16 +558,20 @@ async fn accept_loop(ep: &Endpoint, payload: &[u8], app: &AppHandle) -> Result<(
                 eprintln!("[sharing] handshake error: {e}");
                 let _ = app.emit(
                     "share-status",
-                    ShareStatusEvent { status: "waiting".into(), message: None, peer_id: None },
+                    ShareStatusEvent {
+                        status: "waiting".into(),
+                        message: None,
+                        peer_id: None,
+                    },
                 );
                 continue;
             }
         };
 
         let peer_eid = conn.remote_id();
-        let peer_id  = peer_eid.to_string();
-        let pet      = pet_name_for(&peer_eid);
-        let short    = peer_id.chars().take(8).collect::<String>();
+        let peer_id = peer_eid.to_string();
+        let pet = pet_name_for(&peer_eid);
+        let short = peer_id.chars().take(8).collect::<String>();
 
         // Retrieve managed state through the AppHandle (always available).
         let ss: tauri::State<'_, ShareState> = app.state();
@@ -564,7 +584,11 @@ async fn accept_loop(ep: &Endpoint, payload: &[u8], app: &AppHandle) -> Result<(
                 send_rejection(&conn, "blocked").await;
                 let _ = app.emit(
                     "share-status",
-                    ShareStatusEvent { status: "waiting".into(), message: None, peer_id: None },
+                    ShareStatusEvent {
+                        status: "waiting".into(),
+                        message: None,
+                        peer_id: None,
+                    },
                 );
                 continue;
             }
@@ -588,11 +612,21 @@ async fn accept_loop(ep: &Endpoint, payload: &[u8], app: &AppHandle) -> Result<(
                 let _ = save_block_list(&ss.data_dir, &list);
             }
             send_rejection(&conn, "blocked").await;
-            let _ = app.emit("share-auto-blocked", AutoBlockedEvent { peer_id: peer_id.clone(), peer_name: pet.clone() });
+            let _ = app.emit(
+                "share-auto-blocked",
+                AutoBlockedEvent {
+                    peer_id: peer_id.clone(),
+                    peer_name: pet.clone(),
+                },
+            );
             let _ = app.emit("block-list-changed", ());
             let _ = app.emit(
                 "share-status",
-                ShareStatusEvent { status: "waiting".into(), message: None, peer_id: None },
+                ShareStatusEvent {
+                    status: "waiting".into(),
+                    message: None,
+                    peer_id: None,
+                },
             );
             continue;
         }
@@ -624,12 +658,19 @@ async fn accept_loop(ep: &Endpoint, payload: &[u8], app: &AppHandle) -> Result<(
         let (tx, rx) = oneshot::channel::<Decision>();
         {
             let mut pd = ss.pending_decision.lock().await;
-            *pd = Some(PendingDecision { peer_id: peer_id.clone(), tx });
+            *pd = Some(PendingDecision {
+                peer_id: peer_id.clone(),
+                tx,
+            });
         }
 
         let _ = app.emit(
             "share-connection-request",
-            ConnectionRequestEvent { peer_id: peer_id.clone(), peer_id_short: short, pet_name: pet.clone() },
+            ConnectionRequestEvent {
+                peer_id: peer_id.clone(),
+                peer_id_short: short,
+                pet_name: pet.clone(),
+            },
         );
 
         let decision = match tokio::time::timeout(DECISION_TIMEOUT, rx).await {
@@ -645,7 +686,11 @@ async fn accept_loop(ep: &Endpoint, payload: &[u8], app: &AppHandle) -> Result<(
             Decision::Accept => {
                 let _ = app.emit(
                     "share-status",
-                    ShareStatusEvent { status: "transferring".into(), message: None, peer_id: None },
+                    ShareStatusEvent {
+                        status: "transferring".into(),
+                        message: None,
+                        peer_id: None,
+                    },
                 );
                 let mut send = conn
                     .open_uni()
@@ -661,7 +706,11 @@ async fn accept_loop(ep: &Endpoint, payload: &[u8], app: &AppHandle) -> Result<(
                 send_rejection(&conn, "denied").await;
                 let _ = app.emit(
                     "share-status",
-                    ShareStatusEvent { status: "waiting".into(), message: None, peer_id: None },
+                    ShareStatusEvent {
+                        status: "waiting".into(),
+                        message: None,
+                        peer_id: None,
+                    },
                 );
                 // Loop — wait for the next connection attempt.
             }
@@ -680,7 +729,11 @@ async fn accept_loop(ep: &Endpoint, payload: &[u8], app: &AppHandle) -> Result<(
                 let _ = app.emit("block-list-changed", ());
                 let _ = app.emit(
                     "share-status",
-                    ShareStatusEvent { status: "waiting".into(), message: None, peer_id: None },
+                    ShareStatusEvent {
+                        status: "waiting".into(),
+                        message: None,
+                        peer_id: None,
+                    },
                 );
                 // Loop.
             }
@@ -690,7 +743,9 @@ async fn accept_loop(ep: &Endpoint, payload: &[u8], app: &AppHandle) -> Result<(
 
 /// Open a uni stream and write a Rejected message.  Best-effort.
 async fn send_rejection(conn: &iroh::endpoint::Connection, reason: &str) {
-    let msg = SenderMessage::Rejected { reason: reason.to_string() };
+    let msg = SenderMessage::Rejected {
+        reason: reason.to_string(),
+    };
     if let Ok(bytes) = serde_json::to_vec(&msg) {
         if let Ok(mut send) = conn.open_uni().await {
             let _ = send.write_all(&bytes).await;
@@ -748,17 +803,25 @@ pub async fn receive_document(
         serde_json::from_slice(&data).map_err(|e| format!("parse response: {e}"))?;
 
     match msg {
-        SenderMessage::Accepted { filename, content, sender_id, sender_name } => {
-            Ok(ReceivedDoc { filename, content, sender_id, sender_name })
-        }
+        SenderMessage::Accepted {
+            filename,
+            content,
+            sender_id,
+            sender_name,
+        } => Ok(ReceivedDoc {
+            filename,
+            content,
+            sender_id,
+            sender_name,
+        }),
         SenderMessage::Rejected { reason } => {
             let human = match reason.as_str() {
-                "denied"       => "The sender declined your connection request.",
-                "blocked"      => "You have been blocked by this sender.",
+                "denied" => "The sender declined your connection request.",
+                "blocked" => "You have been blocked by this sender.",
                 "rate_limited" => "Too many attempts — please wait before trying again.",
-                "busy"         => "The sender is handling another connection; try again shortly.",
-                "timeout"      => "The sender did not respond in time.",
-                other          => other,
+                "busy" => "The sender is handling another connection; try again shortly.",
+                "timeout" => "The sender did not respond in time.",
+                other => other,
             };
             Err(human.to_string())
         }
@@ -778,7 +841,11 @@ pub async fn cancel_share(
         task.abort();
         let _ = app.emit(
             "share-status",
-            ShareStatusEvent { status: "cancelled".into(), message: None, peer_id: None },
+            ShareStatusEvent {
+                status: "cancelled".into(),
+                message: None,
+                peer_id: None,
+            },
         );
     }
     if let Some(p) = state.pending_decision.lock().await.take() {

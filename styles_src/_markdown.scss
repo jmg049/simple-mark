@@ -298,7 +298,48 @@
 }
 .editor-inner.with-gutter { padding-left: 76px; }
 
-.hl { display: none; }
+// Syntax-highlight overlay — absolutely positioned behind the textarea.
+// Same font metrics as the textarea so characters align exactly.
+// No font-weight/style/family overrides on sh-* tokens: changing glyph
+// metrics would shift characters and break cursor alignment.
+.hl {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: var(--md-body-font, var(--font-sans));
+  font-size: var(--editor-size, var(--md-body-size, 16px));
+  line-height: var(--editor-line-height, var(--md-line-height, 1.65));
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  user-select: none;
+  pointer-events: none;
+  color: var(--t-fg-1);
+  font-variant-ligatures: var(--code-ligatures, normal);
+}
+
+// Markdown source token colours.
+// Color-only — no font-weight/style/family changes to keep glyph metrics
+// identical to the textarea so the cursor stays in sync.
+.sh-hashes      { color: var(--t-fg-3); }
+.sh-h1          { color: var(--t-fg-1); }
+.sh-h2          { color: var(--t-fg-1); }
+.sh-h3          { color: var(--t-fg-2); }
+.sh-h4, .sh-h5, .sh-h6 { color: var(--t-fg-3); }
+.sh-bq          { color: var(--t-fg-2); }
+.sh-hr          { color: var(--t-fg-3); }
+.sh-list-marker { color: var(--t-accent-strong); }
+.sh-fence       { color: var(--t-fg-3); }
+.sh-code-block  { color: var(--t-fg-2); }
+.sh-code-inline { color: var(--t-accent-strong); }
+.sh-bold        { color: var(--t-fg-1); }
+.sh-italic      { color: var(--t-fg-2); }
+.sh-strike      { color: var(--t-fg-3); text-decoration: line-through; }
+.sh-link        { color: var(--t-link, var(--t-accent)); }
+.sh-img         { color: var(--t-accent); }
 
 .editor-textarea {
   width: 100%;
@@ -312,7 +353,8 @@
   overflow: scroll;
   scrollbar-width: none;
   background: transparent;
-  color: var(--t-fg-1);
+  // Transparent text lets the .hl overlay show through; caret stays visible.
+  color: transparent;
   font-family: var(--md-body-font, var(--font-sans));
   font-size: var(--editor-size, var(--md-body-size, 16px));
   line-height: var(--editor-line-height, var(--md-line-height, 1.65));
@@ -468,6 +510,11 @@
   outline: none;
   border: 0;
   background: transparent;
+}
+
+.lens-prose:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--t-accent-soft);
 }
 
 .lens-prose {

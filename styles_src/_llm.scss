@@ -478,9 +478,10 @@
     color: var(--t-fg-1);
     font-family: inherit;
 
-    &:focus {
+    &:focus-visible {
       outline: none;
       border-color: var(--t-accent);
+      box-shadow: 0 0 0 3px var(--t-accent-soft);
     }
   }
 }
@@ -651,9 +652,10 @@
   box-sizing: border-box;
   min-height: 110px;
 
-  &:focus {
+  &:focus-visible {
     outline: none;
     border-color: var(--t-accent);
+    box-shadow: 0 0 0 3px var(--t-accent-soft);
   }
 
   // System prompt — "configuration" left border

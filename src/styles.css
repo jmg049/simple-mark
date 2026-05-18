@@ -30,9 +30,9 @@
   --ink-200: #d8d4cd;
   --ink-100: #e9e5dd;
   /* Fonts — app chrome uses system fonts; Inter/Poppins load on demand via Google Fonts */
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-display: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "Menlo", "Cascadia Mono", "Roboto Mono", monospace;
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-display: system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'Menlo', 'Cascadia Mono', 'Roboto Mono', monospace;
 }
 
 /* ============================================================
@@ -78,9 +78,7 @@
   color-scheme: light;
 }
 
-[data-theme=eggshell] {
-  /* default */
-}
+[data-theme=eggshell] { /* default */ }
 
 [data-theme=eggshell-warm] {
   --t-app-bg: #efece4;
@@ -762,11 +760,15 @@ body {
 .settings-search input {
   flex: 1;
   border: 0;
-  outline: none;
   background: transparent;
   font: inherit;
   font-size: 13px;
   color: var(--t-fg-1);
+  outline: none;
+}
+.settings-search input:focus-visible {
+  outline: 2px solid var(--t-accent);
+  outline-offset: 2px;
 }
 
 .settings-search input::placeholder {
@@ -805,8 +807,10 @@ body {
   outline: none;
 }
 
-.outline-filter input:focus {
+.outline-filter input:focus-visible {
+  outline: none;
   border-color: var(--t-accent);
+  box-shadow: 0 0 0 3px var(--t-accent-soft);
 }
 
 .outline-chev {
@@ -1516,6 +1520,15 @@ body.dragging-resizer, body.dragging-resizer * {
     scroll-behavior: auto !important;
   }
 }
+/* Focus visibility — WCAG 2.4.7 (Focus Visible) and 1.4.11 (Non-text Contrast).
+   Provides a universal fallback ring for every interactive element.
+   Elements with a clearly-visible border-based indicator may suppress this
+   via a more-specific :focus-visible { outline: none } rule. */
+:focus-visible {
+  outline: 2px solid var(--t-accent);
+  outline-offset: 2px;
+}
+
 /* Sidebar */
 .sidebar {
   width: var(--sidebar-width, 260px);
@@ -1606,7 +1619,8 @@ body.dragging-resizer, body.dragging-resizer * {
   transition: border-color 120ms, box-shadow 120ms;
 }
 
-.sb-search input:focus {
+.sb-search input:focus-visible {
+  outline: none;
   border-color: var(--t-accent);
   box-shadow: 0 0 0 3px var(--t-accent-soft);
 }
@@ -2541,9 +2555,10 @@ mark.__find_hit.__find_active {
 .share-display-name-input::placeholder {
   color: var(--t-fg-3);
 }
-.share-display-name-input:focus {
+.share-display-name-input:focus-visible {
   outline: none;
   border-color: var(--t-accent-mid);
+  box-shadow: 0 0 0 3px var(--t-accent-soft);
 }
 
 .share-id-row {
@@ -2697,9 +2712,10 @@ mark.__find_hit.__find_active {
 .share-ticket-input::placeholder {
   color: var(--t-fg-3);
 }
-.share-ticket-input:focus {
+.share-ticket-input:focus-visible {
   outline: none;
   border-color: var(--t-accent-mid);
+  box-shadow: 0 0 0 3px var(--t-accent-soft);
 }
 
 .share-disabled-note {
@@ -2926,8 +2942,9 @@ mark.__find_hit.__find_active {
   cursor: pointer;
 }
 
-.tweak-select:focus,
-.tweak-input:focus {
+.tweak-select:focus-visible,
+.tweak-input:focus-visible {
+  outline: none;
   border-color: var(--t-accent);
   box-shadow: 0 0 0 3px var(--t-accent-soft);
 }
@@ -3232,6 +3249,10 @@ mark.__find_hit.__find_active {
   font-family: var(--font-sans);
   font-size: 14px;
 }
+.palette-input-wrap input:focus-visible {
+  outline: 2px solid var(--t-accent);
+  outline-offset: 2px;
+}
 
 .palette-hint {
   font-family: var(--font-mono);
@@ -3367,6 +3388,10 @@ mark.__find_hit.__find_active {
   font-family: var(--font-sans);
   font-size: 14px;
 }
+.switcher-input-wrap input:focus-visible {
+  outline: 2px solid var(--t-accent);
+  outline-offset: 2px;
+}
 
 .switcher-list {
   overflow-y: auto;
@@ -3458,6 +3483,10 @@ mark.__find_hit.__find_active {
   color: var(--t-fg-1);
   font-family: var(--font-sans);
   font-size: 14px;
+}
+.gsearch-input-wrap input:focus-visible {
+  outline: 2px solid var(--t-accent);
+  outline-offset: 2px;
 }
 
 .gsearch-case {
@@ -3829,9 +3858,9 @@ mark.__find_hit.__find_active {
     color-scheme: light !important;
   }
   .titlebar, .toolbar, .formatbar, .statusbar,
-.sidebar, .outline, .findbar,
-.settings-overlay, .palette-overlay,
-.switcher-overlay, .gsearch-overlay {
+  .sidebar, .outline, .findbar,
+  .settings-overlay, .palette-overlay,
+  .switcher-overlay, .gsearch-overlay {
     display: none !important;
   }
   html, body {
@@ -4309,7 +4338,89 @@ mark.__find_hit.__find_active {
 }
 
 .hl {
-  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: var(--md-body-font, var(--font-sans));
+  font-size: var(--editor-size, var(--md-body-size, 16px));
+  line-height: var(--editor-line-height, var(--md-line-height, 1.65));
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  user-select: none;
+  pointer-events: none;
+  color: var(--t-fg-1);
+  font-variant-ligatures: var(--code-ligatures, normal);
+}
+
+.sh-hashes {
+  color: var(--t-fg-3);
+}
+
+.sh-h1 {
+  color: var(--t-fg-1);
+}
+
+.sh-h2 {
+  color: var(--t-fg-1);
+}
+
+.sh-h3 {
+  color: var(--t-fg-2);
+}
+
+.sh-h4, .sh-h5, .sh-h6 {
+  color: var(--t-fg-3);
+}
+
+.sh-bq {
+  color: var(--t-fg-2);
+}
+
+.sh-hr {
+  color: var(--t-fg-3);
+}
+
+.sh-list-marker {
+  color: var(--t-accent-strong);
+}
+
+.sh-fence {
+  color: var(--t-fg-3);
+}
+
+.sh-code-block {
+  color: var(--t-fg-2);
+}
+
+.sh-code-inline {
+  color: var(--t-accent-strong);
+}
+
+.sh-bold {
+  color: var(--t-fg-1);
+}
+
+.sh-italic {
+  color: var(--t-fg-2);
+}
+
+.sh-strike {
+  color: var(--t-fg-3);
+  text-decoration: line-through;
+}
+
+.sh-link {
+  color: var(--t-link, var(--t-accent));
+}
+
+.sh-img {
+  color: var(--t-accent);
 }
 
 .editor-textarea {
@@ -4321,7 +4432,7 @@ mark.__find_hit.__find_active {
   overflow: scroll;
   scrollbar-width: none;
   background: transparent;
-  color: var(--t-fg-1);
+  color: transparent;
   font-family: var(--md-body-font, var(--font-sans));
   font-size: var(--editor-size, var(--md-body-size, 16px));
   line-height: var(--editor-line-height, var(--md-line-height, 1.65));
@@ -4505,6 +4616,11 @@ mark.__find_hit.__find_active {
   background: transparent;
 }
 
+.lens-prose:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--t-accent-soft);
+}
+
 .lens-prose {
   font-family: var(--md-body-font, var(--font-sans));
   font-size: var(--md-body-size, 16px);
@@ -4593,6 +4709,10 @@ mark.__find_hit.__find_active {
    Highlight.js — token colours derived from theme tokens.
    We pick warm amber / cool blue / pink-magenta so they read well
    on every theme. Dark themes get lighter variants.
+
+   .md  = preview reader (full token styling)
+   .hl  = editor source overlay (colour only — no font-weight/style
+          because glyph-metric changes break cursor alignment)
    ============================================================ */
 .hljs {
   display: block;
@@ -4606,17 +4726,31 @@ mark.__find_hit.__find_active {
   font-weight: 600;
 }
 
+.hl .hljs-keyword,
+.hl .hljs-selector-tag,
+.hl .hljs-built_in {
+  color: var(--t-accent-strong);
+}
+
 .md .hljs-string,
 .md .hljs-attr,
 .md .hljs-template-tag,
 .md .hljs-attribute,
-.md .hljs-quote {
+.md .hljs-quote,
+.hl .hljs-string,
+.hl .hljs-attr,
+.hl .hljs-template-tag,
+.hl .hljs-attribute,
+.hl .hljs-quote {
   color: #b45309;
 }
 
 .md .hljs-number,
 .md .hljs-literal,
-.md .hljs-link {
+.md .hljs-link,
+.hl .hljs-number,
+.hl .hljs-literal,
+.hl .hljs-link {
   color: #be185d;
 }
 
@@ -4628,15 +4762,30 @@ mark.__find_hit.__find_active {
   font-weight: 600;
 }
 
+.hl .hljs-function,
+.hl .hljs-title,
+.hl .hljs-title.function_,
+.hl .hljs-name {
+  color: #1d4ed8;
+}
+
 .md .hljs-comment,
 .md .hljs-meta {
   color: var(--t-fg-3);
   font-style: italic;
 }
 
+.hl .hljs-comment,
+.hl .hljs-meta {
+  color: var(--t-fg-3);
+}
+
 .md .hljs-tag,
 .md .hljs-section,
-.md .hljs-doctag {
+.md .hljs-doctag,
+.hl .hljs-tag,
+.hl .hljs-section,
+.hl .hljs-doctag {
   color: var(--t-accent);
 }
 
@@ -4644,13 +4793,21 @@ mark.__find_hit.__find_active {
 .md .hljs-bullet,
 .md .hljs-regexp,
 .md .hljs-variable,
-.md .hljs-template-variable {
+.md .hljs-template-variable,
+.hl .hljs-symbol,
+.hl .hljs-bullet,
+.hl .hljs-regexp,
+.hl .hljs-variable,
+.hl .hljs-template-variable {
   color: #7c3aed;
 }
 
 .md .hljs-punctuation,
 .md .hljs-operator,
-.md .hljs-params {
+.md .hljs-params,
+.hl .hljs-punctuation,
+.hl .hljs-operator,
+.hl .hljs-params {
   color: var(--t-fg-2);
 }
 
@@ -4668,7 +4825,13 @@ mark.__find_hit.__find_active {
 [data-theme=ink] .md .hljs-string,
 [data-theme=nocturne] .md .hljs-attr,
 [data-theme=charcoal] .md .hljs-attr,
-[data-theme=ink] .md .hljs-attr {
+[data-theme=ink] .md .hljs-attr,
+[data-theme=nocturne] .hl .hljs-string,
+[data-theme=charcoal] .hl .hljs-string,
+[data-theme=ink] .hl .hljs-string,
+[data-theme=nocturne] .hl .hljs-attr,
+[data-theme=charcoal] .hl .hljs-attr,
+[data-theme=ink] .hl .hljs-attr {
   color: #fbbf77;
 }
 
@@ -4677,7 +4840,13 @@ mark.__find_hit.__find_active {
 [data-theme=ink] .md .hljs-number,
 [data-theme=nocturne] .md .hljs-literal,
 [data-theme=charcoal] .md .hljs-literal,
-[data-theme=ink] .md .hljs-literal {
+[data-theme=ink] .md .hljs-literal,
+[data-theme=nocturne] .hl .hljs-number,
+[data-theme=charcoal] .hl .hljs-number,
+[data-theme=ink] .hl .hljs-number,
+[data-theme=nocturne] .hl .hljs-literal,
+[data-theme=charcoal] .hl .hljs-literal,
+[data-theme=ink] .hl .hljs-literal {
   color: #f472b6;
 }
 
@@ -4689,7 +4858,16 @@ mark.__find_hit.__find_active {
 [data-theme=ink] .md .hljs-title,
 [data-theme=nocturne] .md .hljs-name,
 [data-theme=charcoal] .md .hljs-name,
-[data-theme=ink] .md .hljs-name {
+[data-theme=ink] .md .hljs-name,
+[data-theme=nocturne] .hl .hljs-function,
+[data-theme=charcoal] .hl .hljs-function,
+[data-theme=ink] .hl .hljs-function,
+[data-theme=nocturne] .hl .hljs-title,
+[data-theme=charcoal] .hl .hljs-title,
+[data-theme=ink] .hl .hljs-title,
+[data-theme=nocturne] .hl .hljs-name,
+[data-theme=charcoal] .hl .hljs-name,
+[data-theme=ink] .hl .hljs-name {
   color: #93c5fd;
 }
 
@@ -4698,7 +4876,13 @@ mark.__find_hit.__find_active {
 [data-theme=ink] .md .hljs-variable,
 [data-theme=nocturne] .md .hljs-template-variable,
 [data-theme=charcoal] .md .hljs-template-variable,
-[data-theme=ink] .md .hljs-template-variable {
+[data-theme=ink] .md .hljs-template-variable,
+[data-theme=nocturne] .hl .hljs-variable,
+[data-theme=charcoal] .hl .hljs-variable,
+[data-theme=ink] .hl .hljs-variable,
+[data-theme=nocturne] .hl .hljs-template-variable,
+[data-theme=charcoal] .hl .hljs-template-variable,
+[data-theme=ink] .hl .hljs-template-variable {
   color: #c4b5fd;
 }
 
@@ -4739,9 +4923,15 @@ mark.__find_hit.__find_active {
   position: relative;
   margin: 0;
   padding: 0;
-  outline: none;
   border: 0;
   background: transparent;
+  /* suppress ring on the container; focus is visible via caret inside prose segments */
+  outline: none;
+}
+
+.lens-prose:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--t-accent-soft);
 }
 
 /* prose segments — raw markdown source, edit-in-place */
@@ -4772,12 +4962,12 @@ mark.__find_hit.__find_active {
 .lens-html {
   position: relative;
   /* No border, no background, no card. The rendered HTML
-   carries its own visual. We only add a hair of breathing
-   space so adjacent prose doesn't crowd it. */
+     carries its own visual. We only add a hair of breathing
+     space so adjacent prose doesn't crowd it. */
   padding: 4px 0;
   /* a faint left-margin glyph indicates "richer representation
-   available". Sits in the inner padding so it never touches
-   the content. */
+     available". Sits in the inner padding so it never touches
+     the content. */
 }
 .lens-html .lens-glyph {
   position: absolute;
@@ -5257,10 +5447,11 @@ mark.__find_hit.__find_active {
   color: var(--t-fg-1);
   font-family: inherit;
 }
-.llm-field > input:focus,
-.llm-field > select:focus {
+.llm-field > input:focus-visible,
+.llm-field > select:focus-visible {
   outline: none;
   border-color: var(--t-accent);
+  box-shadow: 0 0 0 3px var(--t-accent-soft);
 }
 
 .llm-add-row {
@@ -5415,9 +5606,10 @@ mark.__find_hit.__find_active {
   box-sizing: border-box;
   min-height: 110px;
 }
-.llm-prompt-textarea:focus {
+.llm-prompt-textarea:focus-visible {
   outline: none;
   border-color: var(--t-accent);
+  box-shadow: 0 0 0 3px var(--t-accent-soft);
 }
 .llm-prompt-textarea.system {
   border-left: 3px solid var(--t-fg-3);

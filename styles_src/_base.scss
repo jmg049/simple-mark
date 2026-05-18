@@ -237,8 +237,10 @@ body {
 .settings-search svg { color: var(--t-fg-3); width: 14px; height: 14px; }
 .settings-search input {
   flex: 1;
-  border: 0; outline: none; background: transparent;
+  border: 0; background: transparent;
   font: inherit; font-size: 13px; color: var(--t-fg-1);
+  outline: none;
+  &:focus-visible { outline: 2px solid var(--t-accent); outline-offset: 2px; }
 }
 .settings-search input::placeholder { color: var(--t-fg-3); }
 
@@ -261,7 +263,11 @@ body {
   font: inherit; font-size: 12px; color: var(--t-fg-1);
   outline: none;
 }
-.outline-filter input:focus { border-color: var(--t-accent); }
+.outline-filter input:focus-visible {
+  outline: none;
+  border-color: var(--t-accent);
+  box-shadow: 0 0 0 3px var(--t-accent-soft);
+}
 .outline-chev {
   width: 12px; display: inline-flex; align-items: center; justify-content: center;
   color: var(--t-fg-3); cursor: pointer; transform: rotate(90deg); transition: transform 120ms ease;
@@ -603,6 +609,15 @@ body.dragging-resizer, body.dragging-resizer * { cursor: ew-resize !important; }
   }
 }
 
+/* Focus visibility — WCAG 2.4.7 (Focus Visible) and 1.4.11 (Non-text Contrast).
+   Provides a universal fallback ring for every interactive element.
+   Elements with a clearly-visible border-based indicator may suppress this
+   via a more-specific :focus-visible { outline: none } rule. */
+:focus-visible {
+  outline: 2px solid var(--t-accent);
+  outline-offset: 2px;
+}
+
 /* Sidebar */
 .sidebar {
   width: var(--sidebar-width, 260px);
@@ -668,7 +683,8 @@ body.dragging-resizer, body.dragging-resizer * { cursor: ew-resize !important; }
   outline: none;
   transition: border-color 120ms, box-shadow 120ms;
 }
-.sb-search input:focus {
+.sb-search input:focus-visible {
+  outline: none;
   border-color: var(--t-accent);
   box-shadow: 0 0 0 3px var(--t-accent-soft);
 }
@@ -1181,7 +1197,7 @@ mark.__find_hit.__find_active {
   margin-bottom: 8px;
   box-sizing: border-box;
   &::placeholder { color: var(--t-fg-3); }
-  &:focus { outline: none; border-color: var(--t-accent-mid); }
+  &:focus-visible { outline: none; border-color: var(--t-accent-mid); box-shadow: 0 0 0 3px var(--t-accent-soft); }
 }
 .share-id-row {
   display: flex;
@@ -1292,7 +1308,7 @@ mark.__find_hit.__find_active {
   color: var(--t-fg-1);
   box-sizing: border-box;
   &::placeholder { color: var(--t-fg-3); }
-  &:focus { outline: none; border-color: var(--t-accent-mid); }
+  &:focus-visible { outline: none; border-color: var(--t-accent-mid); box-shadow: 0 0 0 3px var(--t-accent-soft); }
 }
 .share-disabled-note {
   font-size: 12px;
@@ -1445,8 +1461,8 @@ mark.__find_hit.__find_active {
   outline: none;
 }
 .tweak-select { appearance: none; cursor: pointer; }
-.tweak-select:focus,
-.tweak-input:focus { border-color: var(--t-accent); box-shadow: 0 0 0 3px var(--t-accent-soft); }
+.tweak-select:focus-visible,
+.tweak-input:focus-visible { outline: none; border-color: var(--t-accent); box-shadow: 0 0 0 3px var(--t-accent-soft); }
 
 .tweak-slider { width: 100%; accent-color: var(--t-accent); }
 .word-goal-input { width: 120px; }
@@ -1636,6 +1652,7 @@ mark.__find_hit.__find_active {
   color: var(--t-fg-1);
   font-family: var(--font-sans);
   font-size: 14px;
+  &:focus-visible { outline: 2px solid var(--t-accent); outline-offset: 2px; }
 }
 .palette-hint {
   font-family: var(--font-mono);
@@ -1750,6 +1767,7 @@ mark.__find_hit.__find_active {
     color: var(--t-fg-1);
     font-family: var(--font-sans);
     font-size: 14px;
+    &:focus-visible { outline: 2px solid var(--t-accent); outline-offset: 2px; }
   }
 }
 .switcher-list {
@@ -1817,6 +1835,7 @@ mark.__find_hit.__find_active {
     color: var(--t-fg-1);
     font-family: var(--font-sans);
     font-size: 14px;
+    &:focus-visible { outline: 2px solid var(--t-accent); outline-offset: 2px; }
   }
 }
 .gsearch-case {
