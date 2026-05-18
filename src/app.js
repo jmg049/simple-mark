@@ -1128,7 +1128,7 @@ root.innerHTML = `
   <div class="body">
     <aside class="sidebar" id="sidebar"></aside>
     <div class="main" id="main">
-      <div id="formatbar" class="formatbar" role="toolbar" aria-label="Formatting" hidden>
+      <div id="formatbar" class="formatbar" role="toolbar" aria-label="Formatting toolbar — Alt+F to focus, Escape to return to editor" hidden>
         <button class="fmt-btn" data-fmt="bold"   title="Bold (Ctrl+B)"><b>B</b></button>
         <button class="fmt-btn" data-fmt="italic" title="Italic (Ctrl+I)"><i>I</i></button>
         <button class="fmt-btn" data-fmt="strike" title="Strikethrough"><s>S</s></button>
@@ -6442,6 +6442,7 @@ const SHORTCUTS = [
   { combo: "Mod+Shift+Tab", cmdId: "tab-prev",       label: "Previous tab",           run: () => cycleTab(-1) },
   { combo: "Mod+I",         cmdId: "fmt-italic",     label: "Italic",                 run: () => wrapSelection("*", "*") },
   { combo: "Mod+Shift+D",   cmdId: "daily-note",     label: "Open daily note",        run: () => openDailyNote() },
+  { combo: "Alt+F",         cmdId: "focus-formatbar", label: "Focus formatting toolbar", run: () => focusFormatbar() },
 ];
 
 function shortcutFor(cmdId) {
@@ -7803,6 +7804,19 @@ function wrapLink() {
   ta.setSelectionRange(selStart, selEnd);
   flushEdit(ta);
 }
+
+function focusFormatbar() {
+  if (els.formatbar.hidden) return;
+  const first = els.formatbar.querySelector("button:not([disabled])");
+  first?.focus();
+}
+
+els.formatbar.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    document.getElementById("editor-area")?.focus();
+  }
+});
 
 els.formatbar.addEventListener("click", (e) => {
   const btn = e.target.closest("[data-fmt]");
