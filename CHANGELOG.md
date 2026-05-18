@@ -202,6 +202,7 @@ All notable changes to this project will be documented in this file.
 - Muted text colour (`--ink-400`) darkened to achieve 4.7:1 contrast on light backgrounds, meeting WCAG 1.4.3 AA for normal-size text
 - Theme now follows the OS dark/light preference automatically on first launch and whenever the OS setting changes; manually picking a theme from Settings or the palette locks in that choice
 - Formatting toolbar is now keyboard-accessible: press Alt+F to move focus to it, then use Tab/arrow keys to choose a format, and Escape to return to the editor
+- Keyboard users can now leave the editor with Tab: press Escape to arm pass-through mode, then Tab moves focus out; any other key resumes normal indent-insert behaviour
 
 ### Changed
 

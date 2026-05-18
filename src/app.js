@@ -3280,7 +3280,7 @@ function renderContent() {
               <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
               <div class="find-highlight-layer" id="find-highlight-layer" aria-hidden="true"></div>
               <div class="prose-marker-layer" id="prose-marker-layer" aria-hidden="true"></div>
-              <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}" aria-label="Document editor" aria-multiline="true"></textarea>
+              <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}" aria-label="Document editor" aria-multiline="true" aria-description="Tab inserts spaces. Press Escape then Tab to move focus out of the editor."></textarea>
             </div>
           </div>
         </div>
@@ -3315,7 +3315,7 @@ function renderContent() {
                 <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
                 <div class="find-highlight-layer" id="find-highlight-layer" aria-hidden="true"></div>
                 <div class="prose-marker-layer" id="prose-marker-layer" aria-hidden="true"></div>
-                <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}" aria-label="Document editor" aria-multiline="true"></textarea>
+                <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}" aria-label="Document editor" aria-multiline="true" aria-description="Tab inserts spaces. Press Escape then Tab to move focus out of the editor."></textarea>
               </div>
             </div>
           </div>
@@ -5734,9 +5734,24 @@ els.content.addEventListener("keydown", (e) => {
 });
 
 // Tab inserts 2 spaces on non-list, non-table lines; Shift+Tab outdents.
+// Press Escape first to let the next Tab move focus out (WCAG 2.1.2).
+let _tabEscaped = false;
+
 els.content.addEventListener("keydown", (e) => {
   if (e.target.id !== "editor-area") return;
-  if (e.key !== "Tab") return;
+  // Escape arms "tab-pass-through" mode for one subsequent Tab press.
+  if (e.key === "Escape" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    _tabEscaped = true;
+    _announceStatus("Tab will now move focus. Press Tab to leave the editor, or any other key to resume editing.");
+    return;
+  }
+  if (e.key !== "Tab") {
+    if (_tabEscaped && !["Shift", "Control", "Alt", "Meta"].includes(e.key)) _tabEscaped = false;
+    return;
+  }
+  // If Escape was just pressed, let Tab propagate naturally so focus moves out.
+  if (_tabEscaped) { _tabEscaped = false; return; }
+
   const ta = e.target;
   const val = ta.value;
   const pos = ta.selectionStart;
