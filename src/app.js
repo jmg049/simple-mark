@@ -1102,21 +1102,21 @@ root.innerHTML = `
   </div>
   <div class="toolbar" id="toolbar" role="toolbar" aria-label="Main toolbar">
     <div class="tb-left">
-      <button class="icon-btn" id="btn-sidebar" title="Toggle sidebar (Ctrl+Shift+B)" aria-label="Toggle sidebar">${icon("sidebar")}</button>
+      <button class="icon-btn" id="btn-sidebar" title="Toggle sidebar (Ctrl+Shift+B)" aria-label="Toggle sidebar" aria-pressed="false">${icon("sidebar")}</button>
       <div class="tabs" id="tabs"></div>
       <button class="icon-btn" id="btn-newtab" title="New file" aria-label="New file">${icon("plus")}</button>
     </div>
     <div class="mode-toggle" role="group" aria-label="Editor mode">
-      <button class="mode-seg" data-mode="view">${icon("eye")} View</button>
-      <button class="mode-seg" data-mode="split">${icon("columns")} Split</button>
-      <button class="mode-seg" data-mode="edit">${icon("edit")} Edit</button>
-      <button class="mode-seg" data-mode="lens" title="Lens (Ctrl+4) — preview rendered HTML and math blocks inline while keeping markdown prose directly editable"><span class="mode-glyph">&#9676;</span> Lens</button>
+      <button class="mode-seg" data-mode="view"  aria-pressed="false">${icon("eye")} View</button>
+      <button class="mode-seg" data-mode="split" aria-pressed="false">${icon("columns")} Split</button>
+      <button class="mode-seg" data-mode="edit"  aria-pressed="false">${icon("edit")} Edit</button>
+      <button class="mode-seg" data-mode="lens"  aria-pressed="false" title="Lens (Ctrl+4) — preview rendered HTML and math blocks inline while keeping markdown prose directly editable"><span class="mode-glyph">&#9676;</span> Lens</button>
     </div>
     <div class="tb-right-toolbar" role="group" aria-label="File and panel controls">
       <button class="icon-btn" id="btn-open" title="Open file (Ctrl+O)" aria-label="Open file">${icon("folder-open")}</button>
       <button class="icon-btn" id="btn-save" title="Save (Ctrl+S)" aria-label="Save">${icon("save")}</button>
-      <button class="icon-btn" id="btn-find" title="Find (Ctrl+F)" aria-label="Find">${icon("search")}</button>
-      <button class="icon-btn" id="btn-outline" title="Outline (Ctrl+\\)" aria-label="Toggle outline">${icon("list")}</button>
+      <button class="icon-btn" id="btn-find" title="Find (Ctrl+F)" aria-label="Find" aria-pressed="false">${icon("search")}</button>
+      <button class="icon-btn" id="btn-outline" title="Outline (Ctrl+\\)" aria-label="Toggle outline" aria-pressed="false">${icon("list")}</button>
       <button class="icon-btn" id="btn-llm-settings" title="AI settings" aria-label="AI settings" hidden>${icon("sparkles")}</button>
       <button class="icon-btn" id="btn-share" title="Share document" aria-label="Share document" style="display:none">${icon("share")}</button>
       <button class="icon-btn" id="btn-settings" title="Settings (Ctrl+,)" aria-label="Settings">${icon("settings")}</button>
@@ -1164,9 +1164,9 @@ root.innerHTML = `
             <textarea id="find-input" placeholder="Find in document…" rows="1" autocomplete="off" spellcheck="false"></textarea>
           </div>
           <span class="count" id="find-count">—</span>
-          <button class="icon-btn" id="btn-find-case" title="Match case">Aa</button>
-          <button class="icon-btn" id="btn-find-whole" title="Whole word">ab|</button>
-          <button class="icon-btn" id="btn-find-regex" title="Use regular expression (Alt+R)">${icon("regex", 13)}</button>
+          <button class="icon-btn" id="btn-find-case"  title="Match case"                         aria-label="Match case"               aria-pressed="false">Aa</button>
+          <button class="icon-btn" id="btn-find-whole" title="Whole word"                         aria-label="Whole word"               aria-pressed="false">ab|</button>
+          <button class="icon-btn" id="btn-find-regex" title="Use regular expression (Alt+R)"     aria-label="Use regular expression"   aria-pressed="false">${icon("regex", 13)}</button>
           <button class="icon-btn" id="btn-find-prev" title="Previous match (Shift+Enter)">${icon("chevron-up", 13)}</button>
           <button class="icon-btn" id="btn-find-next" title="Next match (Enter)">${icon("chevron-down", 13)}</button>
           <button class="icon-btn" id="btn-find-close" title="Close (Esc)">${icon("x", 13)}</button>
@@ -2919,15 +2919,21 @@ function renderTabs() {
     `;
   }).join("");
 
-  // Mode segments active state
+  // Mode segments active state + aria-pressed
   document.querySelectorAll(".mode-seg").forEach(b => {
-    b.classList.toggle("active", b.dataset.mode === state.mode);
+    const pressed = b.dataset.mode === state.mode;
+    b.classList.toggle("active", pressed);
+    b.setAttribute("aria-pressed", String(pressed));
   });
 
-  // Sidebar/outline toggle buttons
-  document.getElementById("btn-sidebar").classList.toggle("active", state.settings.showSidebar);
-  document.getElementById("btn-outline").classList.toggle("active", state.settings.showOutline);
-  document.getElementById("btn-find").classList.toggle("active", state.findOpen);
+  // Sidebar/outline/find toggle buttons — sync aria-pressed with visual state
+  const _setSidebarPressed = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) { el.classList.toggle("active", val); el.setAttribute("aria-pressed", String(val)); }
+  };
+  _setSidebarPressed("btn-sidebar", state.settings.showSidebar);
+  _setSidebarPressed("btn-outline", state.settings.showOutline);
+  _setSidebarPressed("btn-find",    state.findOpen);
 
   // Keep the active tab visible if there are more than fit.
   requestAnimationFrame(scrollActiveTabIntoView);
@@ -4812,7 +4818,9 @@ document.getElementById("btn-find-regex").onclick = () => {
   state.findRegex = !state.findRegex;
   state.settings.__findRegex = state.findRegex;
   saveSettings();
-  document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
+  const r = document.getElementById("btn-find-regex");
+  r.classList.toggle("active", state.findRegex);
+  r.setAttribute("aria-pressed", String(state.findRegex));
   els.findbar.classList.toggle("regex-mode", state.findRegex);
   highlightFind();
 };
@@ -4820,14 +4828,18 @@ document.getElementById("btn-find-case").onclick = () => {
   state.findCase = !state.findCase;
   state.settings.findCase = state.findCase;
   saveSettings();
-  document.getElementById("btn-find-case").classList.toggle("active", state.findCase);
+  const c = document.getElementById("btn-find-case");
+  c.classList.toggle("active", state.findCase);
+  c.setAttribute("aria-pressed", String(state.findCase));
   highlightFind();
 };
 document.getElementById("btn-find-whole").onclick = () => {
   state.findWhole = !state.findWhole;
   state.settings.findWhole = state.findWhole;
   saveSettings();
-  document.getElementById("btn-find-whole").classList.toggle("active", state.findWhole);
+  const w = document.getElementById("btn-find-whole");
+  w.classList.toggle("active", state.findWhole);
+  w.setAttribute("aria-pressed", String(state.findWhole));
   highlightFind();
 };
 document.getElementById("btn-replace").onclick = () => replaceOnce();
@@ -6902,9 +6914,10 @@ function toggleFind(force) {
     autoResizeFindTextarea(els.findInput);
     els.findInput.focus();
     els.findInput.select();
-    document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
-    document.getElementById("btn-find-case").classList.toggle("active", state.findCase);
-    document.getElementById("btn-find-whole").classList.toggle("active", state.findWhole);
+    const _syncFindBtn = (id, val) => { const el = document.getElementById(id); if (el) { el.classList.toggle("active", val); el.setAttribute("aria-pressed", String(val)); } };
+    _syncFindBtn("btn-find-regex", state.findRegex);
+    _syncFindBtn("btn-find-case",  state.findCase);
+    _syncFindBtn("btn-find-whole", state.findWhole);
     els.findbar.classList.toggle("regex-mode", state.findRegex);
     if (state.findText) highlightFind();
   }
@@ -10418,9 +10431,10 @@ restoreSession().finally(async () => {
     els.findInput.value = state.findText;
     autoResizeFindTextarea(els.findInput);
   }
-  document.getElementById("btn-find-regex").classList.toggle("active", state.findRegex);
-  document.getElementById("btn-find-case").classList.toggle("active", state.findCase);
-  document.getElementById("btn-find-whole").classList.toggle("active", state.findWhole);
+  const _sfb = (id, val) => { const el = document.getElementById(id); if (el) { el.classList.toggle("active", val); el.setAttribute("aria-pressed", String(val)); } };
+  _sfb("btn-find-regex", state.findRegex);
+  _sfb("btn-find-case",  state.findCase);
+  _sfb("btn-find-whole", state.findWhole);
   els.findbar.classList.toggle("regex-mode", state.findRegex);
 
   loadCustomFonts().then(() => {
