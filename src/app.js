@@ -5254,6 +5254,10 @@ els.content.addEventListener("click", (e) => {
 // Editor input — preserve focus, only update preview + outline + status.
 els.content.addEventListener("input", (e) => {
   if (e.target.id !== "editor-area") return;
+  // Suppress processing during IME composition (CJK, Korean, Arabic etc.).
+  // The compositionend event fires after the final committed text, which
+  // re-triggers this handler with isComposing === false.
+  if (e.isComposing) return;
   const a = activeFile();
   if (!a) return;
   a.content = e.target.value;

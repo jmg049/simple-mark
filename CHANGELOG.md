@@ -211,6 +211,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Editor no longer fires spurious preview re-renders during CJK/Korean/Arabic IME composition; intermediate keystrokes are suppressed until the character is committed
 - Ctrl+B now bolds the selection (was incorrectly bound to Toggle Sidebar); sidebar moves to Ctrl+Shift+B. Bold tooltip updated to show the shortcut, matching Italic (Ctrl+I)
 - Settings: "Spell check" renamed to "Browser spell check" to distinguish it from the prose checker's Spelling rule — both systems now have tooltips explaining they are independent; toggling one no longer appears to break the other
 - Closing the window with unsaved new-file drafts now shows a confirmation dialog that explains the draft is auto-saved locally and will be restored on next launch
