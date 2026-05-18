@@ -9764,9 +9764,13 @@ function updateHighlight() {
   const ta  = document.getElementById("editor-area");
   if (!pre || !ta) return;
   pre.innerHTML = highlightMd(ta.value) + "\n";
-  // Collapse to 1px so scrollHeight reports true content height.
-  ta.style.height = "1px";
-  ta.style.height = Math.max(ta.scrollHeight, window.innerHeight - 240) + "px";
+  // pre is position:absolute with no explicit height, so its scrollHeight
+  // already equals the true content height without needing a height-collapse
+  // trick. Using pre.scrollHeight avoids the write→read forced-layout pair
+  // (ta.style.height = "1px" then ta.scrollHeight) that previously ran on
+  // every typing frame.
+  const newH = Math.max(pre.scrollHeight, window.innerHeight - 240);
+  if (ta.style.height !== newH + "px") ta.style.height = newH + "px";
   // Sync gutter overlay: each div holds the actual line text (color:transparent)
   // so it wraps identically to the textarea. CSS counters show the numbers.
   const gutter = document.querySelector(".editor-gutter");

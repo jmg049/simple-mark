@@ -206,6 +206,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Editor syntax-highlight overlay no longer causes a forced browser layout on every keystroke; typing feels smoother on long documents
 - Welcome doc (`src-tauri/Welcome.md`) gains a "What's new in this build" section grouping the additions above by where the user will discover them
 - `FEATURES.md` adds a parallel "New on this branch" index
 
