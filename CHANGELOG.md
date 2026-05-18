@@ -11,6 +11,10 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+#### Snapshot comparison (diff)
+
+- "Compare to snapshot" palette command diffs the active document against any saved snapshot using a Myers diff engine (word-level by default) and opens the result as a new tab with all differences rendered as CriticMarkup tokens — ready to accept, reject, or annotate
+
 #### CriticMarkup annotations panel
 
 - Annotations side panel lists every tracked change and comment in the active document; each item shows its type (insert/delete/substitute/comment/highlight) with accept/reject buttons for individual resolution. Panel width is draggable and persisted
