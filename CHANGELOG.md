@@ -200,6 +200,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - Ctrl+B now bolds the selection (was incorrectly bound to Toggle Sidebar); sidebar moves to Ctrl+Shift+B. Bold tooltip updated to show the shortcut, matching Italic (Ctrl+I)
+- Settings: "Spell check" renamed to "Browser spell check" to distinguish it from the prose checker's Spelling rule — both systems now have tooltips explaining they are independent; toggling one no longer appears to break the other
 - Preview and reader now display images referenced with relative paths; previously the Tauri webview resolved them against the app origin and they rendered as broken
 - Format bar no longer appears on the welcome screen when no file is open
 - Layout no longer shows a large blank gap above the reader in view mode (app grid row mismatch)

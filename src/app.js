@@ -175,7 +175,7 @@ const TOOLTIPS = {
   focusMode:         "Dim everything outside the current paragraph to reduce distraction.",
   autopair:          "Auto-close bracket and delimiter pairs as you type",
   smartPunctuation:  "Convert straight quotes to curly, -- to em-dash, and ... to ellipsis",
-  spellcheck:        "Show browser spell-check underlines in the editor textarea.",
+  spellcheck:        "Show browser native spell-check underlines in the editor textarea. Independent of the prose checker's Spelling rule — each can be toggled separately.",
   wordGoal:          "Target word count. When set, the status bar shows a progress bar. 0 = off.",
   wordWrap:          "Wrap long lines in the editor. Disable for code-heavy files.",
   scrollSync:        "In split mode, scroll the preview when you scroll the source.",
@@ -215,7 +215,16 @@ const state = {
 function loadSettings() {
   try {
     const raw = localStorage.getItem("jmg.settings");
-    if (raw) return { ...TWEAK_DEFAULTS, ...JSON.parse(raw) };
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      // Deep-merge object-valued keys so per-rule toggles survive a settings
+      // schema addition without resetting to undefined.
+      return {
+        ...TWEAK_DEFAULTS,
+        ...parsed,
+        proseChecks: { ...TWEAK_DEFAULTS.proseChecks, ...(parsed.proseChecks || {}) },
+      };
+    }
   } catch (_) {}
   // First-time launch: start as minimal as possible so the welcome doc has
   // the spotlight. Sidebar and outline stay closed until explicitly opened.
@@ -4267,7 +4276,7 @@ function renderSettings() {
       ${toggleRow("Focus mode", "focusMode", t.focusMode, TOOLTIPS.focusMode)}
       ${toggleRow("Auto-pair delimiters", "autopair", t.autopair, TOOLTIPS.autopair)}
       ${toggleRow("Smart punctuation", "smartPunctuation", t.smartPunctuation, TOOLTIPS.smartPunctuation)}
-      ${toggleRow("Spell check", "spellcheck", t.spellcheck, TOOLTIPS.spellcheck)}
+      ${toggleRow("Browser spell check", "spellcheck", t.spellcheck, TOOLTIPS.spellcheck)}
       ${toggleRow("Word wrap", "wordWrap", t.wordWrap !== false, TOOLTIPS.wordWrap)}
       ${toggleRow("Vim mode", "vimMode", t.vimMode, "Modal editing: Normal, Insert, and Visual modes with standard vim keybindings.")}
       ${toggleRow("Scroll sync (split)", "scrollSync", t.scrollSync, TOOLTIPS.scrollSync)}
@@ -4284,7 +4293,7 @@ function renderSettings() {
       <div class="tweak-section-title">Prose checker</div>
       <div class="hint">Spelling and rule-based style checks. Pure-local, no AI involved. Right-click (or <kbd>Alt</kbd>+<kbd>Enter</kbd>) on an underlined word for suggestions and to add it to the document's terminology list.</div>
       ${toggleRow("Enable prose checker", "proseEnabled", t.proseEnabled, "Master switch. Turning this off hides all spell-check and style underlines.")}
-      ${toggleProseRule("Spelling", "spell", t.proseChecks?.spell !== false, "Hunspell-backed (en-GB) word check. Words in the document's terminology bypass.")}
+      ${toggleProseRule("Spelling", "spell", t.proseChecks?.spell !== false, "Custom spell checker (en-GB, nspell). Separate from the browser spell-check above — both can run independently. Words in the document's terminology bypass this check.")}
       ${toggleProseRule("Repeated words", "repeated", t.proseChecks?.repeated !== false, "Catches \"the the\" and similar.")}
       ${toggleProseRule("Indefinite articles", "article", t.proseChecks?.article !== false, "\"a apple\" / \"an cat\". Heuristic; mostly right.")}
       ${toggleProseRule("Banned words", "banned", t.proseChecks?.banned !== false, "Flag words listed under <code>terminology-banned</code> in the document frontmatter.")}
