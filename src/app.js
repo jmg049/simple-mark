@@ -1228,10 +1228,10 @@ root.innerHTML = `
       <div class="gsearch-results" id="gsearch-results"></div>
     </div>
   </div>
-  <aside class="settings-panel" id="settings-panel">
+  <aside class="settings-panel" id="settings-panel" role="dialog" aria-modal="true" aria-label="Settings" aria-hidden="true">
     <div class="settings-head">
       <h3>Settings</h3>
-      <button class="icon-btn" id="btn-settings-close">${icon("x")}</button>
+      <button class="icon-btn" id="btn-settings-close" aria-label="Close settings">${icon("x")}</button>
     </div>
     <div class="settings-body" id="settings-body"></div>
   </aside>
@@ -1247,10 +1247,10 @@ root.innerHTML = `
   </aside>
 
   <div class="share-overlay" id="share-overlay"></div>
-  <aside class="share-panel" id="share-panel">
+  <aside class="share-panel" id="share-panel" role="dialog" aria-modal="true" aria-label="Share document" aria-hidden="true">
     <div class="share-head">
       <h3>${icon("share", 15)} Share</h3>
-      <button class="icon-btn" id="btn-share-close">${icon("x")}</button>
+      <button class="icon-btn" id="btn-share-close" aria-label="Close share panel">${icon("x")}</button>
     </div>
     <div class="share-body" id="share-body"></div>
   </aside>
@@ -4109,6 +4109,43 @@ function handleStatusClick(target) {
   }
 }
 
+// Focus trap for slide-in panels (WCAG 2.1.2, 4.1.2).
+// Keeps Tab / Shift+Tab cycling within `panel` while it is open.
+// Returns a cleanup function that removes the listener.
+function _trapFocus(panel) {
+  const sel = 'a[href],button:not([disabled]),input,select,textarea,[tabindex]:not([tabindex="-1"])';
+  const getFocusable = () => [...panel.querySelectorAll(sel)].filter(el => !el.closest("[hidden]") && el.offsetParent !== null);
+  const handler = (e) => {
+    if (e.key !== "Tab") return;
+    const focusable = getFocusable();
+    if (!focusable.length) return;
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (e.shiftKey) { if (document.activeElement === first) { e.preventDefault(); last.focus(); } }
+    else            { if (document.activeElement === last)  { e.preventDefault(); first.focus(); } }
+  };
+  panel.addEventListener("keydown", handler);
+  return () => panel.removeEventListener("keydown", handler);
+}
+
+// Opener helper: move focus into panel, set aria-hidden, return opener element for restore.
+function _openPanel(panel, openerEl) {
+  panel.removeAttribute("aria-hidden");
+  // Focus first focusable element inside the panel
+  const sel = 'button:not([disabled]),input,select,textarea,[tabindex]:not([tabindex="-1"])';
+  const first = panel.querySelector(sel);
+  if (first) first.focus();
+  return openerEl;
+}
+
+// Closer helper: restore aria-hidden and return focus to opener.
+function _closePanel(panel, openerEl) {
+  panel.setAttribute("aria-hidden", "true");
+  if (openerEl && document.contains(openerEl)) openerEl.focus();
+}
+
+let _settingsTrapCleanup = null;
+let _settingsOpener = null;
+
 function renderSettings() {
   els.settingsPanel.classList.toggle("open", state.settingsOpen);
   els.settingsOverlay.classList.toggle("open", state.settingsOpen);
@@ -6609,16 +6646,45 @@ function createBlank() {
 }
 
 function toggleSettings(force) {
+  const wasOpen = state.settingsOpen;
   state.settingsOpen = (typeof force === "boolean") ? force : !state.settingsOpen;
-  renderSettings();
+  if (state.settingsOpen && !wasOpen) {
+    _settingsOpener = document.activeElement;
+    renderSettings();
+    if (_settingsTrapCleanup) _settingsTrapCleanup();
+    _settingsTrapCleanup = _trapFocus(els.settingsPanel);
+    _openPanel(els.settingsPanel, _settingsOpener);
+  } else if (!state.settingsOpen && wasOpen) {
+    if (_settingsTrapCleanup) { _settingsTrapCleanup(); _settingsTrapCleanup = null; }
+    _closePanel(els.settingsPanel, _settingsOpener);
+    renderSettings();
+  } else {
+    renderSettings();
+  }
 }
 
 // ---------- Share panel ----------
 
+let _shareTrapCleanup = null;
+let _shareOpener = null;
+
 function toggleShare(force) {
+  const wasOpen = state.shareOpen;
   state.shareOpen = (typeof force === "boolean") ? force : !state.shareOpen;
   if (state.shareOpen && state.settingsOpen) toggleSettings(false);
-  renderSharePanel();
+  if (state.shareOpen && !wasOpen) {
+    _shareOpener = document.activeElement;
+    renderSharePanel();
+    if (_shareTrapCleanup) _shareTrapCleanup();
+    _shareTrapCleanup = _trapFocus(els.sharePanel);
+    _openPanel(els.sharePanel, _shareOpener);
+  } else if (!state.shareOpen && wasOpen) {
+    if (_shareTrapCleanup) { _shareTrapCleanup(); _shareTrapCleanup = null; }
+    _closePanel(els.sharePanel, _shareOpener);
+    renderSharePanel();
+  } else {
+    renderSharePanel();
+  }
 }
 
 function renderSharePanel() {

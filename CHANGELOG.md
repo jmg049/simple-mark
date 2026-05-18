@@ -195,6 +195,7 @@ All notable changes to this project will be documented in this file.
 - Screen readers now correctly identify the editing area — the editor textarea and lens textbox are both labelled "Document editor" via `aria-label`
 - Toolbar and formatting bar now expose correct `role="toolbar"` and `aria-label` so screen readers can identify and navigate them; icon-only buttons gain explicit `aria-label` attributes for reliable announcement
 - Toggle buttons (View/Split/Edit/Lens modes, sidebar, outline, find panel, match-case, whole-word, regex) now carry `aria-pressed` that updates dynamically, so screen readers announce whether each toggle is on or off
+- Settings and Share panels are now proper dialogs (`role=dialog`, `aria-modal`): keyboard focus is trapped inside while open, moves to the first control on open, and returns to the triggering button on close
 
 ### Changed
 
