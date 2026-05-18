@@ -496,6 +496,9 @@ function escapeHtmlBasic(s) {
 }
 
 // ---------- Mermaid (deferred render) ----------
+// Mermaid is ~3 MB. We skip it from the initial HTML and load it on demand
+// the first time a mermaid fenced block appears in the document.
+let __mermaidLoading = false;
 function initMermaid() {
   if (!window.mermaid) return;
   const dark = ["nocturne", "charcoal", "ink"].includes(state.settings.theme);
@@ -510,11 +513,23 @@ function initMermaid() {
     });
   } catch (_) {}
 }
+function ensureMermaid(cb) {
+  if (window.mermaid) { cb(); return; }
+  if (__mermaidLoading) return; // load already in flight; runMermaid will fire on load
+  __mermaidLoading = true;
+  const s = document.createElement("script");
+  s.src = "mermaid.min.js";
+  s.onload = () => { __mermaidLoading = false; initMermaid(); cb(); };
+  s.onerror = () => { __mermaidLoading = false; };
+  document.head.appendChild(s);
+}
 let __mermaidTimer = null;
 function scheduleMermaid() {
-  if (!window.mermaid) return;
+  // Only schedule if there are unprocessed mermaid blocks in the preview.
+  const preview = document.getElementById("preview-inner");
+  if (!preview || !preview.querySelector("pre.mermaid:not([data-processed]):not([data-mermaid-failed])")) return;
   clearTimeout(__mermaidTimer);
-  __mermaidTimer = setTimeout(runMermaid, 250);
+  __mermaidTimer = setTimeout(() => ensureMermaid(runMermaid), 250);
 }
 
 let __renderTimer = null;

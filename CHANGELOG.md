@@ -206,6 +206,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Mermaid diagram library (3.2 MB) is now loaded on demand the first time a diagram block appears, cutting startup JS payload for users who don't write diagrams
 - Editor syntax-highlight overlay and split-pane divider are composited on their own GPU layers, reducing repaint cost during typing and pane resizing
 - Editor syntax-highlight overlay no longer causes a forced browser layout on every keystroke; typing feels smoother on long documents
 - Welcome doc (`src-tauri/Welcome.md`) gains a "What's new in this build" section grouping the additions above by where the user will discover them
