@@ -11,6 +11,12 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+#### CriticMarkup annotations panel
+
+- Annotations side panel lists every tracked change and comment in the active document; each item shows its type (insert/delete/substitute/comment/highlight) with accept/reject buttons for individual resolution. Panel width is draggable and persisted
+- Hovering any tracked change in the preview injects inline accept/reject buttons directly on the element; clicking either resolves just that token in the source without touching the rest of the document
+- Panel toggled via toolbar bookmark button (hidden when no CriticMarkup tokens present), Ctrl+Shift+A, or Settings → Review
+
 #### CriticMarkup review annotations
 
 - CriticMarkup token rendering in the preview: insertions (`{++…++}`) underlined green, deletions (`{--…--}`) struck red, substitutions (`{~~old~>new~~}`), highlights (`{==…==}`), and inline comments (`{>>…<<}`) with a dotted amber underline and hover tooltip
