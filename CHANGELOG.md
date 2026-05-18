@@ -206,6 +206,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Syntax highlight overlay is now incremental: only lines from the edit point to end are re-processed per keystroke; lines above the cursor reuse cached output; KaTeX equations are memoised so unchanged math is not re-rendered each cycle; preview updates diff only the changed top-level nodes instead of replacing the whole DOM
 - Preview re-render delay now scales with document length (150 ms for short docs, up to 500 ms for long ones) so the parser is never queued faster than it can complete
 - Mermaid diagram library (3.2 MB) is now loaded on demand the first time a diagram block appears, cutting startup JS payload for users who don't write diagrams
 - Editor syntax-highlight overlay and split-pane divider are composited on their own GPU layers, reducing repaint cost during typing and pane resizing

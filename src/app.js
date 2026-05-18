@@ -348,6 +348,20 @@ function activeFile() {
 }
 
 // ---------- Markdown rendering ----------
+// KaTeX is deterministic: identical source always produces identical HTML.
+// Cache render results so equations that haven't changed are not re-rendered
+// on every debounce cycle. Cap at 1 000 entries to prevent unbounded growth
+// in documents with thousands of unique expressions.
+const _katexCache = new Map();
+function _katexRender(src, displayMode) {
+  const key = (displayMode ? "B\x00" : "I\x00") + src;
+  if (_katexCache.has(key)) return _katexCache.get(key);
+  const html = katex.renderToString(src, { throwOnError: false, displayMode });
+  if (_katexCache.size >= 1000) _katexCache.clear();
+  _katexCache.set(key, html);
+  return html;
+}
+
 const CALLOUT_RE = /\[!(NOTE|TIP|WARNING|CAUTION|IMPORTANT)\]/i;
 const CALLOUT_HUES = { NOTE: 210, TIP: 145, WARNING: 40, CAUTION: 25, IMPORTANT: 345 };
 const CALLOUT_ICONS = { NOTE: "ℹ️", TIP: "💡", WARNING: "⚠️", CAUTION: "🔥", IMPORTANT: "❗" };
@@ -418,7 +432,7 @@ marked.use({
       },
       renderer(t) {
         if (window.katex) {
-          try { return katex.renderToString(t.text, { throwOnError: false, displayMode: false }); }
+          try { return _katexRender(t.text, false); }
           catch (_) {}
         }
         return `<span class="math-inline">${escapeHtmlBasic(t.text)}</span>`;
@@ -435,9 +449,8 @@ marked.use({
       },
       renderer(t) {
         if (window.katex) {
-          try {
-            return `<div class="math-block">${katex.renderToString(t.text, { throwOnError: false, displayMode: true })}</div>`;
-          } catch (_) {}
+          try { return `<div class="math-block">${_katexRender(t.text, true)}</div>`; }
+          catch (_) {}
         }
         return `<div class="math-block">${escapeHtmlBasic(t.text)}</div>`;
       },
@@ -532,6 +545,29 @@ function scheduleMermaid() {
   __mermaidTimer = setTimeout(() => ensureMermaid(runMermaid), 250);
 }
 
+// Reconcile a container's children against a new HTML string without
+// replacing the entire DOM. Compares top-level nodes by outerHTML and only
+// replaces the ones that have actually changed. This avoids discarding
+// KaTeX/Mermaid subtrees that are identical between renders.
+function _applyPreviewDiff(container, html) {
+  const tmp = document.createElement("div");
+  tmp.innerHTML = html;
+  const newKids = Array.from(tmp.children);
+  const nNew = newKids.length;
+  let i = 0;
+  for (; i < nNew; i++) {
+    const n = newKids[i];
+    const o = container.children[i];
+    if (!o) {
+      container.appendChild(n);
+    } else if (o.outerHTML !== n.outerHTML) {
+      container.replaceChild(n, o);
+    }
+  }
+  // Remove any surplus old nodes
+  while (container.children.length > nNew) container.removeChild(container.lastChild);
+}
+
 let __renderTimer = null;
 // Scale the debounce delay with document size so the parser is never
 // triggered faster than it can complete. Thresholds are conservative:
@@ -553,7 +589,7 @@ function schedulePreviewRender() {
     if (!af) return;
     const preview = document.getElementById("preview-inner");
     if (preview) {
-      preview.innerHTML = renderMarkdown(af.content, af.path).html;
+      _applyPreviewDiff(preview, renderMarkdown(af.content, af.path).html);
       scheduleMermaid();
     }
     renderOutline();
@@ -3317,6 +3353,8 @@ function renderContent() {
     const ta = document.getElementById("editor-area");
     ta.value = a.content;
     ta.style.whiteSpace = state.settings.wordWrap !== false ? "pre-wrap" : "pre";
+    // New file — invalidate the line cache so updateHighlight re-processes from scratch.
+    __hlLineCache = __hlFenceAt = null;
     updateHighlight();
     ta.focus({ preventScroll: true });
   } else if (state.mode === "lens") {
@@ -9876,20 +9914,65 @@ function hlMdLine(line) {
   return hlInline(line);
 }
 
+// Incremental highlight cache.
+// __hlLineCache[i] = { raw, html } for line i of the last highlighted text.
+// __hlFenceAt[i]   = parser state (inFence / inStyle / …) at the START of line i.
+// Both are nulled when a new file is loaded (see renderContent).
+let __hlLineCache = null;
+let __hlFenceAt   = null;
+
 function highlightMd(text) {
   const lines = text.split("\n");
-  const out   = [];
+  const n     = lines.length;
 
-  let inFence = false, fenceCh = "", fenceLen = 0, fenceLang = "";
-  let fencePending = []; // {idx, raw} — resolved with hljs when the block closes
+  // ── Find the first line that differs from the cache ───────────────────────
+  let first = n; // assume nothing changed
+  if (__hlLineCache) {
+    const prev = __hlLineCache.length;
+    const lim  = Math.max(n, prev);
+    for (let i = 0; i < lim; i++) {
+      if (i >= n || i >= prev || lines[i] !== __hlLineCache[i].raw) { first = i; break; }
+    }
+  } else {
+    first = 0;
+  }
 
-  let inStyle = false; // inside <style>…</style>
+  // Nothing changed at all — return cached string
+  if (first === n && __hlLineCache && n === __hlLineCache.length) {
+    return __hlLineCache.map(l => l.html).join("\n");
+  }
+
+  // Only lines were removed from the tail — truncate cache
+  if (first === n) {
+    __hlLineCache = (__hlLineCache || []).slice(0, n);
+    __hlFenceAt   = (__hlFenceAt   || []).slice(0, n + 1);
+    return __hlLineCache.map(l => l.html).join("\n");
+  }
+
+  // ── If the changed line is inside a fence, back up to the fence opener ───
+  // (hljs highlights the whole fence at once, so we must restart from its ```
+  // line to produce correct colours for all its interior lines.)
+  if (__hlFenceAt) {
+    while (first > 0 && __hlFenceAt[first] && __hlFenceAt[first].inFence) first--;
+  }
+
+  // ── Re-process lines [first .. n-1] with the state from the cache ────────
+  const cachePrefix  = (__hlLineCache || []).slice(0, first);
+  const initState    = (__hlFenceAt && __hlFenceAt[first])
+    ? { ...__hlFenceAt[first] }
+    : { inFence: false, fenceCh: "", fenceLen: 0, fenceLang: "", inStyle: false };
+
+  const out        = [];
+  const fenceStates = []; // state at START of each re-processed line
+
+  let { inFence, fenceCh, fenceLen, fenceLang, inStyle } = initState;
+  let fencePending = [];
 
   const flushFence = () => {
     const resolved = hlResolve(fenceLang);
     if (!fencePending.length || !resolved || !window.hljs || !hljs.getLanguage(resolved)) return;
     try {
-      const raw = fencePending.map(p => p.raw).join("\n");
+      const raw     = fencePending.map(p => p.raw).join("\n");
       const hlLines = hljs.highlight(raw, { language: resolved, ignoreIllegals: true }).value.split("\n");
       for (let j = 0; j < fencePending.length; j++) {
         if (hlLines[j] !== undefined) out[fencePending[j].idx] = hlLines[j];
@@ -9897,10 +9980,10 @@ function highlightMd(text) {
     } catch (e) { /* keep sh-code-block placeholders */ }
   };
 
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = first; i < n; i++) {
+    fenceStates.push({ inFence, fenceCh, fenceLen, fenceLang, inStyle });
     const line = lines[i];
 
-    // ── Fenced code block ──────────────────────────────────────────────────
     if (!inFence) {
       const m = line.match(/^(`{3,}|~{3,})(\S*)/);
       if (m) {
@@ -9923,7 +10006,6 @@ function highlightMd(text) {
       continue;
     }
 
-    // ── <style> block (CSS inside HTML) ───────────────────────────────────
     if (!inStyle && /^<style(\s[^>]*)?\s*>/i.test(line)) {
       inStyle = true;
       out.push(hljsOneLine(line, "xml"));
@@ -9936,18 +10018,26 @@ function highlightMd(text) {
       continue;
     }
 
-    // ── Raw HTML block lines ───────────────────────────────────────────────
     if (/^<[a-zA-Z!\/]/.test(line)) {
       out.push(hljsOneLine(line, "xml"));
       continue;
     }
 
-    // ── Markdown prose ─────────────────────────────────────────────────────
     out.push(hlMdLine(line));
   }
 
-  if (inFence) flushFence(); // unterminated fence at EOF
-  return out.join("\n");
+  if (inFence) flushFence();
+
+  // ── Update cache ──────────────────────────────────────────────────────────
+  const newEntries = lines.slice(first).map((raw, i) => ({ raw, html: out[i] }));
+  __hlLineCache = [...cachePrefix, ...newEntries];
+  __hlFenceAt   = [
+    ...(__hlFenceAt ? __hlFenceAt.slice(0, first) : []),
+    ...fenceStates,
+    { inFence, fenceCh, fenceLen, fenceLang, inStyle },
+  ].slice(0, n + 1);
+
+  return __hlLineCache.map(l => l.html).join("\n");
 }
 
 function hlInline(text) {
