@@ -700,7 +700,7 @@ function renderLensDom(content) {
     const rendered = sanitizePreviewHtml(marked.parse(seg.text));
     return `<div class="lens-seg lens-html" data-kind="html" ${range} data-source="${srcAttr}" contenteditable="false"><span class="lens-glyph" aria-hidden="true">&#9676;</span><div class="lens-html-render md">${rendered}</div></div>`;
   });
-  return `<div class="lens" id="lens-area" role="textbox" aria-multiline="true">${parts.join("")}</div>`;
+  return `<div class="lens" id="lens-area" role="textbox" aria-multiline="true" aria-label="Document editor">${parts.join("")}</div>`;
 }
 
 // Read the Lens DOM back into a single markdown string. Prose segments
@@ -3269,7 +3269,7 @@ function renderContent() {
               <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
               <div class="find-highlight-layer" id="find-highlight-layer" aria-hidden="true"></div>
               <div class="prose-marker-layer" id="prose-marker-layer" aria-hidden="true"></div>
-              <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}"></textarea>
+              <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}" aria-label="Document editor" aria-multiline="true"></textarea>
             </div>
           </div>
         </div>
@@ -3304,7 +3304,7 @@ function renderContent() {
                 <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
                 <div class="find-highlight-layer" id="find-highlight-layer" aria-hidden="true"></div>
                 <div class="prose-marker-layer" id="prose-marker-layer" aria-hidden="true"></div>
-                <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}"></textarea>
+                <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}" aria-label="Document editor" aria-multiline="true"></textarea>
               </div>
             </div>
           </div>

@@ -192,6 +192,7 @@ All notable changes to this project will be documented in this file.
 - `prefers-reduced-motion` clamps transitions and disables smooth scroll
 - Scroll-sync extends its pause window on active wheel / touch input
 - All interactive elements (toolbar buttons, format bar, mode toggle, links) now show a visible focus ring on keyboard navigation via a global `:focus-visible` rule; inputs with border-based focus indicators use box-shadow instead to avoid double-ring; bare dialog inputs (settings search, command palette, switcher) that previously had no indicator at all are restored
+- Screen readers now correctly identify the editing area — the editor textarea and lens textbox are both labelled "Document editor" via `aria-label`
 
 ### Changed
 
