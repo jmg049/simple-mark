@@ -818,6 +818,7 @@ body.dragging-resizer, body.dragging-resizer * { cursor: ew-resize !important; }
   cursor: ew-resize;
   position: relative;
   transition: background 120ms ease;
+  will-change: transform;
 }
 .split .divider:hover, .split .divider.dragging { background: var(--t-accent-soft); }
 

@@ -319,6 +319,7 @@
   pointer-events: none;
   color: var(--t-fg-1);
   font-variant-ligatures: var(--code-ligatures, normal);
+  will-change: contents;
 }
 
 // Markdown source token colours.
