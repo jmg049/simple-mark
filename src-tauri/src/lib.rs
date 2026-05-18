@@ -1,3 +1,4 @@
+mod diff;
 mod llm;
 
 use std::path::{Path, PathBuf};
@@ -642,6 +643,47 @@ async fn reveal_in_os(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Write the user's custom word list to the Enchant personal dictionary so
+/// WebKitGTK's spell checker accepts those words without underlining them.
+#[tauri::command]
+async fn update_spell_dict(words: Vec<String>) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let base = std::env::var("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| {
+                let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+                std::path::PathBuf::from(home).join(".local").join("share")
+            });
+        let dir = base.join("enchant");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join("en_US.dic");
+        let count = words.len();
+        let content = format!("personal_ws-1.1 en_US {}\n{}\n", count, words.join("\n"));
+        std::fs::write(&path, content).map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = words;
+    Ok(())
+}
+
+/// Toggle WebKitGTK spell-checking on or off to match the user's setting.
+#[tauri::command]
+async fn set_spell_checking(app: AppHandle, enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.with_webview(move |webview| {
+            use webkit2gtk::{WebContextExt, WebViewExt};
+            if let Some(ctx) = webview.inner().web_context() {
+                ctx.set_spell_checking_enabled(enabled);
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, enabled);
+    Ok(())
+}
+
 /// Collect citation keys from every .bib file under `root`. Returns
 /// `{ key, type, file, label, year? }` entries for the JS autocomplete.
 #[tauri::command]
@@ -889,6 +931,19 @@ fn read_welcome() -> &'static str {
     include_str!("../Welcome.md")
 }
 
+/// Diff two documents and return a CriticMarkup-annotated string.
+///
+/// `granularity` is "word" (default), "line", or "char".
+/// The result uses CriticMarkup tokens so it can be rendered and resolved
+/// in the editor using the existing annotation machinery.
+#[tauri::command]
+fn diff_documents(a: String, b: String, granularity: String) -> String {
+    let g = diff::Granularity::from_str(&granularity);
+    let differ = diff::MyersDiffer;
+    let edits = differ.diff(&a, &b, g);
+    diff::edits_to_critic(&edits)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -903,6 +958,7 @@ pub fn run() {
     #[cfg(not(feature = "sharing"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         sharing_enabled,
+        diff_documents,
         open_file_at,
         pick_and_open,
         save_file,
@@ -929,6 +985,8 @@ pub fn run() {
         duplicate_path,
         delete_path,
         reveal_in_os,
+        set_spell_checking,
+        update_spell_dict,
         llm::commands::llm_run_action,
         llm::commands::llm_status,
         llm::commands::llm_cancel,
@@ -939,6 +997,7 @@ pub fn run() {
     #[cfg(feature = "sharing")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         sharing_enabled,
+        diff_documents,
         open_file_at,
         pick_and_open,
         save_file,
@@ -965,6 +1024,8 @@ pub fn run() {
         duplicate_path,
         delete_path,
         reveal_in_os,
+        set_spell_checking,
+        update_spell_dict,
         llm::commands::llm_run_action,
         llm::commands::llm_status,
         llm::commands::llm_cancel,
@@ -993,13 +1054,13 @@ pub fn run() {
                 let icon = tauri::include_image!("icons/icon.png");
                 let _ = window.set_icon(icon);
 
-                // Enable WebKitGTK's spell-checking infrastructure so that the
-                // HTML `spellcheck` attribute is respected in textareas.
+                // Disable spell checking by default; JS calls set_spell_checking
+                // once settings load so the saved preference takes effect.
                 #[cfg(target_os = "linux")]
                 let _ = window.with_webview(|webview| {
                     use webkit2gtk::{WebContextExt, WebViewExt};
                     if let Some(ctx) = webview.inner().web_context() {
-                        ctx.set_spell_checking_enabled(true);
+                        ctx.set_spell_checking_enabled(false);
                     }
                 });
             }

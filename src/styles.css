@@ -1447,6 +1447,112 @@ body {
   background: #2563eb;
 }
 
+/* Lint panel */
+.lint-panel {
+  display: none;
+  position: absolute;
+  bottom: 28px;
+  left: 0;
+  right: 0;
+  background: var(--t-panel-solid);
+  border-top: 1px solid var(--t-hairline);
+  z-index: 15;
+  max-height: 240px;
+  flex-direction: column;
+  font-size: 12.5px;
+}
+
+.lint-panel.open {
+  display: flex;
+}
+
+.lint-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--t-hairline);
+  background: var(--t-toolbar-bg);
+  flex: none;
+}
+
+.lint-head-title {
+  flex: 1;
+  color: var(--t-fg-2);
+  font-size: 11.5px;
+}
+
+.lint-body {
+  overflow-y: auto;
+  flex: 1;
+}
+
+.lint-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--t-hairline);
+}
+
+.lint-row:hover {
+  background: var(--t-accent-soft);
+}
+
+.lint-loc {
+  color: var(--t-fg-3);
+  font-size: 11px;
+  width: 3em;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.lint-msg {
+  flex: 1;
+  color: var(--t-fg-1);
+}
+
+.lint-fix-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--t-fg-3);
+  cursor: pointer;
+  transition: background 100ms, color 100ms;
+}
+
+.lint-fix-btn:hover {
+  background: var(--t-accent-soft);
+  color: var(--t-accent-strong);
+}
+
+.lint-fix-all-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--t-hairline);
+  background: var(--t-accent-soft);
+  color: var(--t-accent-strong);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 100ms;
+}
+
+.lint-fix-all-btn:hover {
+  background: var(--t-accent);
+  color: #fff;
+}
+
 /* Mode toggle */
 .mode-toggle {
   display: inline-flex;
@@ -2922,13 +3028,50 @@ mark.__find_hit.__find_active {
   margin-bottom: 22px;
 }
 
+details.tweak-section > summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+details.tweak-section > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.tweak-section > summary::marker {
+  display: none;
+}
+
 .tweak-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 10.5px;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.1em;
   color: var(--t-accent-strong);
   margin-bottom: 10px;
+}
+
+details.tweak-section > summary.tweak-section-title::before {
+  content: "▸";
+  font-size: 9px;
+  transition: transform 0.15s;
+  color: var(--t-fg-3);
+  flex-shrink: 0;
+}
+
+details.tweak-section[open] > summary.tweak-section-title::before {
+  transform: rotate(90deg);
+}
+
+.spell-words-input {
+  height: auto;
+  resize: vertical;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .tweak-row {
@@ -4382,6 +4525,7 @@ mark.__find_hit.__find_active {
   white-space: pre-wrap;
   word-wrap: break-word;
   overflow-wrap: break-word;
+  overflow: hidden;
   user-select: none;
   pointer-events: none;
   color: var(--t-fg-1);
@@ -4389,72 +4533,8 @@ mark.__find_hit.__find_active {
   will-change: contents;
 }
 
-.sh-hashes {
-  color: var(--t-fg-3);
-}
-
-.sh-h1 {
-  color: var(--t-fg-1);
-}
-
-.sh-h2 {
-  color: var(--t-fg-1);
-}
-
-.sh-h3 {
-  color: var(--t-fg-2);
-}
-
-.sh-h4, .sh-h5, .sh-h6 {
-  color: var(--t-fg-3);
-}
-
-.sh-bq {
-  color: var(--t-fg-2);
-}
-
-.sh-hr {
-  color: var(--t-fg-3);
-}
-
-.sh-list-marker {
-  color: var(--t-accent-strong);
-}
-
-.sh-fence {
-  color: var(--t-fg-3);
-}
-
-.sh-code-block {
-  color: var(--t-fg-2);
-}
-
-.sh-code-inline {
-  color: var(--t-accent-strong);
-}
-
-.sh-bold {
-  color: var(--t-fg-1);
-}
-
-.sh-italic {
-  color: var(--t-fg-2);
-}
-
-.sh-strike {
-  color: var(--t-fg-3);
-  text-decoration: line-through;
-}
-
-.sh-link {
-  color: var(--t-link, var(--t-accent));
-}
-
-.sh-img {
-  color: var(--t-accent);
-}
-
 .editor-textarea {
+  position: relative;
   width: 100%;
   padding: 0;
   resize: none;
@@ -4464,10 +4544,11 @@ mark.__find_hit.__find_active {
   scrollbar-width: none;
   background: transparent;
   color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--t-accent);
   font-family: var(--md-body-font, var(--font-sans));
   font-size: var(--editor-size, var(--md-body-size, 16px));
   line-height: var(--editor-line-height, var(--md-line-height, 1.65));
-  caret-color: var(--t-accent);
   white-space: pre-wrap;
   word-wrap: break-word;
   font-variant-ligatures: var(--code-ligatures, normal);
@@ -4740,14 +4821,91 @@ mark.__find_hit.__find_active {
    Highlight.js — token colours derived from theme tokens.
    We pick warm amber / cool blue / pink-magenta so they read well
    on every theme. Dark themes get lighter variants.
-
-   .md  = preview reader (full token styling)
-   .hl  = editor source overlay (colour only — no font-weight/style
-          because glyph-metric changes break cursor alignment)
    ============================================================ */
+/* ============================================================
+   Markdown source syntax colours (.sh-* spans in the .hl layer).
+   NEVER change font-size or line-height — must match textarea exactly.
+   ============================================================ */
+.sh-hashes {
+  color: var(--t-fg-3);
+}
+
+.sh-h1 {
+  color: var(--t-accent-strong);
+  font-weight: 800;
+}
+
+.sh-h2 {
+  color: var(--t-accent-strong);
+  font-weight: 700;
+}
+
+.sh-h3 {
+  color: var(--t-accent);
+  font-weight: 700;
+}
+
+.sh-h4,
+.sh-h5,
+.sh-h6 {
+  color: var(--t-accent);
+  font-weight: 600;
+}
+
+.sh-bq {
+  color: var(--t-fg-2);
+  font-style: italic;
+}
+
+.sh-hr {
+  color: var(--t-fg-3);
+}
+
+.sh-fence {
+  color: var(--t-accent);
+}
+
+.sh-code-block {
+  color: var(--t-fg-2);
+}
+
+.sh-code-inline {
+  color: var(--t-accent);
+  background: var(--t-accent-soft);
+  border-radius: 2px;
+}
+
+.sh-list-marker {
+  color: var(--t-accent-strong);
+  font-weight: 700;
+}
+
+.sh-bold {
+  font-weight: 800;
+}
+
+.sh-italic {
+  font-style: italic;
+  color: var(--t-fg-2);
+}
+
+.sh-strike {
+  text-decoration: line-through;
+  opacity: 0.55;
+}
+
+.sh-link,
+.sh-img {
+  color: var(--t-link);
+}
+
 .hljs {
   display: block;
   overflow-x: auto;
+}
+
+.lens-peel-source.hljs {
+  overflow-x: clip;
 }
 
 .md .hljs-keyword,
@@ -4757,31 +4915,17 @@ mark.__find_hit.__find_active {
   font-weight: 600;
 }
 
-.hl .hljs-keyword,
-.hl .hljs-selector-tag,
-.hl .hljs-built_in {
-  color: var(--t-accent-strong);
-}
-
 .md .hljs-string,
 .md .hljs-attr,
 .md .hljs-template-tag,
 .md .hljs-attribute,
-.md .hljs-quote,
-.hl .hljs-string,
-.hl .hljs-attr,
-.hl .hljs-template-tag,
-.hl .hljs-attribute,
-.hl .hljs-quote {
+.md .hljs-quote {
   color: #b45309;
 }
 
 .md .hljs-number,
 .md .hljs-literal,
-.md .hljs-link,
-.hl .hljs-number,
-.hl .hljs-literal,
-.hl .hljs-link {
+.md .hljs-link {
   color: #be185d;
 }
 
@@ -4793,30 +4937,15 @@ mark.__find_hit.__find_active {
   font-weight: 600;
 }
 
-.hl .hljs-function,
-.hl .hljs-title,
-.hl .hljs-title.function_,
-.hl .hljs-name {
-  color: #1d4ed8;
-}
-
 .md .hljs-comment,
 .md .hljs-meta {
   color: var(--t-fg-3);
   font-style: italic;
 }
 
-.hl .hljs-comment,
-.hl .hljs-meta {
-  color: var(--t-fg-3);
-}
-
 .md .hljs-tag,
 .md .hljs-section,
-.md .hljs-doctag,
-.hl .hljs-tag,
-.hl .hljs-section,
-.hl .hljs-doctag {
+.md .hljs-doctag {
   color: var(--t-accent);
 }
 
@@ -4824,21 +4953,13 @@ mark.__find_hit.__find_active {
 .md .hljs-bullet,
 .md .hljs-regexp,
 .md .hljs-variable,
-.md .hljs-template-variable,
-.hl .hljs-symbol,
-.hl .hljs-bullet,
-.hl .hljs-regexp,
-.hl .hljs-variable,
-.hl .hljs-template-variable {
+.md .hljs-template-variable {
   color: #7c3aed;
 }
 
 .md .hljs-punctuation,
 .md .hljs-operator,
-.md .hljs-params,
-.hl .hljs-punctuation,
-.hl .hljs-operator,
-.hl .hljs-params {
+.md .hljs-params {
   color: var(--t-fg-2);
 }
 
@@ -4856,13 +4977,7 @@ mark.__find_hit.__find_active {
 [data-theme=ink] .md .hljs-string,
 [data-theme=nocturne] .md .hljs-attr,
 [data-theme=charcoal] .md .hljs-attr,
-[data-theme=ink] .md .hljs-attr,
-[data-theme=nocturne] .hl .hljs-string,
-[data-theme=charcoal] .hl .hljs-string,
-[data-theme=ink] .hl .hljs-string,
-[data-theme=nocturne] .hl .hljs-attr,
-[data-theme=charcoal] .hl .hljs-attr,
-[data-theme=ink] .hl .hljs-attr {
+[data-theme=ink] .md .hljs-attr {
   color: #fbbf77;
 }
 
@@ -4871,13 +4986,7 @@ mark.__find_hit.__find_active {
 [data-theme=ink] .md .hljs-number,
 [data-theme=nocturne] .md .hljs-literal,
 [data-theme=charcoal] .md .hljs-literal,
-[data-theme=ink] .md .hljs-literal,
-[data-theme=nocturne] .hl .hljs-number,
-[data-theme=charcoal] .hl .hljs-number,
-[data-theme=ink] .hl .hljs-number,
-[data-theme=nocturne] .hl .hljs-literal,
-[data-theme=charcoal] .hl .hljs-literal,
-[data-theme=ink] .hl .hljs-literal {
+[data-theme=ink] .md .hljs-literal {
   color: #f472b6;
 }
 
@@ -4889,16 +4998,7 @@ mark.__find_hit.__find_active {
 [data-theme=ink] .md .hljs-title,
 [data-theme=nocturne] .md .hljs-name,
 [data-theme=charcoal] .md .hljs-name,
-[data-theme=ink] .md .hljs-name,
-[data-theme=nocturne] .hl .hljs-function,
-[data-theme=charcoal] .hl .hljs-function,
-[data-theme=ink] .hl .hljs-function,
-[data-theme=nocturne] .hl .hljs-title,
-[data-theme=charcoal] .hl .hljs-title,
-[data-theme=ink] .hl .hljs-title,
-[data-theme=nocturne] .hl .hljs-name,
-[data-theme=charcoal] .hl .hljs-name,
-[data-theme=ink] .hl .hljs-name {
+[data-theme=ink] .md .hljs-name {
   color: #93c5fd;
 }
 
@@ -4907,14 +5007,80 @@ mark.__find_hit.__find_active {
 [data-theme=ink] .md .hljs-variable,
 [data-theme=nocturne] .md .hljs-template-variable,
 [data-theme=charcoal] .md .hljs-template-variable,
-[data-theme=ink] .md .hljs-template-variable,
-[data-theme=nocturne] .hl .hljs-variable,
-[data-theme=charcoal] .hl .hljs-variable,
-[data-theme=ink] .hl .hljs-variable,
-[data-theme=nocturne] .hl .hljs-template-variable,
-[data-theme=charcoal] .hl .hljs-template-variable,
-[data-theme=ink] .hl .hljs-template-variable {
+[data-theme=ink] .md .hljs-template-variable {
   color: #c4b5fd;
+}
+
+/* Lens peel-source: full vivid colours — you're inspecting code detail. */
+.lens-peel-source .hljs-keyword, .lens-peel-source .hljs-selector-tag, .lens-peel-source .hljs-built_in {
+  color: var(--t-accent-strong);
+  font-weight: 600;
+}
+.lens-peel-source .hljs-string, .lens-peel-source .hljs-attr, .lens-peel-source .hljs-template-tag, .lens-peel-source .hljs-attribute, .lens-peel-source .hljs-quote {
+  color: #b45309;
+}
+.lens-peel-source .hljs-number, .lens-peel-source .hljs-literal, .lens-peel-source .hljs-link {
+  color: #be185d;
+}
+.lens-peel-source .hljs-function, .lens-peel-source .hljs-title, .lens-peel-source .hljs-title\.function_, .lens-peel-source .hljs-name {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+.lens-peel-source .hljs-comment, .lens-peel-source .hljs-meta {
+  color: var(--t-fg-3);
+  font-style: italic;
+}
+.lens-peel-source .hljs-tag, .lens-peel-source .hljs-section, .lens-peel-source .hljs-doctag {
+  color: var(--t-accent);
+}
+.lens-peel-source .hljs-symbol, .lens-peel-source .hljs-bullet, .lens-peel-source .hljs-regexp, .lens-peel-source .hljs-variable, .lens-peel-source .hljs-template-variable {
+  color: #7c3aed;
+}
+.lens-peel-source .hljs-punctuation, .lens-peel-source .hljs-operator, .lens-peel-source .hljs-params {
+  color: var(--t-fg-2);
+}
+.lens-peel-source .hljs-emphasis {
+  font-style: italic;
+}
+.lens-peel-source .hljs-strong {
+  font-weight: 700;
+}
+
+[data-theme=nocturne] .lens-peel-source .hljs-string, [data-theme=nocturne] .lens-peel-source .hljs-attr,
+[data-theme=charcoal] .lens-peel-source .hljs-string,
+[data-theme=charcoal] .lens-peel-source .hljs-attr,
+[data-theme=ink] .lens-peel-source .hljs-string,
+[data-theme=ink] .lens-peel-source .hljs-attr {
+  color: #fbbf77;
+}
+[data-theme=nocturne] .lens-peel-source .hljs-number, [data-theme=nocturne] .lens-peel-source .hljs-literal,
+[data-theme=charcoal] .lens-peel-source .hljs-number,
+[data-theme=charcoal] .lens-peel-source .hljs-literal,
+[data-theme=ink] .lens-peel-source .hljs-number,
+[data-theme=ink] .lens-peel-source .hljs-literal {
+  color: #f472b6;
+}
+[data-theme=nocturne] .lens-peel-source .hljs-function, [data-theme=nocturne] .lens-peel-source .hljs-title, [data-theme=nocturne] .lens-peel-source .hljs-name,
+[data-theme=charcoal] .lens-peel-source .hljs-function,
+[data-theme=charcoal] .lens-peel-source .hljs-title,
+[data-theme=charcoal] .lens-peel-source .hljs-name,
+[data-theme=ink] .lens-peel-source .hljs-function,
+[data-theme=ink] .lens-peel-source .hljs-title,
+[data-theme=ink] .lens-peel-source .hljs-name {
+  color: #93c5fd;
+}
+[data-theme=nocturne] .lens-peel-source .hljs-variable, [data-theme=nocturne] .lens-peel-source .hljs-template-variable,
+[data-theme=charcoal] .lens-peel-source .hljs-variable,
+[data-theme=charcoal] .lens-peel-source .hljs-template-variable,
+[data-theme=ink] .lens-peel-source .hljs-variable,
+[data-theme=ink] .lens-peel-source .hljs-template-variable {
+  color: #c4b5fd;
+}
+
+/* Editor highlight layer (.hl): HTML blocks keep their hljs colours but are
+   softened via opacity so prose (which has no token class) stays dominant. */
+.hl .sh-html-block {
+  opacity: 0.72;
 }
 
 /* ============================================================
@@ -5843,4 +6009,340 @@ mark.__find_hit.__find_active {
   padding: 6px 10px;
   color: var(--t-fg-3);
   font-style: italic;
+}
+
+.reader ins.cm-ins {
+  color: var(--cm-ins-fg, #16a34a);
+  text-decoration: underline;
+  background: var(--cm-ins-bg, rgba(34, 197, 94, 0.1));
+  font-style: normal;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+.reader del.cm-del {
+  color: var(--cm-del-fg, #dc2626);
+  text-decoration: line-through;
+  background: var(--cm-del-bg, rgba(239, 68, 68, 0.08));
+  opacity: 0.85;
+}
+.reader mark.cm-hl {
+  background: var(--cm-hl-bg, rgba(253, 224, 71, 0.45));
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+.reader .cm-comment-anchor {
+  position: relative;
+  border-bottom: 1.5px dotted var(--cm-comment-dot, #f59e0b);
+  cursor: default;
+}
+.reader .cm-comment-bubble {
+  display: none;
+  position: absolute;
+  left: calc(100% + 0.75rem);
+  top: -2px;
+  width: 210px;
+  background: var(--cm-comment-bg, #fef9c3);
+  border-left: 3px solid var(--cm-comment-border, #f59e0b);
+  border-radius: 0 4px 4px 0;
+  padding: 5px 9px;
+  font-size: 0.78em;
+  line-height: 1.45;
+  color: var(--cm-comment-fg, #78350f);
+  z-index: 20;
+  white-space: normal;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+}
+.reader .cm-comment-anchor:hover .cm-comment-bubble {
+  display: block;
+}
+.reader .cm-action-bar {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+.reader .cm-action-bar button {
+  font-size: 0.68em;
+  line-height: 1;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  background: var(--t-canvas, #fff);
+  font-family: inherit;
+  transition: opacity 0.1s;
+}
+.reader .cm-action-bar button.cm-accept-btn {
+  color: #16a34a;
+  border-color: #16a34a;
+}
+.reader .cm-action-bar button.cm-reject-btn {
+  color: #dc2626;
+  border-color: #dc2626;
+}
+.reader .cm-action-bar button:hover {
+  opacity: 0.7;
+}
+
+#btn-cm-toggle.cm-markup-active {
+  color: var(--t-accent, #047857);
+}
+
+.app[data-theme=nocturne] .reader,
+.app[data-theme=charcoal] .reader,
+.app[data-theme=ink] .reader {
+  --cm-ins-fg: #4ade80;
+  --cm-ins-bg: rgba(74, 222, 128, 0.12);
+  --cm-del-fg: #f87171;
+  --cm-del-bg: rgba(248, 113, 113, 0.10);
+  --cm-hl-bg: rgba(253, 224, 71, 0.18);
+  --cm-comment-bg: #3d2a00;
+  --cm-comment-border: #f59e0b;
+  --cm-comment-dot: #fbbf24;
+  --cm-comment-fg: #fcd34d;
+}
+
+.hl-cm-ins {
+  color: #16a34a;
+}
+
+.hl-cm-del {
+  color: #dc2626;
+}
+
+.hl-cm-comment {
+  color: #d97706;
+  font-style: italic;
+}
+
+.hl-cm-hl {
+  color: #ca8a04;
+}
+
+.hl-cm-sub {
+  color: #7c3aed;
+}
+
+.app[data-theme=nocturne] .hl-cm-ins,
+.app[data-theme=charcoal] .hl-cm-ins,
+.app[data-theme=ink] .hl-cm-ins {
+  color: #4ade80;
+}
+.app[data-theme=nocturne] .hl-cm-del,
+.app[data-theme=charcoal] .hl-cm-del,
+.app[data-theme=ink] .hl-cm-del {
+  color: #f87171;
+}
+.app[data-theme=nocturne] .hl-cm-comment,
+.app[data-theme=charcoal] .hl-cm-comment,
+.app[data-theme=ink] .hl-cm-comment {
+  color: #fbbf24;
+}
+.app[data-theme=nocturne] .hl-cm-hl,
+.app[data-theme=charcoal] .hl-cm-hl,
+.app[data-theme=ink] .hl-cm-hl {
+  color: #fcd34d;
+}
+.app[data-theme=nocturne] .hl-cm-sub,
+.app[data-theme=charcoal] .hl-cm-sub,
+.app[data-theme=ink] .hl-cm-sub {
+  color: #a78bfa;
+}
+
+.annotations-panel {
+  width: var(--annotations-width, 220px);
+  background: var(--t-sidebar-bg);
+  border-left: 1px solid var(--t-hairline);
+  overflow-y: auto;
+  padding: 12px 10px 24px;
+  position: relative;
+  transition: opacity 180ms ease;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.annotations-panel.collapsed {
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+  padding: 0;
+}
+
+.annotations-panel.dragging {
+  transition: none;
+  user-select: none;
+}
+
+.ann-resizer {
+  position: absolute;
+  top: 0;
+  left: -3px;
+  width: 6px;
+  height: 100%;
+  cursor: ew-resize;
+  z-index: 5;
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.ann-resizer:hover, .ann-resizer.dragging {
+  background: var(--t-accent-soft);
+}
+
+.annotations-panel.collapsed .ann-resizer {
+  display: none;
+}
+
+.ann-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--t-fg-3);
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+
+.ann-count {
+  font-size: 10px;
+  font-weight: 600;
+  background: var(--t-accent-soft);
+  color: var(--t-accent-strong);
+  border-radius: 8px;
+  padding: 1px 6px;
+}
+
+.ann-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-height: 0;
+}
+
+.ann-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--t-hairline);
+  background: var(--t-canvas);
+  cursor: pointer;
+  transition: background 100ms;
+}
+.ann-item:hover {
+  background: var(--t-accent-soft);
+}
+
+.ann-badge {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  border-radius: 3px;
+  padding: 1px 5px;
+  align-self: flex-start;
+}
+.ann-badge.ann-ins {
+  color: #16a34a;
+  background: rgba(34, 197, 94, 0.12);
+}
+.ann-badge.ann-del {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.1);
+}
+.ann-badge.ann-sub {
+  color: #7c3aed;
+  background: rgba(124, 58, 237, 0.1);
+}
+.ann-badge.ann-comment {
+  color: #d97706;
+  background: rgba(245, 158, 11, 0.12);
+}
+.ann-badge.ann-hl {
+  color: #ca8a04;
+  background: rgba(253, 224, 71, 0.3);
+}
+
+.ann-text {
+  font-size: 11px;
+  color: var(--t-fg-2);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ann-actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.ann-btn {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  background: var(--t-canvas);
+  font-family: inherit;
+  line-height: 1.4;
+}
+.ann-btn.ann-accept {
+  color: #16a34a;
+  border-color: #16a34a;
+}
+.ann-btn.ann-reject {
+  color: #dc2626;
+  border-color: #dc2626;
+}
+.ann-btn:hover {
+  opacity: 0.7;
+}
+
+.ann-foot {
+  display: flex;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--t-hairline);
+  flex-shrink: 0;
+}
+.ann-foot .ghost-btn {
+  font-size: 11px;
+  padding: 3px 8px;
+  flex: 1;
+  justify-content: center;
+}
+
+.app[data-theme=nocturne] .ann-badge.ann-ins,
+.app[data-theme=charcoal] .ann-badge.ann-ins,
+.app[data-theme=ink] .ann-badge.ann-ins {
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.12);
+}
+.app[data-theme=nocturne] .ann-badge.ann-del,
+.app[data-theme=charcoal] .ann-badge.ann-del,
+.app[data-theme=ink] .ann-badge.ann-del {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.1);
+}
+.app[data-theme=nocturne] .ann-badge.ann-comment,
+.app[data-theme=charcoal] .ann-badge.ann-comment,
+.app[data-theme=ink] .ann-badge.ann-comment {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.12);
+}
+.app[data-theme=nocturne] .ann-badge.ann-hl,
+.app[data-theme=charcoal] .ann-badge.ann-hl,
+.app[data-theme=ink] .ann-badge.ann-hl {
+  color: #fcd34d;
+  background: rgba(253, 224, 71, 0.18);
 }

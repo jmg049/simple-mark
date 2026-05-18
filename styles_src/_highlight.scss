@@ -4,7 +4,39 @@
    on every theme. Dark themes get lighter variants.
    ============================================================ */
 
+/* ============================================================
+   Markdown source syntax colours (.sh-* spans in the .hl layer).
+   NEVER change font-size or line-height — must match textarea exactly.
+   ============================================================ */
+
+.sh-hashes      { color: var(--t-fg-3); }
+// Headings: accent colour + weight so they anchor the eye immediately
+.sh-h1          { color: var(--t-accent-strong); font-weight: 800; }
+.sh-h2          { color: var(--t-accent-strong); font-weight: 700; }
+.sh-h3          { color: var(--t-accent); font-weight: 700; }
+.sh-h4,
+.sh-h5,
+.sh-h6          { color: var(--t-accent); font-weight: 600; }
+// Blockquote: accent-left-border feel via colour shift
+.sh-bq          { color: var(--t-fg-2); font-style: italic; }
+.sh-hr          { color: var(--t-fg-3); }
+// Code fences + content: monochrome to signal "not prose"
+.sh-fence       { color: var(--t-accent); }
+.sh-code-block  { color: var(--t-fg-2); }
+.sh-code-inline { color: var(--t-accent); background: var(--t-accent-soft); border-radius: 2px; }
+// List markers: stand out to show structure at a glance
+.sh-list-marker { color: var(--t-accent-strong); font-weight: 700; }
+// Inline emphasis
+.sh-bold        { font-weight: 800; }
+.sh-italic      { font-style: italic; color: var(--t-fg-2); }
+.sh-strike      { text-decoration: line-through; opacity: 0.55; }
+.sh-link,
+.sh-img         { color: var(--t-link); }
+
 .hljs { display: block; overflow-x: auto; }
+// When hljs is applied to the lens peel-source pre, suppress overflow scroll
+// since the pre already uses white-space:pre-wrap / word-wrap:break-word.
+.lens-peel-source.hljs { overflow-x: clip; }
 
 .md .hljs-keyword,
 .md .hljs-selector-tag,
@@ -84,3 +116,30 @@
 [data-theme="nocturne"] .md .hljs-template-variable,
 [data-theme="charcoal"] .md .hljs-template-variable,
 [data-theme="ink"]      .md .hljs-template-variable { color: #c4b5fd; }
+
+/* Lens peel-source: full vivid colours — you're inspecting code detail. */
+.lens-peel-source {
+  .hljs-keyword, .hljs-selector-tag, .hljs-built_in { color: var(--t-accent-strong); font-weight: 600; }
+  .hljs-string, .hljs-attr, .hljs-template-tag, .hljs-attribute, .hljs-quote { color: #b45309; }
+  .hljs-number, .hljs-literal, .hljs-link { color: #be185d; }
+  .hljs-function, .hljs-title, .hljs-title\.function_, .hljs-name { color: #1d4ed8; font-weight: 600; }
+  .hljs-comment, .hljs-meta { color: var(--t-fg-3); font-style: italic; }
+  .hljs-tag, .hljs-section, .hljs-doctag { color: var(--t-accent); }
+  .hljs-symbol, .hljs-bullet, .hljs-regexp, .hljs-variable, .hljs-template-variable { color: #7c3aed; }
+  .hljs-punctuation, .hljs-operator, .hljs-params { color: var(--t-fg-2); }
+  .hljs-emphasis { font-style: italic; }
+  .hljs-strong { font-weight: 700; }
+}
+
+[data-theme="nocturne"] .lens-peel-source,
+[data-theme="charcoal"] .lens-peel-source,
+[data-theme="ink"]      .lens-peel-source {
+  .hljs-string, .hljs-attr { color: #fbbf77; }
+  .hljs-number, .hljs-literal { color: #f472b6; }
+  .hljs-function, .hljs-title, .hljs-name { color: #93c5fd; }
+  .hljs-variable, .hljs-template-variable { color: #c4b5fd; }
+}
+
+/* Editor highlight layer (.hl): HTML blocks keep their hljs colours but are
+   softened via opacity so prose (which has no token class) stays dominant. */
+.hl .sh-html-block { opacity: 0.72; }

@@ -16,4 +16,3 @@ is-buffer/index.js:
    * @license  MIT
    *)
 */
-//# sourceMappingURL=nspell.bundle.mjs.map

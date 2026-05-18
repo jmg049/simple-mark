@@ -64,10 +64,13 @@ pub async fn generate(
     loaded: &LoadedModel,
     stream_id: &str,
     turns: Turns<'_>,
+    max_tokens: u32,
 ) -> Result<usize, String> {
     let mut request = RequestBuilder::new()
         .add_message(TextMessageRole::System, turns.system)
-        .add_message(TextMessageRole::User, turns.user);
+        .add_message(TextMessageRole::User, turns.user)
+        .set_sampler_max_len(max_tokens as usize)
+        .set_sampler_temperature(0.3);
     if let Some((assistant, refine)) = turns.refine {
         request = request
             .add_message(TextMessageRole::Assistant, assistant)

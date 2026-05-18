@@ -300,8 +300,7 @@
 
 // Syntax-highlight overlay — absolutely positioned behind the textarea.
 // Same font metrics as the textarea so characters align exactly.
-// No font-weight/style/family overrides on sh-* tokens: changing glyph
-// metrics would shift characters and break cursor alignment.
+// NEVER set font-size or line-height here; mismatches cause drift.
 .hl {
   position: absolute;
   top: 0; left: 0; right: 0;
@@ -315,6 +314,7 @@
   white-space: pre-wrap;
   word-wrap: break-word;
   overflow-wrap: break-word;
+  overflow: hidden;
   user-select: none;
   pointer-events: none;
   color: var(--t-fg-1);
@@ -322,27 +322,8 @@
   will-change: contents;
 }
 
-// Markdown source token colours.
-// Color-only — no font-weight/style/family changes to keep glyph metrics
-// identical to the textarea so the cursor stays in sync.
-.sh-hashes      { color: var(--t-fg-3); }
-.sh-h1          { color: var(--t-fg-1); }
-.sh-h2          { color: var(--t-fg-1); }
-.sh-h3          { color: var(--t-fg-2); }
-.sh-h4, .sh-h5, .sh-h6 { color: var(--t-fg-3); }
-.sh-bq          { color: var(--t-fg-2); }
-.sh-hr          { color: var(--t-fg-3); }
-.sh-list-marker { color: var(--t-accent-strong); }
-.sh-fence       { color: var(--t-fg-3); }
-.sh-code-block  { color: var(--t-fg-2); }
-.sh-code-inline { color: var(--t-accent-strong); }
-.sh-bold        { color: var(--t-fg-1); }
-.sh-italic      { color: var(--t-fg-2); }
-.sh-strike      { color: var(--t-fg-3); text-decoration: line-through; }
-.sh-link        { color: var(--t-link, var(--t-accent)); }
-.sh-img         { color: var(--t-accent); }
-
 .editor-textarea {
+  position: relative; // stacks above .hl in the positioned context
   width: 100%;
   padding: 0;
   resize: none;
@@ -354,12 +335,14 @@
   overflow: scroll;
   scrollbar-width: none;
   background: transparent;
-  // Transparent text lets the .hl overlay show through; caret stays visible.
+  // Text is transparent so the .hl layer shows through; caret and selection
+  // remain visible via caret-color and ::selection background.
   color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--t-accent);
   font-family: var(--md-body-font, var(--font-sans));
   font-size: var(--editor-size, var(--md-body-size, 16px));
   line-height: var(--editor-line-height, var(--md-line-height, 1.65));
-  caret-color: var(--t-accent);
   white-space: pre-wrap;
   word-wrap: break-word;
   font-variant-ligatures: var(--code-ligatures, normal);

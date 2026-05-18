@@ -103,6 +103,7 @@ const TWEAK_DEFAULTS = {
   autopair: true,            // auto-close bracket and delimiter pairs as you type
   smartPunctuation: false,   // convert straight quotes to curly, -- to em-dash, and ... to ellipsis
   spellcheck: false,         // browser spell-check underlines in the editor
+  spellcheckWords: "",       // newline-separated custom dictionary words
   wordGoal: 0,               // target word count shown as progress in the status bar; 0 = disabled
   wordWrap: true,            // wrap long lines in the editor textarea
   vimMode: false,            // vim-style modal editing in the editor textarea
@@ -140,6 +141,11 @@ const TWEAK_DEFAULTS = {
     banned:     true,         // banned-word list from terminology
     whitespace: true,         // double spaces, etc.
   },
+  // Review / CriticMarkup
+  reviewerName:     "",     // injected into {>>@name: <<} comment tokens
+  criticAutoMarkup: false,  // open markup-view by default when CM tokens detected
+  showAnnotations:  false,  // annotations side panel
+
   // AI / LLM (opt-in at runtime; entry points and the side panel only
   // appear when llmEnabled is true). Configuration lives in a dedicated
   // panel separate from the main settings.
@@ -180,6 +186,9 @@ const TOOLTIPS = {
   wordGoal:          "Target word count. When set, the status bar shows a progress bar. 0 = off.",
   wordWrap:          "Wrap long lines in the editor. Disable for code-heavy files.",
   scrollSync:        "In split mode, scroll the preview when you scroll the source.",
+  reviewerName:      "Your name, shown in CriticMarkup comment tokens ({>>@name: …<<}).",
+  criticAutoMarkup:  "When opening a file that contains CriticMarkup, default to markup view.",
+  showAnnotations:   "Show the annotations panel listing all review comments and tracked changes (Ctrl+Shift+A).",
 };
 
 // ---------- State ----------
@@ -211,6 +220,7 @@ const state = {
   navHistory: [],   // { path, mode, scroll } back-stack for jumps (batch 6 wiring)
   navFuture: [],
   closedTabStack: [],   // recently-closed file paths for "Reopen closed tab" (batch 4)
+  criticMode: "markup", // "markup" | "clean" — CriticMarkup rendering mode
 };
 
 function loadSettings() {
@@ -593,6 +603,7 @@ function schedulePreviewRender() {
       scheduleMermaid();
     }
     renderOutline();
+    renderAnnotations();
   }, delay);
 }
 
@@ -670,6 +681,8 @@ function renderMarkdown(src, filePath = null) {
     return `<sup class="fn-ref"><a href="#fn-${id}" id="fnref-${id}">[${n}]</a></sup>`;
   });
 
+  src = processCriticMarkup(src, state.criticMode);
+
   let html = marked.parse(src);
 
   // Make task-list checkboxes interactive: remove disabled, add index for click handling.
@@ -704,28 +717,64 @@ const _LENS_VOID_HTML = new Set([
 function parseLensSegments(src) {
   const lines = (src || "").split("\n");
   const segs = [];
-  let proseStart = 0;
   let i = 0;
+  let proseStart = 0;
+
+  function pushProse(end) {
+    if (proseStart < end)
+      segs.push({ type: "prose", startLine: proseStart, endLine: end - 1,
+                  text: lines.slice(proseStart, end).join("\n") });
+  }
+
   while (i < lines.length) {
     const ln = lines[i];
-    if (/^<\/?[a-zA-Z][a-zA-Z0-9-]*/.test(ln) || /^<!--/.test(ln)) {
-      if (proseStart < i) {
-        segs.push({ type: "prose", startLine: proseStart, endLine: i - 1,
-                    text: lines.slice(proseStart, i).join("\n") });
+
+    // Fenced code block: ``` or ~~~
+    const fenceM = ln.match(/^(`{3,}|~{3,})/);
+    if (fenceM) {
+      pushProse(i);
+      const fChar = fenceM[1][0] === "`" ? "`" : "~";
+      const fLen = fenceM[1].length;
+      const closRe = new RegExp(`^${fChar === "`" ? "`" : "~"}{${fLen},}\\s*$`);
+      let end = lines.length - 1;
+      for (let j = i + 1; j < lines.length; j++) {
+        if (closRe.test(lines[j])) { end = j; break; }
       }
+      segs.push({ type: "code", startLine: i, endLine: end,
+                  text: lines.slice(i, end + 1).join("\n") });
+      i = end + 1;
+      proseStart = i;
+      continue;
+    }
+
+    // Block math: $$ alone on a line
+    if (/^\$\$\s*$/.test(ln)) {
+      pushProse(i);
+      let end = lines.length - 1;
+      for (let j = i + 1; j < lines.length; j++) {
+        if (/^\$\$\s*$/.test(lines[j])) { end = j; break; }
+      }
+      segs.push({ type: "math", startLine: i, endLine: end,
+                  text: lines.slice(i, end + 1).join("\n") });
+      i = end + 1;
+      proseStart = i;
+      continue;
+    }
+
+    // Raw HTML block
+    if (/^<\/?[a-zA-Z][a-zA-Z0-9-]*/.test(ln) || /^<!--/.test(ln)) {
+      pushProse(i);
       const end = _scanLensBlockHtmlEnd(lines, i);
       segs.push({ type: "html", startLine: i, endLine: end,
                   text: lines.slice(i, end + 1).join("\n") });
       i = end + 1;
       proseStart = i;
-    } else {
-      i++;
+      continue;
     }
+
+    i++;
   }
-  if (proseStart < lines.length) {
-    segs.push({ type: "prose", startLine: proseStart, endLine: lines.length - 1,
-                text: lines.slice(proseStart).join("\n") });
-  }
+  pushProse(lines.length);
   return segs;
 }
 
@@ -734,7 +783,8 @@ function _scanLensBlockHtmlEnd(lines, start) {
   let inComment = /^<!--/.test(lines[start]);
   const tagRe = /<!--|-->|<\/?([a-zA-Z][a-zA-Z0-9-]*)([^>]*?)(\/?)>/g;
   for (let i = start; i < lines.length; i++) {
-    const ln = lines[i];
+    // Strip inline code spans so tags inside backticks don't skew the depth counter.
+    const ln = lines[i].replace(/`[^`]*`/g, m => " ".repeat(m.length));
     tagRe.lastIndex = 0;
     let m;
     while ((m = tagRe.exec(ln))) {
@@ -763,10 +813,33 @@ function renderLensDom(content) {
     if (seg.type === "prose") {
       return `<pre class="lens-seg lens-prose" data-kind="prose" ${range} data-source="${srcAttr}" contenteditable="true" spellcheck="true">${escapeHtmlBasic(seg.text)}</pre>`;
     }
+    // code, math, and html segments: render the content, peel to show source
     const rendered = sanitizePreviewHtml(marked.parse(seg.text));
-    return `<div class="lens-seg lens-html" data-kind="html" ${range} data-source="${srcAttr}" contenteditable="false"><span class="lens-glyph" aria-hidden="true">&#9676;</span><div class="lens-html-render md">${rendered}</div></div>`;
+    const extraClass = seg.type !== "html" ? ` lens-${seg.type}` : "";
+    return `<div class="lens-seg lens-html${extraClass}" data-kind="html" data-ltype="${seg.type}" ${range} data-source="${srcAttr}" contenteditable="false"><span class="lens-glyph" aria-hidden="true">&#9676;</span><div class="lens-html-render md">${rendered}</div></div>`;
   });
   return `<div class="lens" id="lens-area" role="textbox" aria-multiline="true" aria-label="Document editor">${parts.join("")}</div>`;
+}
+
+// Extract the language tag from a fenced code block's first line.
+function _fenceLang(src) {
+  const m = src.match(/^(?:`{3,}|~{3,})(\S*)/);
+  return m ? m[1].toLowerCase() : "";
+}
+
+// Apply hljs highlighting to a peeled source pre. Safe to call with no hljs.
+function _highlightPeelPre(pre, ltype, src) {
+  if (!window.hljs || !pre) return;
+  if (ltype === "math") return; // LaTeX rarely bundled; leave plain
+  const lang = ltype === "code" ? _fenceLang(src) : "html";
+  if (!lang) return; // no language hint; leave plain
+  try {
+    const result = hljs.getLanguage(lang)
+      ? hljs.highlight(src, { language: lang, ignoreIllegals: true })
+      : hljs.highlightAuto(src, ["html", "xml", "css"]);
+    pre.innerHTML = result.value;
+    pre.classList.add("hljs");
+  } catch { /* leave plain on error */ }
 }
 
 // Read the Lens DOM back into a single markdown string. Prose segments
@@ -819,8 +892,20 @@ function peelSegment(seg, opts = {}) {
   seg.contentEditable = "true";
   seg.dataset.peeled = pinned ? "pin" : "1";
   seg.innerHTML = `<span class="lens-glyph" aria-hidden="true">${_lensGlyph(pinned ? "pin" : "1")}</span><pre class="lens-peel-source" spellcheck="false">${escapeHtmlBasic(src)}</pre>`;
+  // Apply syntax highlighting to the source view.
+  const pre = seg.querySelector(".lens-peel-source");
+  _highlightPeelPre(pre, seg.dataset.ltype || "html", src);
+  // On first keystroke, strip hljs markup so raw text editing works cleanly.
+  if (pre) {
+    pre.addEventListener("keydown", () => {
+      if (pre.classList.contains("hljs")) {
+        const text = pre.innerText;
+        pre.innerHTML = escapeHtmlBasic(text);
+        pre.classList.remove("hljs");
+      }
+    }, { once: true });
+  }
   if (moveCaret) {
-    const pre = seg.querySelector(".lens-peel-source");
     if (pre) {
       const r = document.createRange();
       r.selectNodeContents(pre);
@@ -854,6 +939,7 @@ function refoldSegment(seg, opts = {}) {
   seg.contentEditable = "false";
   delete seg.dataset.peeled;
   seg.innerHTML = `<span class="lens-glyph" aria-hidden="true">${_lensGlyph(null)}</span><div class="lens-html-render md">${rendered}</div>`;
+  scheduleMermaid();
 }
 
 // Block raw <script> tags and clip <style> so a stray `body{display:none}`
@@ -915,9 +1001,9 @@ function parseFrontmatter(src) {
   // First three chars must end with a newline immediately.
   const headerEnd = src.indexOf("\n");
   if (headerEnd === -1 || src.slice(0, headerEnd).trim() !== "---") return out;
-  // Find closing fence at line start.
+  // Find closing fence at line start; tolerate trailing spaces/CR (Windows editors).
   const after = src.slice(headerEnd + 1);
-  const closeMatch = after.match(/(^|\n)---(\r?\n|$)/);
+  const closeMatch = after.match(/(^|\n)---[ \t]*(\r?\n|$)/);
   if (!closeMatch) {
     out.matched = true;
     out.issues.push({ line: 0, severity: "error", msg: "Frontmatter is missing its closing ---" });
@@ -1143,11 +1229,13 @@ function fmAcAccept() {
 function extractHeadings(src) {
   const out = [];
   let inFence = false;
+  let lineNo = 0;
   for (const ln of src.split("\n")) {
-    if (/^```/.test(ln)) { inFence = !inFence; continue; }
-    if (inFence) continue;
+    if (/^(?:`{3,}|~{3,})/.test(ln)) { inFence = !inFence; lineNo++; continue; }
+    if (inFence) { lineNo++; continue; }
     const m = ln.match(/^(#{1,6})\s+(.*)$/);
-    if (m) out.push({ level: m[1].length, text: m[2].trim(), id: slug(m[2]) });
+    if (m) out.push({ level: m[1].length, text: m[2].trim(), id: slug(m[2]), line: lineNo });
+    lineNo++;
   }
   return out;
 }
@@ -1177,12 +1265,15 @@ root.innerHTML = `
       <button class="mode-seg" data-mode="split" aria-pressed="false">${icon("columns")} Split</button>
       <button class="mode-seg" data-mode="edit"  aria-pressed="false">${icon("edit")} Edit</button>
       <button class="mode-seg" data-mode="lens"  aria-pressed="false" title="Lens (Ctrl+4) — preview rendered HTML and math blocks inline while keeping markdown prose directly editable"><span class="mode-glyph">&#9676;</span> Lens</button>
+      <button class="mode-seg mode-seg-review" data-mode="review" aria-pressed="false" title="Review (Ctrl+5) — markup preview with annotations">${icon("file-diff", 13)} Review</button>
     </div>
     <div class="tb-right-toolbar" role="group" aria-label="File and panel controls">
       <button class="icon-btn" id="btn-open" title="Open file (Ctrl+O)" aria-label="Open file">${icon("folder-open")}</button>
       <button class="icon-btn" id="btn-save" title="Save (Ctrl+S)" aria-label="Save">${icon("save")}</button>
       <button class="icon-btn" id="btn-find" title="Find (Ctrl+F)" aria-label="Find" aria-pressed="false">${icon("search")}</button>
       <button class="icon-btn" id="btn-outline" title="Outline (Ctrl+\\)" aria-label="Toggle outline" aria-pressed="false">${icon("list")}</button>
+      <button class="icon-btn" id="btn-cm-toggle" title="Toggle markup / clean view (Ctrl+Shift+M)" aria-label="Toggle CriticMarkup view" hidden>${icon("file-diff")}</button>
+      <button class="icon-btn" id="btn-annotations" title="Annotations panel (Ctrl+Shift+A)" aria-label="Annotations panel" hidden>${icon("bookmark")}</button>
       <button class="icon-btn" id="btn-llm-settings" title="AI settings" aria-label="AI settings" hidden>${icon("sparkles")}</button>
       <button class="icon-btn" id="btn-share" title="Share document" aria-label="Share document" style="display:none">${icon("share")}</button>
       <button class="icon-btn" id="btn-settings" title="Settings (Ctrl+,)" aria-label="Settings">${icon("settings")}</button>
@@ -1252,6 +1343,7 @@ root.innerHTML = `
       <div id="content"></div>
     </div>
     <aside class="outline" id="outline"></aside>
+    <aside class="annotations-panel" id="annotations"></aside>
   </div>
 
   <div class="statusbar" id="statusbar"></div>
@@ -1371,7 +1463,8 @@ const els = {
   sidebar:    $("sidebar"),
   main:       $("main"),
   content:    $("content"),
-  outline:    $("outline"),
+  outline:      $("outline"),
+  annotations:  $("annotations"),
   statusbar:  $("statusbar"),
   statsPopup:    $("stats-popup"),
   formatbar:     $("formatbar"),
@@ -1503,11 +1596,13 @@ function applySettings() {
   r.style.setProperty("--md-line-height", String(t.lineHeight));
   r.style.setProperty("--md-body-size", t.bodySize + "px");
 
-  // Persisted pane widths: sidebar / outline / split ratio.
+  // Persisted pane widths: sidebar / outline / annotations / split ratio.
   const sw = Math.max(180, Math.min(560, t.sidebarWidth | 0 || 260));
   const ow = Math.max(160, Math.min(560, t.outlineWidth | 0 || 240));
+  const anw = Math.max(160, Math.min(420, t.annotationsWidth | 0 || 220));
   r.style.setProperty("--sidebar-width", sw + "px");
   r.style.setProperty("--outline-width", ow + "px");
+  r.style.setProperty("--annotations-width", anw + "px");
   const sr = Math.max(0.15, Math.min(0.85, +t.splitRatio || 0.5));
   r.style.setProperty("--split-left",  sr.toFixed(4));
   r.style.setProperty("--split-right", (1 - sr).toFixed(4));
@@ -1564,8 +1659,10 @@ function applySettings() {
   els.sidebar.classList.toggle("collapsed", !t.showSidebar);
   els.outline.classList.toggle(
     "collapsed",
-    !t.showOutline || !activeFile() || state.mode === "split"
+    !t.showOutline || !activeFile()
   );
+  const _hasAnn = activeFile() && hasCriticMarkup(activeFile().content);
+  els.annotations.classList.toggle("collapsed", !t.showAnnotations || !_hasAnn);
   els.app.classList.toggle("focus-mode", !!(t.focusMode && state.mode !== "view"));
 
   if (t.vimMode !== _vim.on) vimActivate(t.vimMode);
@@ -1574,6 +1671,11 @@ function applySettings() {
   if (ta) {
     ta.spellcheck = t.spellcheck;
     ta.style.whiteSpace = t.wordWrap !== false ? "pre-wrap" : "pre";
+  }
+  if (invoke) {
+    invoke("set_spell_checking", { enabled: !!t.spellcheck }).catch(() => {});
+    const words = (t.spellcheckWords || "").split("\n").map(w => w.trim()).filter(Boolean);
+    invoke("update_spell_dict", { words }).catch(() => {});
   }
 }
 
@@ -1945,6 +2047,7 @@ function muteExternalChange(ms = 600) {
 }
 
 async function reloadFromDisk(f) {
+  await new Promise(r => setTimeout(r, 100));
   try {
     const fresh = await invoke("open_file_at", { path: f.path });
     f.content = fresh.content;
@@ -2634,6 +2737,39 @@ async function exportPortableMarkdown() {
   }
 }
 
+// Export the document with all tracked changes accepted (clean copy).
+async function exportClean() {
+  if (!invoke) return;
+  const a = activeFile();
+  if (!a) { showWlToast("Open a document first"); return; }
+  try {
+    const baseName = (a.name || "document").replace(/\.md$/i, "");
+    const path = await invoke("pick_save_path", { defaultName: baseName + ".clean.md" });
+    if (!path) return;
+    const cleaned = criticAcceptAll(a.content || "");
+    await invoke("save_file", { path, content: cleaned });
+    showWlToast("Clean copy saved to " + path.split(/[\\/]/).pop());
+  } catch (err) {
+    alert("Export failed: " + err);
+  }
+}
+
+// Export the document preserving all CriticMarkup tokens (markup copy).
+async function exportWithMarkup() {
+  if (!invoke) return;
+  const a = activeFile();
+  if (!a) { showWlToast("Open a document first"); return; }
+  try {
+    const baseName = (a.name || "document").replace(/\.md$/i, "");
+    const path = await invoke("pick_save_path", { defaultName: baseName + ".review.md" });
+    if (!path) return;
+    await invoke("save_file", { path, content: a.content || "" });
+    showWlToast("Review copy saved to " + path.split(/[\\/]/).pop());
+  } catch (err) {
+    alert("Export failed: " + err);
+  }
+}
+
 async function exportSettings() {
   if (!invoke) return;
   try {
@@ -2728,9 +2864,13 @@ function showTabMenu(id, pinned, x, y) {
   const otherCount = state.openTabs.filter(t => {
     const f = state.files.find(x => x.id === t); return t !== id && f && !f.pinned;
   }).length;
+  const f = state.files.find(x => x.id === id);
+  const filePath = f && f.path;
 
   buildCtxMenu(x, y, [
     { label: pinned ? "Unpin tab" : "Pin tab", run: () => pinned ? unpinTab(id) : pinTab(id) },
+    { separator: true },
+    { label: "Copy path", disabled: !filePath, run: () => navigator.clipboard.writeText(filePath).catch(() => {}) },
     { separator: true },
     { label: "Close tab", disabled: pinned, run: () => closeTab(id) },
     { label: `Close other tabs (${otherCount})`, disabled: otherCount === 0, run: () => closeOtherTabs(id) },
@@ -3004,6 +3144,22 @@ function renderTabs() {
   _setSidebarPressed("btn-outline", state.settings.showOutline);
   _setSidebarPressed("btn-find",    state.findOpen);
 
+  // CriticMarkup toggle: visible only when current doc contains CM tokens
+  const _cmActive = activeFile();
+  const _hasCm = _cmActive && hasCriticMarkup(_cmActive.content);
+  const _cmBtn = document.getElementById("btn-cm-toggle");
+  if (_cmBtn) {
+    _cmBtn.hidden = !_hasCm;
+    _cmBtn.classList.toggle("cm-markup-active", _hasCm && state.criticMode === "markup");
+    _cmBtn.title = `${state.criticMode === "markup" ? "Clean view" : "Markup view"} (Ctrl+Shift+M)`;
+  }
+  // Annotations panel button: visible only when current doc has CM tokens
+  const _annBtn = document.getElementById("btn-annotations");
+  if (_annBtn) {
+    _annBtn.hidden = !_hasCm;
+    _annBtn.classList.toggle("active", state.settings.showAnnotations && _hasCm);
+  }
+
   // Keep the active tab visible if there are more than fit.
   requestAnimationFrame(scrollActiveTabIntoView);
 }
@@ -3243,8 +3399,44 @@ function trackActiveHeading() {
 }
 document.addEventListener("scroll", (e) => {
   if (!e.target || !e.target.classList) return;
-  if (e.target.classList && e.target.classList.contains && e.target.classList.contains("reader")) trackActiveHeading();
+  if (e.target.classList.contains("reader")) trackActiveHeading();
+  if (e.target.classList.contains("lens-host")) trackActiveHeadingLens();
 }, true);
+
+let __activeHeadLensRaf = false;
+function trackActiveHeadingLens() {
+  if (__activeHeadLensRaf) return;
+  __activeHeadLensRaf = true;
+  requestAnimationFrame(() => {
+    __activeHeadLensRaf = false;
+    const host = document.querySelector(".lens-host");
+    if (!host) return;
+    const a = activeFile();
+    if (!a) return;
+    const headings = extractHeadings(a.content);
+    if (!headings.length) return;
+    const lensArea = document.getElementById("lens-area");
+    if (!lensArea) return;
+    // Walk segments from top to bottom; track the last heading above the threshold.
+    const threshold = host.scrollTop + 48;
+    let bestId = null;
+    for (const seg of lensArea.children) {
+      const top = seg.offsetTop - host.offsetTop;
+      if (top > threshold) break;
+      const start = +seg.dataset.start, end = +seg.dataset.end;
+      for (const h of headings) {
+        if (h.line >= start && h.line <= end) bestId = h.id;
+      }
+    }
+    if (bestId && bestId !== state.activeHeading) {
+      state.activeHeading = bestId;
+      const item = els.outline.querySelector(".outline-item.active");
+      if (item) item.classList.remove("active");
+      const fresh = els.outline.querySelector(`.outline-item[data-jump="${cssEscape(bestId)}"]`);
+      if (fresh) fresh.classList.add("active");
+    }
+  });
+}
 
 // Outline collapse-toggle (delegated to els.outline; clicks the chevron only).
 els.outline.addEventListener("click", (e) => {
@@ -3284,7 +3476,7 @@ function extractSectionWords(src) {
 function renderContent() {
   scheduleMermaid(); // queued for after the new HTML lands
   const a = activeFile();
-  els.formatbar.hidden = !a || state.mode === "view";
+  els.formatbar.hidden = !a || state.mode === "view" || state.mode === "review";
   if (!a) {
     const recents = (state.settings.recents || []).slice(0, 5);
     const recentList = recents.length
@@ -3357,6 +3549,18 @@ function renderContent() {
     __hlLineCache = __hlFenceAt = null;
     updateHighlight();
     ta.focus({ preventScroll: true });
+  } else if (state.mode === "review") {
+    // Review mode: markup preview occupying the full content area.
+    // criticMode is forced to "markup" by setMode before this renders,
+    // so `rendered.html` already has CM tokens highlighted.
+    els.content.innerHTML = `
+      <div class="single review-mode">
+        <div class="reader" data-density="${t.density}">
+          ${_rtBar}
+          <div class="reader-inner md">${rendered.html}</div>
+        </div>
+      </div>
+    `;
   } else if (state.mode === "lens") {
     els.content.innerHTML = `
       <div class="single">
@@ -3525,7 +3729,14 @@ function lintMarkdown(content) {
 
     // ATX heading without space after #
     if (/^#{1,6}[^#\s]/.test(ln)) {
-      issues.push({ line: lineNo, msg: "Heading missing space after #", severity: "warning" });
+      const _ln = ln;
+      issues.push({ line: lineNo, msg: "Heading missing space after #", severity: "warning",
+        fix: { label: "Add space after #", apply: (c) => {
+          const ls = c.split("\n");
+          const i = ls.indexOf(_ln);
+          if (i >= 0) ls[i] = ls[i].replace(/^(#{1,6})([^#\s])/, "$1 $2");
+          return ls.join("\n");
+        }}});
     }
 
     // Headings + inconsistent increments
@@ -3564,7 +3775,14 @@ function lintMarkdown(content) {
 
     // Trailing whitespace creating a hard break (silent surprise)
     if (/  +$/.test(ln) && ln.trim() !== "") {
-      issues.push({ line: lineNo, msg: "Trailing spaces form a hard line break — use `\\n` or an explicit `<br>` instead", severity: "info" });
+      const _ln = ln;
+      issues.push({ line: lineNo, msg: "Trailing spaces form a hard line break — use `\\n` or an explicit `<br>` instead", severity: "info",
+        fix: { label: "Remove trailing spaces", apply: (c) => {
+          const ls = c.split("\n");
+          const i = ls.indexOf(_ln);
+          if (i >= 0) ls[i] = ls[i].replace(/  +$/, "");
+          return ls.join("\n");
+        }}});
     }
 
     // Table sanity: header / separator must have the same column count.
@@ -3580,7 +3798,8 @@ function lintMarkdown(content) {
     if (ln.trim() === "") {
       blankRun++;
       if (blankRun === 3) {
-        issues.push({ line: lineNo, msg: "More than two consecutive blank lines", severity: "info" });
+        issues.push({ line: lineNo, msg: "More than two consecutive blank lines", severity: "info",
+          fix: { label: "Collapse to two blank lines", apply: (c) => c.replace(/\n{4,}/g, "\n\n\n") }});
       }
     } else {
       blankRun = 0;
@@ -3669,13 +3888,17 @@ function renderLintPanel() {
   panel.classList.toggle("open", __lintPanelOpen);
   if (!__lintPanelOpen) return;
 
-  const rows = _lintIssues.map(iss => {
+  const rows = _lintIssues.map((iss, idx) => {
     const sev = iss.severity || "warning";
+    const fixBtn = iss.fix
+      ? `<button class="lint-fix-btn" data-lint-fix="${idx}" title="${escapeHtml(iss.fix.label)}">${icon("wrench", 11)}</button>`
+      : "";
     return `
       <div class="lint-row sev-${sev}" data-lint-line="${iss.line}">
         <span class="lint-sev sev-${sev}" title="${sev}">${sev === "error" ? "✕" : sev === "warning" ? "!" : "·"}</span>
         <span class="lint-loc">L${iss.line}</span>
         <span class="lint-msg">${escapeHtml(iss.msg)}</span>
+        ${fixBtn}
       </div>`;
   }).join("");
   const counts = _lintIssues.reduce((acc, x) => {
@@ -3683,12 +3906,17 @@ function renderLintPanel() {
     acc[s] = (acc[s] || 0) + 1;
     return acc;
   }, {});
+  const fixableCount = _lintIssues.filter(i => i.fix).length;
   const summary = _lintIssues.length
     ? `${_lintIssues.length} issue${_lintIssues.length !== 1 ? "s" : ""} (${counts.error || 0} err, ${counts.warning || 0} warn, ${counts.info || 0} info)`
     : "no issues";
+  const fixAllBtn = fixableCount
+    ? `<button class="lint-fix-all-btn" data-lint-fix-all title="Fix all auto-fixable issues">${icon("wrench", 11)} Fix all (${fixableCount})</button>`
+    : "";
   panel.innerHTML = `
     <div class="lint-head">
-      <span>Lint — ${summary}</span>
+      <span class="lint-head-title">Lint — ${summary}</span>
+      ${fixAllBtn}
       <button class="icon-btn" data-lint-close>${icon("x", 13)}</button>
     </div>
     ${rows ? `<div class="lint-body">${rows}</div>` : ""}
@@ -3699,6 +3927,9 @@ function renderLintPanel() {
 (function wireLintPanel() {
   document.addEventListener("click", (e) => {
     if (e.target.closest("[data-lint-close]")) { toggleLintPanel(false); return; }
+    if (e.target.closest("[data-lint-fix-all]")) { applyAllLintFixes(); return; }
+    const fixBtn = e.target.closest("[data-lint-fix]");
+    if (fixBtn) { applyLintFix(+fixBtn.dataset.lintFix); return; }
     const row = e.target.closest("#lint-panel [data-lint-line]");
     if (row) { jumpToLine(+row.dataset.lintLine); toggleLintPanel(false); }
 
@@ -3724,6 +3955,38 @@ function jumpToLine(lineNo) {
     const editor = ta.closest(".editor");
     if (editor) editor.scrollTo({ top: Math.max(0, (lineNo - 1) * lh - editor.clientHeight / 3) });
   });
+}
+
+function _writeLintFix(ta, fixed) {
+  ta.setSelectionRange(0, ta.value.length);
+  document.execCommand("insertText", false, fixed);
+  if (ta.value !== fixed) { ta.value = fixed; ta.dispatchEvent(new Event("input", { bubbles: true })); }
+  flushEdit(ta);
+  scheduleLint();
+}
+
+function applyLintFix(idx) {
+  const iss = _lintIssues[idx];
+  if (!iss?.fix) return;
+  const ta = document.getElementById("editor-area");
+  if (!ta) { showWlToast("Switch to Edit or Split mode to apply fix."); return; }
+  const fixed = iss.fix.apply(ta.value);
+  if (fixed === ta.value) return;
+  _writeLintFix(ta, fixed);
+}
+
+function applyAllLintFixes() {
+  const fixable = _lintIssues.filter(i => i.fix);
+  if (!fixable.length) return;
+  const ta = document.getElementById("editor-area");
+  if (!ta) { showWlToast("Switch to Edit or Split mode to apply fixes."); return; }
+  // Apply bottom-to-top so line-based fixes don't shift each other's targets
+  const sorted = [...fixable].sort((a, b) => b.line - a.line);
+  let content = ta.value;
+  for (const iss of sorted) content = iss.fix.apply(content);
+  if (content === ta.value) return;
+  _writeLintFix(ta, content);
+  showWlToast(`Applied ${fixable.length} fix${fixable.length !== 1 ? "es" : ""}.`);
 }
 
 function renderStatus() {
@@ -3932,6 +4195,337 @@ function restoreSnapshot() {
 }
 
 // =====================================================================
+// CriticMarkup — plain-text editorial review
+// Spec: https://fletcher.github.io/MultiMarkdown-6/syntax/critic.html
+// Tokens: {++ins++}  {--del--}  {~~old~>new~~}  {>>comment<<}  {==hl==}
+// =====================================================================
+
+function hasCriticMarkup(text) {
+  return /\{\+\+|{--|{>>|{==|{~~/.test(text);
+}
+
+// Single-pass replacer: matches code spans/fences first (to skip them),
+// then all five CriticMarkup token forms.
+const _CM_RE = /(`{3,}[\s\S]*?`{3,}|`[^`\n]+`|\{\+\+[\s\S]*?\+\+\}|\{--[\s\S]*?--\}|\{~~[\s\S]*?~~\}|\{>>[\s\S]*?<<\}|\{==[\s\S]*?==\})/g;
+
+// Populated each time processCriticMarkup runs. Maps id → { type, full, text1, text2 }.
+let _cmTokenMap = new Map();
+
+function processCriticMarkup(src, mode) {
+  if (!src || !hasCriticMarkup(src)) { _cmTokenMap = new Map(); return src; }
+  _cmTokenMap = new Map();
+  let id = 0;
+  return src.replace(_CM_RE, (full) => {
+    if (full[0] === "`") return full; // code span/fence — leave untouched
+    let m;
+    // {++insertion++}
+    if ((m = full.match(/^\{\+\+([\s\S]*?)\+\+\}$/))) {
+      const myId = ++id;
+      _cmTokenMap.set(myId, { type: "ins", full, text1: m[1] });
+      return mode === "clean" ? m[1]
+        : `<ins class="cm-ins" data-cm-id="${myId}" data-cm-type="ins">${m[1]}</ins>`;
+    }
+    // {--deletion--}
+    if ((m = full.match(/^\{--([\s\S]*?)--\}$/))) {
+      const myId = ++id;
+      _cmTokenMap.set(myId, { type: "del", full, text1: m[1] });
+      return mode === "clean" ? ""
+        : `<del class="cm-del" data-cm-id="${myId}" data-cm-type="del">${m[1]}</del>`;
+    }
+    // {~~old~>new~~}
+    if ((m = full.match(/^\{~~([\s\S]*?)~>([\s\S]*?)~~\}$/))) {
+      const myId = ++id;
+      _cmTokenMap.set(myId, { type: "sub", full, text1: m[1], text2: m[2] });
+      return mode === "clean" ? m[2]
+        : `<del class="cm-del" data-cm-id="${myId}" data-cm-type="sub-del">${m[1]}</del><ins class="cm-ins" data-cm-id="${myId}" data-cm-type="sub-ins">${m[2]}</ins>`;
+    }
+    // {>>comment<<}
+    if ((m = full.match(/^\{>>([\s\S]*?)<<\}$/))) {
+      const myId = ++id;
+      _cmTokenMap.set(myId, { type: "comment", full, text1: m[1].trim() });
+      return mode === "clean" ? ""
+        : `<span class="cm-comment-anchor" data-cm-id="${myId}" data-cm-type="comment"><span class="cm-comment-bubble">${escapeHtmlBasic(m[1].trim())}</span></span>`;
+    }
+    // {==highlight==}
+    if ((m = full.match(/^\{==([\s\S]*?)==\}$/))) {
+      const myId = ++id;
+      _cmTokenMap.set(myId, { type: "hl", full, text1: m[1] });
+      return mode === "clean" ? m[1]
+        : `<mark class="cm-hl" data-cm-id="${myId}" data-cm-type="hl">${m[1]}</mark>`;
+    }
+    return full;
+  });
+}
+
+// Accept all tracked changes in source text (does not alter the file on disk).
+function criticAcceptAll(src) {
+  return src
+    .replace(/\{\+\+([\s\S]*?)\+\+\}/g, "$1")
+    .replace(/\{--([\s\S]*?)--\}/g, "")
+    .replace(/\{~~([\s\S]*?)~>([\s\S]*?)~~\}/g, "$2")
+    .replace(/\{>>([\s\S]*?)<<\}/g, "")
+    .replace(/\{==([\s\S]*?)==\}/g, "$1");
+}
+
+// Reject all tracked changes in source text.
+function criticRejectAll(src) {
+  return src
+    .replace(/\{\+\+([\s\S]*?)\+\+\}/g, "")
+    .replace(/\{--([\s\S]*?)--\}/g, "$1")
+    .replace(/\{~~([\s\S]*?)~>([\s\S]*?)~~\}/g, "$1")
+    .replace(/\{>>([\s\S]*?)<<\}/g, "")
+    .replace(/\{==([\s\S]*?)==\}/g, "$1");
+}
+
+// Apply a transform function (criticAcceptAll / criticRejectAll) to the
+// active tab's content and push it back into the editor.
+function applyToActiveContent(fn) {
+  const a = activeFile();
+  const ta = document.getElementById("editor-area");
+  if (!a || !ta) return;
+  const result = fn(a.content);
+  ta.value = result;
+  a.content = result;
+  a.dirty = true;
+  flushEdit(ta);
+  showWlToast("Changes resolved.");
+}
+
+// Toggle criticMode between "markup" and "clean", re-render preview.
+function toggleCriticMode() {
+  state.criticMode = state.criticMode === "markup" ? "clean" : "markup";
+  schedulePreviewRender();
+  renderAll();
+}
+
+// Insert a {>>comment<<} token at cursor (wraps selection if present).
+function insertCriticComment() {
+  const ta = document.getElementById("editor-area");
+  if (!ta) return;
+  const { selectionStart: s, selectionEnd: e, value } = ta;
+  const sel  = value.slice(s, e);
+  const name = state.settings.reviewerName ? `@${state.settings.reviewerName}: ` : "";
+  const token = `{>>${name}${sel}<<}`;
+  // Use document.execCommand so the insert is undoable.
+  ta.focus();
+  ta.setSelectionRange(s, e);
+  document.execCommand("insertText", false, token);
+  // Position cursor before the closing <<}
+  const newPos = s + token.length - 3;
+  ta.setSelectionRange(newPos, newPos);
+  flushEdit(ta);
+}
+
+// Compare current document content to a named snapshot using Myers diff,
+// opening the CriticMarkup-annotated result in a new unsaved tab.
+async function compareToSnapshot() {
+  const a = activeFile();
+  if (!a) return;
+  const key = a.path || a.name;
+  const snaps = getSnapshots(key);
+  if (!snaps.length) { showWlToast("No snapshots for this file."); return; }
+
+  // Show snapshot picker (reuse the restoreSnapshot menu pattern)
+  const choice = await new Promise(resolve => {
+    const menu = document.createElement("div");
+    menu.className = "snapshot-menu";
+    menu.innerHTML = `
+      <div class="snap-title">Compare to snapshot</div>
+      ${snaps.map((s, i) => `
+        <div class="snap-item" data-snap-idx="${i}">
+          <span class="snap-name">${escapeHtml(s.name)}</span>
+          <span class="snap-date">${new Date(s.time).toLocaleString()}</span>
+        </div>
+      `).join("")}
+      <div class="snap-item snap-cancel">Cancel</div>
+    `;
+    document.body.append(menu);
+    Object.assign(menu.style, { top: "30%", left: "50%", transform: "translateX(-50%)" });
+    const cleanup = () => menu.remove();
+    menu.addEventListener("click", (ev) => {
+      if (ev.target.closest(".snap-cancel")) { cleanup(); resolve(null); return; }
+      const item = ev.target.closest("[data-snap-idx]");
+      if (!item) return;
+      cleanup();
+      resolve(parseInt(item.dataset.snapIdx, 10));
+    });
+    document.addEventListener("click", function onOut(ev) {
+      if (!menu.contains(ev.target)) { cleanup(); resolve(null); document.removeEventListener("click", onOut); }
+    }, { capture: true, once: false });
+  });
+
+  if (choice === null || isNaN(choice)) return;
+  const snap = snaps[choice];
+
+  // Compute diff using the Rust backend
+  let diffed;
+  try {
+    diffed = await invoke("diff_documents", {
+      a: snap.content,
+      b: a.content,
+      granularity: "word",
+    });
+  } catch (err) {
+    showWlToast("Diff failed: " + err); return;
+  }
+
+  // Open result in a new unsaved tab
+  const diffName = `diff-${a.name}`;
+  const diffFile = newFile({ name: diffName, content: diffed });
+  state.files.push(diffFile);
+  state.openTabs.push(diffFile.id);
+  state.activeId = diffFile.id;
+  state.criticMode = "markup";
+  renderAll();
+  showWlToast(`Diff opened: ${snap.name} → current`);
+}
+
+// =====================================================================
+// CriticMarkup — per-change accept / reject + annotations panel
+// =====================================================================
+
+// Apply a single-change accept to the active file's source text.
+// Finds the token by its raw string (stored in _cmTokenMap during last render).
+function acceptChange(id) {
+  const a = activeFile();
+  const ta = document.getElementById("editor-area");
+  if (!a || !ta) return;
+  const info = _cmTokenMap.get(id);
+  if (!info) return;
+  const { type, full, text1, text2 } = info;
+  const replacement =
+    type === "ins"     ? text1 :
+    type === "del"     ? ""    :
+    type === "sub"     ? (text2 || "") :
+    type === "comment" ? ""    :
+    type === "hl"      ? text1 : full;
+  const idx = a.content.indexOf(full);
+  if (idx === -1) return;
+  const result = a.content.slice(0, idx) + replacement + a.content.slice(idx + full.length);
+  ta.value = result;
+  a.content = result;
+  a.dirty = true;
+  flushEdit(ta);
+}
+
+// Apply a single-change reject to the active file's source text.
+function rejectChange(id) {
+  const a = activeFile();
+  const ta = document.getElementById("editor-area");
+  if (!a || !ta) return;
+  const info = _cmTokenMap.get(id);
+  if (!info) return;
+  const { type, full, text1 } = info;
+  const replacement =
+    type === "ins"     ? ""    :
+    type === "del"     ? text1 :
+    type === "sub"     ? text1 :
+    type === "comment" ? ""    :
+    type === "hl"      ? text1 : full;
+  const idx = a.content.indexOf(full);
+  if (idx === -1) return;
+  const result = a.content.slice(0, idx) + replacement + a.content.slice(idx + full.length);
+  ta.value = result;
+  a.content = result;
+  a.dirty = true;
+  flushEdit(ta);
+}
+
+// Extract all CM tokens from src and return an ordered array of annotation objects.
+function buildAnnotationsList(src) {
+  if (!src || !hasCriticMarkup(src)) return [];
+  const items = [];
+  let id = 0;
+  const re = new RegExp(_CM_RE.source, "g");
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    const full = m[0];
+    if (full[0] === "`") continue;
+    let mm;
+    if ((mm = full.match(/^\{\+\+([\s\S]*?)\+\+\}$/)))
+      items.push({ id: ++id, type: "ins", text: mm[1], full });
+    else if ((mm = full.match(/^\{--([\s\S]*?)--\}$/)))
+      items.push({ id: ++id, type: "del", text: mm[1], full });
+    else if ((mm = full.match(/^\{~~([\s\S]*?)~>([\s\S]*?)~~\}$/)))
+      items.push({ id: ++id, type: "sub", text: mm[1], text2: mm[2], full });
+    else if ((mm = full.match(/^\{>>([\s\S]*?)<<\}$/)))
+      items.push({ id: ++id, type: "comment", text: mm[1].trim(), full });
+    else if ((mm = full.match(/^\{==([\s\S]*?)==\}$/)))
+      items.push({ id: ++id, type: "hl", text: mm[1], full });
+  }
+  return items;
+}
+
+const _ANN_LABELS = { ins: "Insert", del: "Delete", sub: "Substitute", comment: "Comment", hl: "Highlight" };
+const _ANN_CLASS  = { ins: "ann-ins", del: "ann-del", sub: "ann-sub", comment: "ann-comment", hl: "ann-hl" };
+
+function renderAnnotations() {
+  if (!els.annotations) return;
+  const a = activeFile();
+  if (!a || !state.settings.showAnnotations || !hasCriticMarkup(a.content)) {
+    els.annotations.innerHTML = "";
+    return;
+  }
+  const items = buildAnnotationsList(a.content);
+  if (!items.length) { els.annotations.innerHTML = ""; return; }
+
+  const inMarkup = state.criticMode === "markup";
+  const rows = items.map(it => {
+    const label = _ANN_LABELS[it.type] || it.type;
+    const cls   = _ANN_CLASS[it.type] || "";
+    const snippet = (it.text || "").slice(0, 60) + ((it.text || "").length > 60 ? "…" : "");
+    const snippet2 = it.text2 ? ` → ${(it.text2 || "").slice(0, 40)}` : "";
+    const canChange = it.type !== "hl";
+    const actions = canChange && inMarkup ? `
+      <div class="ann-actions">
+        <button class="ann-btn ann-accept" data-ann-id="${it.id}" title="Accept this change">✓</button>
+        <button class="ann-btn ann-reject" data-ann-id="${it.id}" title="Reject this change">✗</button>
+      </div>` : "";
+    return `
+      <div class="ann-item" data-ann-scroll="${it.id}">
+        <span class="ann-badge ${cls}">${label}</span>
+        <span class="ann-text">${escapeHtml(snippet)}${escapeHtml(snippet2)}</span>
+        ${actions}
+      </div>`;
+  }).join("");
+
+  els.annotations.innerHTML = `
+    <div class="ann-resizer" id="ann-resizer" title="Drag to resize"></div>
+    <div class="ann-title">Annotations <span class="ann-count">${items.length}</span></div>
+    <div class="ann-list">${rows}</div>
+    <div class="ann-foot">
+      <button class="ghost-btn" id="ann-accept-all-btn">Accept all</button>
+      <button class="ghost-btn" id="ann-reject-all-btn">Reject all</button>
+    </div>`;
+
+  const annAccAll = document.getElementById("ann-accept-all-btn");
+  if (annAccAll) annAccAll.onclick = () => applyToActiveContent(criticAcceptAll);
+  const annRejAll = document.getElementById("ann-reject-all-btn");
+  if (annRejAll) annRejAll.onclick = () => applyToActiveContent(criticRejectAll);
+}
+
+// Delegated click handler for per-item accept/reject in the annotations panel.
+// Wired once after DOM creation.
+function wireAnnotationsPanel() {
+  els.annotations.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-ann-id]");
+    if (!btn) return;
+    const id = parseInt(btn.dataset.annId, 10);
+    if (btn.classList.contains("ann-accept")) acceptChange(id);
+    else if (btn.classList.contains("ann-reject")) rejectChange(id);
+  });
+  // Click on ann-item scrolls preview to that element
+  els.annotations.addEventListener("click", (e) => {
+    if (e.target.closest("[data-ann-id]")) return; // button handled above
+    const item = e.target.closest("[data-ann-scroll]");
+    if (!item) return;
+    const id = item.dataset.annScroll;
+    const el = document.querySelector(`.reader-inner [data-cm-id="${id}"]`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+}
+
+// =====================================================================
 // Document statistics popup
 // =====================================================================
 
@@ -4126,6 +4720,93 @@ function sortSelectedLines() {
   flushEdit(ta);
 }
 
+async function formatDocument() {
+  const ta = document.getElementById("editor-area");
+  if (!ta) {
+    showWlToast("Switch to Edit or Split mode to format.");
+    return;
+  }
+  if (typeof prettier === "undefined" || !window.prettierPlugins?.markdown) {
+    showWlToast("Prettier did not load — check the browser console.");
+    return;
+  }
+  showWlToast("Formatting…");
+  try {
+    // Pass 1: markdown structure (headings, lists, blank lines, inline syntax)
+    let result = await prettier.format(ta.value, {
+      parser: "markdown",
+      plugins: [window.prettierPlugins.markdown],
+      proseWrap: "preserve",
+    });
+    // Pass 2: format each HTML block with the HTML plugin standalone —
+    // the markdown plugin's embedder does not honour htmlWhitespaceSensitivity
+    // so we do it ourselves, block by block.
+    if (window.prettierPlugins?.html) {
+      result = await formatHtmlBlocksInMarkdown(result);
+    }
+    if (result === ta.value) {
+      showWlToast("Already clean.");
+      return;
+    }
+    ta.setSelectionRange(0, ta.value.length);
+    document.execCommand("insertText", false, result);
+    if (ta.value !== result) {
+      ta.value = result;
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    flushEdit(ta);
+    showWlToast("Document formatted.");
+  } catch (err) {
+    showWlToast("Prettier error — see browser console.");
+    console.error("formatDocument:", err);
+  }
+}
+
+async function formatHtmlBlocksInMarkdown(src) {
+  const lines = src.split("\n");
+  const out = [];
+  let i = 0;
+  let inFence = false;
+  let fenceChar = "";
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Track fenced code blocks so we ignore HTML-looking lines inside them
+    const fenceMatch = line.match(/^(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      if (!inFence) { inFence = true; fenceChar = fenceMatch[1][0]; }
+      else if (fenceMatch[1][0] === fenceChar) { inFence = false; }
+      out.push(line); i++; continue;
+    }
+    if (inFence) { out.push(line); i++; continue; }
+
+    // CommonMark type-6 HTML block: starts with a block-level tag at column 0–3
+    if (/^[ ]{0,3}<[A-Za-z]/.test(line)) {
+      const block = [];
+      while (i < lines.length && lines[i].trim() !== "") {
+        block.push(lines[i]);
+        i++;
+      }
+      try {
+        const formatted = await prettier.format(block.join("\n"), {
+          parser: "html",
+          plugins: [window.prettierPlugins.html],
+          htmlWhitespaceSensitivity: "ignore",
+          printWidth: 10000,
+          singleAttributePerLine: true,
+        });
+        out.push(formatted.trimEnd());
+      } catch {
+        out.push(block.join("\n"));
+      }
+    } else {
+      out.push(line); i++;
+    }
+  }
+  return out.join("\n");
+}
+
 // Status-bar click handlers (delegated through els.app's existing click listener).
 // Note: word-count click delegates to `showDocStats` (main's richer popup with
 // Flesch reading ease, unique word count, etc.). Writing-stats mode lives only
@@ -4244,8 +4925,8 @@ function renderSettings() {
       <input id="settings-search-input" type="text" placeholder="Search settings…" autocomplete="off" spellcheck="false" value="${esc(state.__settingsQuery || "")}"/>
       ${state.__settingsQuery ? `<button class="icon-btn" id="settings-search-clear" title="Clear" aria-label="Clear search">${icon("x", 12)}</button>` : ""}
     </div>
-    <div class="tweak-section">
-      <div class="tweak-section-title">Appearance</div>
+    <details class="tweak-section" open>
+      <summary class="tweak-section-title">Appearance</summary>
       ${row("Theme", TOOLTIPS.theme, `
         <select class="tweak-select" data-tk="theme" title="${esc(TOOLTIPS.theme)}">
           ${THEMES.map(x => `<option value="${x.id}"${x.id === t.theme ? " selected" : ""}>${x.label} — ${x.mood}</option>`).join("")}
@@ -4267,10 +4948,10 @@ function renderSettings() {
           ${t.customAccent ? `<button class="icon-btn" data-clear-accent title="Clear custom accent">${icon("x")}</button>` : ""}
         </div>
       `)}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Theme preview</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Theme preview</summary>
       <div class="hint">Live sample of every surface affected by the active theme + accent. Anything that looks wrong here will look wrong in real documents.</div>
       <div class="theme-preview md reader-inner">
         <h2>Heading 2 — section</h2>
@@ -4291,10 +4972,10 @@ function renderSettings() {
           <div class="callout-body"><p>Callouts carry their hue through the active theme.</p></div>
         </div>
       </div>
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Saved themes</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Saved themes</summary>
       <div class="hint">Save the current theme + accent combination under a name so you can recall it instantly.</div>
       ${(t.savedThemes || []).length > 0 ? `
         <div class="saved-theme-list">
@@ -4308,10 +4989,10 @@ function renderSettings() {
         </div>
       ` : `<div class="cmd-empty">No saved themes yet.</div>`}
       <button class="ghost-btn" id="btn-save-theme">${icon("bookmark", 12)} Save current as…</button>
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Custom theme</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Custom theme</summary>
       <div class="hint">Override individual colours. Any value left blank inherits from <em>${THEMES.find(x => x.id === t.theme)?.label || "the chosen theme"}</em>.</div>
       <div class="theme-grid">
         ${themeKeys.map(([k, label]) => {
@@ -4330,10 +5011,10 @@ function renderSettings() {
         }).join("")}
         ${Object.keys(t.customTheme).length ? `<button class="ghost-btn" id="reset-theme">Reset all overrides</button>` : ""}
       </div>
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Typography</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Typography</summary>
       ${row("Body font", TOOLTIPS.bodyFont, `
         <select class="tweak-select" data-tk="bodyFont" title="${esc(TOOLTIPS.bodyFont)}">
           ${bodyFonts.map(f => `<option value="${f.id}"${f.id === t.bodyFont ? " selected" : ""}>${f.label}</option>`).join("")}
@@ -4377,10 +5058,10 @@ function renderSettings() {
         <input class="tweak-slider" type="range" min="0" max="2.2" step="0.05" value="${t.editorLineHeight}" data-tk="editorLineHeight" title="0 = follow body line height"/>
       `)}
       ${toggleRow("Code ligatures", "codeLigatures", t.codeLigatures, "Enable contextual ligatures (=>, ->, ==, !==) in code and the editor textarea — requires a code font that ships them.")}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Layout</div>
+    <details class="tweak-section" open>
+      <summary class="tweak-section-title">Layout</summary>
       ${row(`Content width <span class="val">${t.contentWidth}px</span>`, TOOLTIPS.contentWidth, `
         <input class="tweak-slider" type="range" min="520" max="1200" step="10" value="${t.contentWidth}" data-tk="contentWidth" title="${esc(TOOLTIPS.contentWidth)}"/>
       `)}
@@ -4393,16 +5074,19 @@ function renderSettings() {
       ${toggleRow("Outline",  "showOutline", t.showOutline, TOOLTIPS.showOutline)}
       ${toggleRow("Show chrome", "showChrome", t.showChrome, TOOLTIPS.showChrome)}
       ${toggleRow("Line numbers (editor)", "showGutter", t.showGutter, TOOLTIPS.showGutter)}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Behaviour</div>
+    <details class="tweak-section" open>
+      <summary class="tweak-section-title">Behaviour</summary>
       ${toggleRow("Auto-save",       "autoSave",    t.autoSave,   TOOLTIPS.autoSave)}
       ${toggleRow("Typewriter mode", "typewriter",  t.typewriter, TOOLTIPS.typewriter)}
       ${toggleRow("Focus mode", "focusMode", t.focusMode, TOOLTIPS.focusMode)}
       ${toggleRow("Auto-pair delimiters", "autopair", t.autopair, TOOLTIPS.autopair)}
       ${toggleRow("Smart punctuation", "smartPunctuation", t.smartPunctuation, TOOLTIPS.smartPunctuation)}
       ${toggleRow("Browser spell check", "spellcheck", t.spellcheck, TOOLTIPS.spellcheck)}
+      ${row("Custom dictionary", "Words to add to the spell-check dictionary, one per line. Requires spell check to be enabled.", `
+        <textarea class="tweak-input spell-words-input" data-tk="spellcheckWords" rows="4" placeholder="word&#10;another-word">${escapeHtml(t.spellcheckWords || "")}</textarea>
+      `)}
       ${toggleRow("Word wrap", "wordWrap", t.wordWrap !== false, TOOLTIPS.wordWrap)}
       ${toggleRow("Vim mode", "vimMode", t.vimMode, "Modal editing: Normal, Insert, and Visual modes with standard vim keybindings.")}
       ${toggleRow("Scroll sync (split)", "scrollSync", t.scrollSync, TOOLTIPS.scrollSync)}
@@ -4413,10 +5097,10 @@ function renderSettings() {
         <input class="tweak-input word-goal-input" type="number" min="0" max="1000000" step="100"
           value="${t.wordGoal || 0}" placeholder="0 = off" data-tk="wordGoal"/>
       `)}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Prose checker</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Prose checker</summary>
       <div class="hint">Spelling and rule-based style checks. Pure-local, no AI involved. Right-click (or <kbd>Alt</kbd>+<kbd>Enter</kbd>) on an underlined word for suggestions and to add it to the document's terminology list.</div>
       ${toggleRow("Enable prose checker", "proseEnabled", t.proseEnabled, "Master switch. Turning this off hides all spell-check and style underlines.")}
       ${toggleProseRule("Spelling", "spell", t.proseChecks?.spell !== false, "Custom spell checker (en-GB, nspell). Separate from the browser spell-check above — both can run independently. Words in the document's terminology bypass this check.")}
@@ -4424,37 +5108,49 @@ function renderSettings() {
       ${toggleProseRule("Indefinite articles", "article", t.proseChecks?.article !== false, "\"a apple\" / \"an cat\". Heuristic; mostly right.")}
       ${toggleProseRule("Banned words", "banned", t.proseChecks?.banned !== false, "Flag words listed under <code>terminology-banned</code> in the document frontmatter.")}
       ${toggleProseRule("Whitespace", "whitespace", t.proseChecks?.whitespace !== false, "Multiple consecutive spaces.")}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">AI</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Review</summary>
+      <div class="hint">CriticMarkup tracks insertions, deletions, substitutions and comments in plain text. Interoperable with nvUltra, MultiMarkdown, Obsidian.</div>
+      ${row("Reviewer name", TOOLTIPS.reviewerName, `
+        <input class="tweak-input" type="text" data-tk="reviewerName"
+          value="${esc(t.reviewerName || "")}" placeholder="e.g. Alice"
+          title="${esc(TOOLTIPS.reviewerName)}"/>
+      `)}
+      ${toggleRow("Default to markup view", "criticAutoMarkup", t.criticAutoMarkup, TOOLTIPS.criticAutoMarkup)}
+      ${toggleRow("Show annotations panel", "showAnnotations", t.showAnnotations, TOOLTIPS.showAnnotations)}
+    </details>
+
+    <details class="tweak-section">
+      <summary class="tweak-section-title">AI</summary>
       <div class="hint">AI features (local + remote models, providers) have their own dedicated panel — click <button class="link-btn" id="open-llm-from-settings">Open AI settings</button> or use the ${icon("sparkles", 12)} button in the toolbar.</div>
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Snippets</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Snippets</summary>
       <div class="hint">Type a trigger word then <kbd>Space</kbd> to expand it. Placeholders: <code>\${date}</code>, <code>\${time}</code>, <code>\${file.name}</code>, <code>\${selection}</code>.</div>
       ${renderSnippetsList()}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Custom commands</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Custom commands</summary>
       <div class="hint">Press <kbd>Ctrl</kbd>+<kbd>P</kbd> to open the palette. Add your own commands here — placeholders <code>\${date}</code>, <code>\${time}</code>, <code>\${file.name}</code>, <code>\${file.path}</code>, <code>\${selection}</code> are substituted at run time.</div>
       ${renderCommandsList()}
       ${renderCommandEditor()}
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Settings</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Settings</summary>
       <div class="settings-actions">
         <button class="ghost-btn" id="btn-export-settings" title="Save your settings as a JSON file">${icon("save", 12)} Export…</button>
         <button class="ghost-btn" id="btn-import-settings" title="Load settings from a JSON file">${icon("folder-open", 12)} Import…</button>
         <button class="ghost-btn" id="btn-reset-settings" title="Reset all customisation to defaults">${icon("x", 12)} Reset all</button>
       </div>
-    </div>
+    </details>
 
-    <div class="tweak-section">
-      <div class="tweak-section-title">Support simple-mark</div>
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Support simple-mark</summary>
       <div class="hint">simple-mark is free and open source. If it saves you time, a coffee or a sponsor goes a long way.</div>
       <div class="support-links">
         <button class="support-btn kofi-btn" data-open-url="https://ko-fi.com/TODO" title="Buy me a coffee on Ko-fi">
@@ -4464,7 +5160,7 @@ function renderSettings() {
           ${icon("heart", 13)} GitHub Sponsors
         </button>
       </div>
-    </div>
+    </details>
   `;
   applySettingsFilter();
   wireSettingsSearchInput();
@@ -4526,6 +5222,7 @@ function applySettingsFilter() {
       if (match) anyVisible = true;
     });
     section.style.display = anyVisible ? "" : "none";
+    if (anyVisible && section.open === false) section.open = true;
   });
 }
 
@@ -4732,6 +5429,7 @@ function renderAll() {
   renderSidebar();
   renderContent();
   renderOutline();
+  renderAnnotations();
   renderStatus();
   renderSettings();
 }
@@ -4924,6 +5622,8 @@ document.getElementById("btn-share-close").onclick = () => toggleShare(false);
 els.shareOverlay.onclick = () => toggleShare(false);
 document.getElementById("btn-sidebar").onclick = () => setTweak("showSidebar", !state.settings.showSidebar);
 document.getElementById("btn-outline").onclick = () => setTweak("showOutline", !state.settings.showOutline);
+document.getElementById("btn-cm-toggle").onclick = () => toggleCriticMode();
+document.getElementById("btn-annotations").onclick = () => setTweak("showAnnotations", !state.settings.showAnnotations);
 document.getElementById("btn-find").onclick = () => toggleFind();
 document.getElementById("btn-find-close").onclick = () => toggleFind(false);
 document.getElementById("btn-find-prev").onclick = () => findNext(true);
@@ -4992,9 +5692,9 @@ document.getElementById("btn-open").onclick = () => openFileDialog();
 document.getElementById("btn-save").onclick = () => saveActive();
 document.getElementById("btn-newtab").onclick = () => createBlank();
 
-// ---------- Resizers (sidebar / outline / split divider) ----------
+// ---------- Resizers (sidebar / outline / annotations / split divider) ----------
 (function setupResizers() {
-  let active = null;            // "sidebar" | "outline" | "split"
+  let active = null;            // "sidebar" | "outline" | "annotations" | "split"
   let startX = 0;
   let startWidth = 0;
   let startRatio = 0;
@@ -5011,6 +5711,10 @@ document.getElementById("btn-newtab").onclick = () => createBlank();
       const w = Math.max(160, Math.min(560, startWidth - dx));
       document.documentElement.style.setProperty("--outline-width", w + "px");
       state.settings.outlineWidth = w;
+    } else if (active === "annotations") {
+      const w = Math.max(160, Math.min(420, startWidth - dx));
+      document.documentElement.style.setProperty("--annotations-width", w + "px");
+      state.settings.annotationsWidth = w;
     } else if (active === "split" && splitRect) {
       const ratio = Math.max(0.15, Math.min(0.85, (e.clientX - splitRect.left) / splitRect.width));
       document.documentElement.style.setProperty("--split-left", ratio.toFixed(4));
@@ -5023,8 +5727,9 @@ document.getElementById("btn-newtab").onclick = () => createBlank();
     document.body.classList.remove("dragging-resizer");
     els.sidebar.classList.remove("dragging");
     els.outline.classList.remove("dragging");
-    document.querySelectorAll(".split.dragging, .split .divider.dragging, .sb-resizer.dragging, .outline-resizer.dragging")
+    document.querySelectorAll(".split.dragging, .split .divider.dragging, .sb-resizer.dragging, .outline-resizer.dragging, .ann-resizer.dragging")
       .forEach(el => el.classList.remove("dragging"));
+    els.annotations.classList.remove("dragging");
     active = null; splitRect = null;
     window.removeEventListener("mousemove", onMove);
     window.removeEventListener("mouseup",   onUp);
@@ -5054,6 +5759,19 @@ document.getElementById("btn-newtab").onclick = () => createBlank();
       startWidth = els.outline.getBoundingClientRect().width;
       ob.classList.add("dragging");
       els.outline.classList.add("dragging");
+      document.body.classList.add("dragging-resizer");
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup",   onUp);
+      e.preventDefault();
+      return;
+    }
+    const ab = e.target.closest && e.target.closest("#ann-resizer");
+    if (ab) {
+      active = "annotations";
+      startX = e.clientX;
+      startWidth = els.annotations.getBoundingClientRect().width;
+      ab.classList.add("dragging");
+      els.annotations.classList.add("dragging");
       document.body.classList.add("dragging-resizer");
       window.addEventListener("mousemove", onMove);
       window.addEventListener("mouseup",   onUp);
@@ -5145,6 +5863,11 @@ els.settingsBody.addEventListener("input", (e) => {
   } else if (el.type === "number") {
     const val = Math.max(0, parseInt(el.value, 10) || 0);
     setTweak(k, val);
+  } else if (el.tagName === "TEXTAREA") {
+    // Avoid renderSettings() (loses focus); just persist and apply without re-render.
+    state.settings[k] = el.value;
+    saveSettings();
+    applySettings();
   }
 });
 
@@ -5317,6 +6040,33 @@ els.content.addEventListener("click", (e) => {
   if (e.target.closest("#empty-new")) createBlank();
 });
 
+// CriticMarkup per-change accept/reject action bars in the preview.
+// Delegated on els.content so it survives re-renders.
+els.content.addEventListener("mouseover", (e) => {
+  if (state.criticMode !== "markup") return;
+  const el = e.target.closest("[data-cm-id]");
+  if (!el || el.querySelector(".cm-action-bar")) return;
+  const id = parseInt(el.dataset.cmId, 10);
+  const info = _cmTokenMap.get(id);
+  if (!info || info.type === "hl") return;
+  const bar = document.createElement("span");
+  bar.className = "cm-action-bar";
+  bar.innerHTML = `<button class="cm-accept-btn" title="Accept">&#10003;</button><button class="cm-reject-btn" title="Reject">&#10007;</button>`;
+  bar.querySelector(".cm-accept-btn").addEventListener("click", (ev) => { ev.stopPropagation(); acceptChange(id); });
+  bar.querySelector(".cm-reject-btn").addEventListener("click", (ev) => { ev.stopPropagation(); rejectChange(id); });
+  el.appendChild(bar);
+});
+els.content.addEventListener("mouseout", (e) => {
+  const el = e.target.closest("[data-cm-id]");
+  if (!el) return;
+  if (!el.contains(e.relatedTarget)) {
+    const bar = el.querySelector(".cm-action-bar");
+    if (bar) bar.remove();
+  }
+});
+
+wireAnnotationsPanel();
+
 // Editor input — preserve focus, only update preview + outline + status.
 els.content.addEventListener("input", (e) => {
   if (e.target.id !== "editor-area") return;
@@ -5367,7 +6117,7 @@ function _lensRescanPeeled(seg) {
   if (!pre) return;
   const src = pre.innerText.replace(/\r\n/g, "\n").replace(/\n$/, "");
   const segs = parseLensSegments(src);
-  const ok = segs.length === 1 && segs[0].type === "html";
+  const ok = segs.length === 1 && (segs[0].type === "html" || segs[0].type === "code" || segs[0].type === "math");
   const next = ok ? "1" : "broken";
   if (state !== next) {
     seg.dataset.peeled = next;
@@ -5549,8 +6299,10 @@ els.content.addEventListener("keydown", (e) => {
   const after = ta.value[end] || "";
   const before = ta.value[start - 1] || "";
 
-  const PAIRS = { "[": "]", "(": ")", "{": "}", "`": "`", "*": "*", "_": "_", "~": "~", '"': '"', "'": "'" };
+  const PAIRS = { "[": "]", "(": ")", "{": "}", "`": "`", "*": "*", "_": "_", "~": "~", '"': '"', "'": "'", "$": "$" };
   const CLOSE_SKIP = new Set([")", "`", "}", "]", '"', "'"]);
+  // Keys that only wrap an existing selection; no bare autopair when caret is alone.
+  const SELECTION_ONLY = new Set(["$"]);
 
   if (e.key === "Backspace" && !hasSelection) {
     const ch = ta.value[start - 1];
@@ -5615,6 +6367,8 @@ els.content.addEventListener("keydown", (e) => {
       return;
     }
   }
+
+  if (SELECTION_ONLY.has(e.key) && !hasSelection) return;
 
   e.preventDefault();
   if (hasSelection) {
@@ -5924,7 +6678,8 @@ els.content.addEventListener("keydown", (e) => {
   e.preventDefault();
   const wordStart = pos - trigger.length;
   ta.setSelectionRange(wordStart, pos);
-  const expanded = interpolate(snip.body) + " ";
+  let expanded;
+  try { expanded = interpolate(snip.body) + " "; } catch { return; }
   document.execCommand("insertText", false, expanded);
   flushEdit(ta);
 });
@@ -6497,8 +7252,9 @@ const SHORTCUTS = [
   { combo: "Mod+2",         cmdId: "split",          label: "Mode: Split",            run: () => setMode("split") },
   { combo: "Mod+3",         cmdId: "edit",           label: "Mode: Edit",             run: () => setMode("edit") },
   { combo: "Mod+4",         cmdId: "lens",           label: "Mode: Lens",             run: () => setMode("lens") },
-  { combo: "Mod+B",         cmdId: "fmt-bold",        label: "Bold",                   run: () => wrapSelection("**", "**") },
-  { combo: "Mod+Shift+B",   cmdId: "tog-sidebar",     label: "Toggle sidebar",          run: () => setTweak("showSidebar", !state.settings.showSidebar) },
+  { combo: "Mod+5",         cmdId: "review-mode",    label: "Mode: Review",           run: () => setMode("review") },
+  { combo: "Mod+B",         cmdId: "fmt-bold",       label: "Bold",                   run: () => wrapSelection("**", "**") },
+  { combo: "Mod+Shift+B",   cmdId: "tog-sidebar",    label: "Toggle sidebar",         run: () => setTweak("showSidebar", !state.settings.showSidebar) },
   { combo: "Mod+\\",        cmdId: "tog-outline",    label: "Toggle outline",         run: () => setTweak("showOutline", !state.settings.showOutline) },
   { combo: "Mod+/",         cmdId: "tog-chrome",     label: "Toggle chrome",          run: () => setTweak("showChrome",  !state.settings.showChrome) },
   { combo: "Mod+Shift+F",  cmdId: "tog-focus",      label: "Toggle focus mode",      run: () => setTweak("focusMode", !state.settings.focusMode) },
@@ -6516,6 +7272,7 @@ const SHORTCUTS = [
   { combo: "Mod+,",         cmdId: "settings",         label: "Settings panel",           run: () => toggleSettings() },
   { combo: "Mod+P",         cmdId: "print",          label: "Print / Export PDF",     run: () => printDocument() },
   { combo: "Mod+Shift+P",   cmdId: "palette",        label: "Command palette",        run: () => togglePalette() },
+  { combo: "Mod+.",         cmdId: "palette-dot",    label: "Command palette",        run: () => togglePalette() },
   { combo: "Mod+Shift+E",   cmdId: "switcher",       label: "Quick file switcher",    run: () => toggleSwitcher() },
   { combo: "Mod+Shift+L",   cmdId: "lint",           label: "Lint panel",             run: () => toggleLintPanel() },
   { combo: "Mod+Shift+G",   cmdId: "gsearch",        label: "Folder search",          run: () => toggleGSearch() },
@@ -6527,7 +7284,10 @@ const SHORTCUTS = [
   { combo: "Mod+Shift+Tab", cmdId: "tab-prev",       label: "Previous tab",           run: () => cycleTab(-1) },
   { combo: "Mod+I",         cmdId: "fmt-italic",     label: "Italic",                 run: () => wrapSelection("*", "*") },
   { combo: "Mod+Shift+D",   cmdId: "daily-note",     label: "Open daily note",        run: () => openDailyNote() },
-  { combo: "Alt+F",         cmdId: "focus-formatbar", label: "Focus formatting toolbar", run: () => focusFormatbar() },
+  { combo: "Alt+F",         cmdId: "focus-formatbar",    label: "Focus formatting toolbar",    run: () => focusFormatbar() },
+  { combo: "Mod+Shift+M",   cmdId: "critic-toggle",      label: "Toggle markup/clean view",    run: () => toggleCriticMode() },
+  { combo: "Ctrl+Shift+/",  cmdId: "critic-comment",     label: "Insert review comment",       run: () => insertCriticComment() },
+  { combo: "Mod+Shift+A",   cmdId: "tog-annotations",    label: "Toggle annotations panel",    run: () => setTweak("showAnnotations", !state.settings.showAnnotations) },
 ];
 
 function shortcutFor(cmdId) {
@@ -6662,10 +7422,16 @@ function setMode(m) {
   if (state.mode === m) return;
   saveScrollPos();
   state.mode = m;
+  // Review mode forces markup view and opens the annotations panel.
+  if (m === "review") {
+    state.criticMode = "markup";
+    if (!state.settings.showAnnotations) setTweak("showAnnotations", true);
+  }
   const a = activeFile();
   if (a && a.path) writeTabState(a, { mode: m });
   renderContent();
   renderTabs();
+  renderAnnotations();
   applySettings();
   attachScrollSync();
   applyTypewriter();
@@ -6691,6 +7457,11 @@ function setActive(id) {
         (st.mode === "view" || st.mode === "split" || st.mode === "edit")) {
       state.mode = st.mode;
     }
+  }
+  // If the newly active file contains CriticMarkup and the setting is on,
+  // default to markup view.
+  if (f && state.settings.criticAutoMarkup && hasCriticMarkup(f.content)) {
+    state.criticMode = "markup";
   }
   renderAll();
   watchActive();
@@ -7370,8 +8141,39 @@ function clearFindHighlights() {
 
 function jumpToHeading(id) {
   pushNavHistory();
+
+  if (state.mode === "lens") {
+    const a = activeFile();
+    if (!a) return;
+    const headings = extractHeadings(a.content);
+    const h = headings.find(x => x.id === id);
+    if (!h) return;
+    const lensArea = document.getElementById("lens-area");
+    if (!lensArea) return;
+    for (const seg of lensArea.children) {
+      const start = +seg.dataset.start;
+      const end = +seg.dataset.end;
+      if (h.line >= start && h.line <= end) {
+        seg.scrollIntoView({ block: "center", behavior: "smooth" });
+        break;
+      }
+    }
+    state.activeHeading = id;
+    renderOutline();
+    return;
+  }
+
   const el = document.querySelector(`.reader-inner [id="${cssEscape(id)}"]`);
-  if (!el) return;
+  if (!el) {
+    // No preview element (e.g. pure edit mode) — scroll editor to heading line.
+    const a = activeFile();
+    if (a) {
+      const headings = extractHeadings(a.content);
+      const h = headings.find(x => x.id === id);
+      if (h) jumpToLine(h.line + 1);
+    }
+    return;
+  }
   const reader = el.closest(".reader");
   if (!reader) return;
   const readerRect = reader.getBoundingClientRect();
@@ -7579,10 +8381,11 @@ const _STATIC_CMDS = [
     run: () => { const a = activeFile(); if (a && a.path) onExternalChange(a.path); } },
 
   // Modes
-  { id: "view",   label: "Mode: View (Ctrl+1)",   kw: "view read reader", run: () => setMode("view") },
-  { id: "split",  label: "Mode: Split (Ctrl+2)",  kw: "split side", run: () => setMode("split") },
-  { id: "edit",   label: "Mode: Edit (Ctrl+3)",   kw: "edit write", run: () => setMode("edit") },
-  { id: "lens",   label: "Mode: Lens (Ctrl+4)",   kw: "lens inline rendered html", run: () => setMode("lens") },
+  { id: "view",        label: "Mode: View (Ctrl+1)",         kw: "view read reader",          run: () => setMode("view") },
+  { id: "split",       label: "Mode: Split (Ctrl+2)",        kw: "split side",                run: () => setMode("split") },
+  { id: "edit",        label: "Mode: Edit (Ctrl+3)",         kw: "edit write",                run: () => setMode("edit") },
+  { id: "lens",        label: "Mode: Lens (Ctrl+4)",         kw: "lens inline rendered html", run: () => setMode("lens") },
+  { id: "review-mode", label: "Mode: Review (Ctrl+5)",       kw: "review markup track changes annotations", run: () => setMode("review") },
 
   // Panels
   { id: "tog-sidebar",   label: "Toggle: Sidebar (Ctrl+Shift+B)", kw: "sidebar files", run: () => setTweak("showSidebar", !state.settings.showSidebar) },
@@ -7658,10 +8461,21 @@ const _STATIC_CMDS = [
   { id: "daily-note",  label: "File: Open today's daily note", kw: "daily note today date journal", run: () => openDailyNote() },
   { id: "open-welcome", label: "Help: Open Welcome guide", kw: "welcome help guide tour intro readme", run: () => showWelcome() },
   { id: "fmt-table",   label: "Format: Align table columns",  kw: "table align format pretty", run: () => formatTable() },
+  { id: "fmt-document", label: "Format: Document (Prettier)", kw: "format prettier document beautify html css markdown", run: () => formatDocument() },
   { id: "renumber-list", label: "Edit: Renumber ordered list", kw: "list renumber fix numbers ordered", run: () => renumberList() },
   { id: "ins-toc",    label: "Insert: Table of Contents",    kw: "toc contents headings index", run: () => generateToc() },
   { id: "snap-save",  label: "Snapshot: Save named snapshot…", kw: "snapshot save version history backup", run: () => saveSnapshot() },
   { id: "snap-restore", label: "Snapshot: Restore snapshot…", kw: "snapshot restore version history", run: () => restoreSnapshot() },
+  { id: "snap-compare", label: "Snapshot: Compare to snapshot…", kw: "snapshot diff compare changes", run: () => compareToSnapshot() },
+  { id: "critic-toggle",      label: "Review: Toggle markup / clean view (Ctrl+Shift+M)", kw: "critic markup clean review track changes", run: () => toggleCriticMode() },
+  { id: "critic-comment",     label: "Review: Insert comment token (Ctrl+Shift+/)",       kw: "critic comment annotate review insert", run: () => insertCriticComment() },
+  { id: "tog-annotations",    label: "Review: Toggle annotations panel (Ctrl+Shift+A)",   kw: "annotations panel review comments tracked changes", run: () => setTweak("showAnnotations", !state.settings.showAnnotations) },
+  { id: "critic-accept-all",  label: "Review: Accept all changes",                    kw: "critic accept all resolve markup", run: () => applyToActiveContent(criticAcceptAll) },
+  { id: "critic-reject-all",  label: "Review: Reject all changes",                    kw: "critic reject all discard markup", run: () => applyToActiveContent(criticRejectAll) },
+  { id: "critic-markup",      label: "Review: Markup view (show changes)",             kw: "markup show tracked changes review", run: () => { state.criticMode = "markup"; schedulePreviewRender(); renderAll(); } },
+  { id: "critic-clean",       label: "Review: Clean view (accept all in preview)",     kw: "clean preview accepted view", run: () => { state.criticMode = "clean";  schedulePreviewRender(); renderAll(); } },
+  { id: "export-clean",       label: "Export: Clean copy (accept all changes)",        kw: "export save clean accepted markup review", run: () => exportClean() },
+  { id: "export-with-markup", label: "Export: Review copy (preserve markup tokens)",   kw: "export save markup review critic tokens", run: () => exportWithMarkup() },
   { id: "tog-wordwrap", label: "Toggle: Word wrap", kw: "word wrap line nowrap toggle", run: () => setTweak("wordWrap", !state.settings.wordWrap) },
   { id: "rename-file",  label: "File: Rename…", kw: "rename file move name",
     run: () => { if (state.activeId) renameFile(state.activeId); }
@@ -7719,7 +8533,9 @@ function allCommands() {
 
 function executeUserCommand(c) {
   if (c.kind === "wrap") {
-    wrapSelection(interpolate(c.prefix || ""), interpolate(c.suffix || ""));
+    let prefix, suffix;
+    try { prefix = interpolate(c.prefix || ""); suffix = interpolate(c.suffix || ""); } catch { return; }
+    wrapSelection(prefix, suffix);
   } else {
     // default: snippet
     insertAtCursor(c.text || "");
@@ -7750,24 +8566,28 @@ function interpolate(s) {
   const now = new Date();
   const pad = n => String(n).padStart(2, "0");
   const sel = getEditorSelection();
-  return String(s)
+  let result = String(s)
     .replace(/\$\{date\}/g, `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}`)
     .replace(/\$\{time\}/g, `${pad(now.getHours())}:${pad(now.getMinutes())}`)
     .replace(/\$\{file\.name\}/g, a ? a.name.replace(/\.\w+$/, "") : "")
     .replace(/\$\{file\.path\}/g, a ? (a.path || "") : "")
     .replace(/\$\{selection\}/g, sel)
     .replace(/\$\{selection\|([^}]*)\}/g, sel ? sel : "$1");
+  // ${input} / ${input:label} — prompt user at run time.
+  result = result.replace(/\$\{input(?::([^}]*))?\}/g, (_, label) => {
+    const val = window.prompt(label || "Enter value:");
+    if (val === null) throw new Error("cancelled");
+    return val;
+  });
+  return result;
 }
 
 function insertAtCursor(textRaw) {
   const ta = ensureEditorFocus();
   if (!ta) return;
-  const text = interpolate(textRaw);
-  const start = ta.selectionStart, end = ta.selectionEnd;
-  ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
-  const caret = start + text.length;
-  ta.setSelectionRange(caret, caret);
-  flushEdit(ta);
+  let text;
+  try { text = interpolate(textRaw); } catch { return; }
+  document.execCommand("insertText", false, text);
 }
 
 function wrapSelection(prefix, suffix) {
@@ -7782,9 +8602,9 @@ function wrapSelection(prefix, suffix) {
     const tail = value.slice(end - suffix.length, end);
     if (head === prefix && tail === suffix) {
       const inner = value.slice(start + prefix.length, end - suffix.length);
-      ta.value = value.slice(0, start) + inner + value.slice(end);
+      ta.setSelectionRange(start, end);
+      document.execCommand("insertText", false, inner);
       ta.setSelectionRange(start, start + inner.length);
-      flushEdit(ta);
       return;
     }
   }
@@ -7793,9 +8613,10 @@ function wrapSelection(prefix, suffix) {
     const head = value.slice(start - prefix.length, start);
     const tail = value.slice(end, end + suffix.length);
     if (head === prefix && tail === suffix) {
-      ta.value = value.slice(0, start - prefix.length) + value.slice(start, end) + value.slice(end + suffix.length);
-      ta.setSelectionRange(start - prefix.length, end - prefix.length);
-      flushEdit(ta);
+      const inner = value.slice(start, end);
+      ta.setSelectionRange(start - prefix.length, end + suffix.length);
+      document.execCommand("insertText", false, inner);
+      ta.setSelectionRange(start - prefix.length, start - prefix.length + inner.length);
       return;
     }
   }
@@ -7810,18 +8631,15 @@ function wrapSelection(prefix, suffix) {
 
   // 4. Empty selection: insert markers and place caret between them.
   if (start === end) {
-    const insert = prefix + suffix;
-    ta.value = value.slice(0, start) + insert + value.slice(end);
-    const caret = start + prefix.length;
-    ta.setSelectionRange(caret, caret);
-    flushEdit(ta);
+    ta.setSelectionRange(start, end);
+    document.execCommand("insertText", false, prefix + suffix);
+    ta.setSelectionRange(start + prefix.length, start + prefix.length);
     return;
   }
 
-  const out = prefix + sel + suffix;
-  ta.value = value.slice(0, start) + out + value.slice(end);
+  ta.setSelectionRange(start, end);
+  document.execCommand("insertText", false, prefix + sel + suffix);
   ta.setSelectionRange(start + prefix.length, start + prefix.length + sel.length);
-  flushEdit(ta);
 }
 
 function toggleLinePrefix(prefix) {
@@ -8524,9 +9342,10 @@ const BUILTIN_SKILLS = [
     kw: "grammar fix punctuation editor",
     builtIn: true,
     systemPrompt:
-      "You are a careful editor. Fix grammar, punctuation, and minor style issues " +
-      "while preserving the author's voice and every piece of markdown formatting " +
-      "(headings, lists, links, emphasis, citations). Return only the corrected text.",
+      "You are a careful copy editor. Fix grammar, punctuation, and minor style issues " +
+      "while preserving the author's voice and all markdown formatting " +
+      "(headings, lists, links, emphasis, code spans, citations). " +
+      "Output ONLY the corrected text — no preamble, no explanation, no trailing commentary.",
     userPromptTemplate: "Correct the following:\n\n{{input}}",
   },
   {
@@ -8535,9 +9354,15 @@ const BUILTIN_SKILLS = [
     kw: "enrich html css style passthrough",
     builtIn: true,
     systemPrompt:
-      "You are an expert at writing semantic HTML/CSS to enhance markdown content. " +
-      "Return only the HTML; no commentary, no fences, no explanation.",
-    userPromptTemplate: "Rewrite the following markdown region as styled HTML:\n\n{{input}}",
+      "You are an HTML formatter for a markdown editor. " +
+      "Convert the given text into ONE self-contained HTML block using semantic elements: " +
+      "<figure>, <figcaption>, <aside>, <details>/<summary>, <dl>/<dt>/<dd>, " +
+      "<table>/<thead>/<tbody>/<tr>/<th>/<td>, <blockquote>, <ul>/<ol>/<li>, or <p>. " +
+      "Add inline styles only when they materially improve readability. " +
+      "Do NOT wrap in <html>, <body>, <head>, or any document-level tags. " +
+      "Output ONLY the HTML fragment. Stop immediately after the final closing tag — " +
+      "no explanation, no markdown fences, no text after the closing tag.",
+    userPromptTemplate: "Convert the following to a single HTML block:\n\n{{input}}",
   },
   {
     id: "consistency",
@@ -8545,9 +9370,10 @@ const BUILTIN_SKILLS = [
     kw: "consistency acronym terminology capitalisation",
     builtIn: true,
     systemPrompt:
-      "You are a careful editor focused on consistency. Normalise capitalisation " +
-      "of acronyms, terminology, and proper nouns across the passage. Do not change " +
-      "meaning. Preserve all markdown formatting. Return only the corrected text.",
+      "You are a copy editor focused on consistency. Normalise capitalisation of acronyms, " +
+      "terminology, and proper nouns across the passage. Preserve meaning and all markdown " +
+      "formatting. Make no other changes. " +
+      "Output ONLY the corrected text — no preamble, no explanation.",
     userPromptTemplate: "Normalise the following:\n\n{{input}}",
   },
   {
@@ -8626,9 +9452,12 @@ async function initLlm() {
     delete state.settings.llmModel;
     saveSettings();
   }
-  // Surface sparkles button when feature is compiled in.
+  // Surface sparkles button when feature is compiled in; remove it entirely when not.
   const btn = document.getElementById("btn-llm-settings");
-  if (btn) btn.hidden = !state.llm.feature_enabled;
+  if (btn) {
+    if (state.llm.feature_enabled) btn.hidden = false;
+    else btn.remove();
+  }
   renderStatus();
   if (state.llmSettingsOpen) renderLlmSettings();
 }
@@ -8694,7 +9523,7 @@ function buildProviderPayload() {
   return null;
 }
 
-function setActive(providerId, modelId) {
+function setActiveLlm(providerId, modelId) {
   state.settings.llmActive = { providerId, modelId };
   saveSettings();
   renderStatus();
@@ -8709,7 +9538,7 @@ function addProvider(p) {
   const firstModel = entry.kind === "local-custom"
     ? entry.repo + "/" + entry.file
     : (entry.models && entry.models[0]) || entry.model || "";
-  setActive(id, firstModel);
+  setActiveLlm(id, firstModel);
 }
 
 function removeProvider(id) {
@@ -8797,6 +9626,8 @@ async function runLlmAction(skillId) {
   }
 
   const userMsg = skill.userPromptTemplate.replace("{{input}}", input);
+  // Budget: generous enough not to truncate, capped so small models don't run forever.
+  const maxTokens = Math.min(2048, Math.max(512, input.length));
 
   _llmActive.skill        = skill;
   _llmActive.textarea     = ta;
@@ -8812,7 +9643,8 @@ async function runLlmAction(skillId) {
 
   try {
     _llmActive.streamId = await invoke("llm_run_action", {
-      args: { label: skill.label, system: skill.systemPrompt, user: userMsg, provider },
+      args: { label: skill.label, system: skill.systemPrompt, user: userMsg, provider,
+              maxTokens },
     });
   } catch (err) {
     setLlmPanelError(String(err));
@@ -8844,10 +9676,11 @@ async function refineLlmAction(refineText) {
   document.getElementById("llm-refine").disabled = true;
   document.getElementById("llm-refine").value    = "";
 
+  const maxTokens = Math.min(2048, Math.max(512, input.length));
   try {
     _llmActive.streamId = await invoke("llm_run_action", {
       args: { label: skill.label, system: skill.systemPrompt, user: userMsg, provider,
-              priorAssistant: prior, refine: refineText },
+              priorAssistant: prior, refine: refineText, maxTokens },
     });
   } catch (err) {
     setLlmPanelError(String(err));
@@ -9475,7 +10308,7 @@ async function testProviderConnection() {
       renderLlmSettings();
     } else if (e.target.id === "llm-active-select") {
       const [providerId, modelId] = e.target.value.split("::");
-      setActive(providerId, modelId);
+      setActiveLlm(providerId, modelId);
     } else if (e.target.id === "llm-add-kind") {
       state.__llmEditing = { ...(state.__llmEditing || {}), kind: e.target.value };
       renderLlmSettings();
@@ -10095,6 +10928,24 @@ function hlInline(text) {
       if (end !== -1) {
         out += `<span class="sh-strike">${hlEsc(text.slice(i, end + 2))}</span>`;
         i = end + 2; continue;
+      }
+    }
+
+    // CriticMarkup tokens: {++ --} {-- --} {>> <<} {== ==} {~~ ~~}
+    if (ch === "{" && i + 1 < len) {
+      const n = text[i+1];
+      let cls = "", close = "";
+      if (n === "+" && text[i+2] === "+")      { cls = "hl-cm-ins";     close = "++}"; }
+      else if (n === "-" && text[i+2] === "-") { cls = "hl-cm-del";     close = "--}"; }
+      else if (n === ">" && text[i+2] === ">") { cls = "hl-cm-comment"; close = "<<}"; }
+      else if (n === "=" && text[i+2] === "=") { cls = "hl-cm-hl";      close = "==}"; }
+      else if (n === "~" && text[i+2] === "~") { cls = "hl-cm-sub";     close = "~~}"; }
+      if (cls) {
+        const end = text.indexOf(close, i + 3);
+        if (end !== -1) {
+          out += `<span class="${cls}">${hlEsc(text.slice(i, end + close.length))}</span>`;
+          i = end + close.length; continue;
+        }
       }
     }
 
