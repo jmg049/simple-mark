@@ -1,3 +1,4 @@
+mod diff;
 mod llm;
 
 use std::path::{Path, PathBuf};
@@ -879,6 +880,19 @@ fn read_welcome() -> &'static str {
     include_str!("../Welcome.md")
 }
 
+/// Diff two documents and return a CriticMarkup-annotated string.
+///
+/// `granularity` is "word" (default), "line", or "char".
+/// The result uses CriticMarkup tokens so it can be rendered and resolved
+/// in the editor using the existing annotation machinery.
+#[tauri::command]
+fn diff_documents(a: String, b: String, granularity: String) -> String {
+    let g = diff::Granularity::from_str(&granularity);
+    let differ = diff::MyersDiffer;
+    let edits = differ.diff(&a, &b, g);
+    diff::edits_to_critic(&edits)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -887,6 +901,7 @@ pub fn run() {
         .manage(WatcherState::default())
         .manage(llm::LlmState::default())
         .invoke_handler(tauri::generate_handler![
+            diff_documents,
             open_file_at,
             pick_and_open,
             save_file,

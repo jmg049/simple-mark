@@ -14,6 +14,32 @@ All notable changes to this project will be documented in this file.
 - Editor: typing an opening bracket/quote/tick with text selected now surrounds the selection (`(`, `"`, `'`, `` ` ``, `$` for inline math); `Ctrl+B` bold-wraps the selection in `**`; sidebar toggle moved to `Ctrl+Shift+B`
 - Lint panel: per-issue fix buttons and a "Fix all" action for auto-fixable rules (heading missing space, trailing spaces)
 
+#### Review mode and export
+
+- Review mode (Ctrl+5 or toolbar button): dedicated full-screen markup preview that forces markup view and opens the annotations panel automatically — the go-to mode while actively working through tracked changes
+- "Export: Clean copy" palette command saves a new file with all tracked changes accepted; "Export: Review copy" saves the file as-is with CriticMarkup tokens preserved for handoff to other tools
+
+#### Snapshot comparison (diff)
+
+- "Compare to snapshot" palette command diffs the active document against any saved snapshot using a Myers diff engine (word-level by default) and opens the result as a new tab with all differences rendered as CriticMarkup tokens — ready to accept, reject, or annotate
+
+#### CriticMarkup annotations panel
+
+- Annotations side panel lists every tracked change and comment in the active document; each item shows its type (insert/delete/substitute/comment/highlight) with accept/reject buttons for individual resolution. Panel width is draggable and persisted
+- Hovering any tracked change in the preview injects inline accept/reject buttons directly on the element; clicking either resolves just that token in the source without touching the rest of the document
+- Panel toggled via toolbar bookmark button (hidden when no CriticMarkup tokens present), Ctrl+Shift+A, or Settings → Review
+
+#### CriticMarkup review annotations
+
+- CriticMarkup token rendering in the preview: insertions (`{++…++}`) underlined green, deletions (`{--…--}`) struck red, substitutions (`{~~old~>new~~}`), highlights (`{==…==}`), and inline comments (`{>>…<<}`) with a dotted amber underline and hover tooltip
+- "Clean view" mode strips all annotation tokens so the accepted-state prose renders without markup; toggle with the file-diff toolbar button or Ctrl+Shift+M
+- Toolbar button is hidden when the active document contains no CriticMarkup tokens, so it never clutters a plain document
+- Source-editor overlay highlights all five token types in matching colours so they remain readable while editing raw markup
+- Accept all / Reject all palette commands apply the whole set of tracked changes in one step, writing the result back to the document
+- Insert comment token shortcut (Ctrl+Shift+/) wraps the cursor position in `{>>@name: <<}` using the reviewer name from Settings → Review
+- Compare to snapshot palette command diffs the active document against a chosen snapshot and opens the CriticMarkup diff in a new tab (requires Phase 3 Rust diff engine)
+- Settings → Review: reviewer name field and "default to markup view" toggle
+
 #### Prose checker (non-AI)
 
 - Spell-check via vendored nspell + en-GB hunspell dictionary; pure-JS, no sidecar, no network at runtime. Words flagged with browser-native-style red wavy underlines in a sibling overlay layer next to the find-highlight layer.
