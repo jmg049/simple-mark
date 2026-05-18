@@ -166,7 +166,7 @@ const TOOLTIPS = {
   lineHeight:   "Line spacing — higher for easier reading, lower for density.",
   contentWidth: "Max width of the reader / editor column.",
   density:      "Reader & editor padding. Compact = tighter, Spacious = airy.",
-  showSidebar:  "Show the file sidebar on the left (Ctrl+B).",
+  showSidebar:  "Show the file sidebar on the left (Ctrl+Shift+B).",
   showOutline:  "Show the heading outline on the right (Ctrl+\\).",
   showChrome:   "Show the toolbar and status bar. Disable for a distraction-free view.",
   showGutter:   "Show line numbers in the editor.",
@@ -1093,7 +1093,7 @@ root.innerHTML = `
   </div>
   <div class="toolbar" id="toolbar">
     <div class="tb-left">
-      <button class="icon-btn" id="btn-sidebar" title="Toggle sidebar (Ctrl+B)">${icon("sidebar")}</button>
+      <button class="icon-btn" id="btn-sidebar" title="Toggle sidebar (Ctrl+Shift+B)">${icon("sidebar")}</button>
       <div class="tabs" id="tabs"></div>
       <button class="icon-btn" id="btn-newtab" title="New file">${icon("plus")}</button>
     </div>
@@ -1118,7 +1118,7 @@ root.innerHTML = `
     <aside class="sidebar" id="sidebar"></aside>
     <div class="main" id="main">
       <div id="formatbar" class="formatbar" hidden>
-        <button class="fmt-btn" data-fmt="bold"   title="Bold"><b>B</b></button>
+        <button class="fmt-btn" data-fmt="bold"   title="Bold (Ctrl+B)"><b>B</b></button>
         <button class="fmt-btn" data-fmt="italic" title="Italic (Ctrl+I)"><i>I</i></button>
         <button class="fmt-btn" data-fmt="strike" title="Strikethrough"><s>S</s></button>
         <button class="fmt-btn fmt-mono" data-fmt="code" title="Inline code">&#96;</button>
@@ -6331,7 +6331,8 @@ const SHORTCUTS = [
   { combo: "Mod+2",         cmdId: "split",          label: "Mode: Split",            run: () => setMode("split") },
   { combo: "Mod+3",         cmdId: "edit",           label: "Mode: Edit",             run: () => setMode("edit") },
   { combo: "Mod+4",         cmdId: "lens",           label: "Mode: Lens",             run: () => setMode("lens") },
-  { combo: "Mod+B",         cmdId: "tog-sidebar",    label: "Toggle sidebar",         run: () => setTweak("showSidebar", !state.settings.showSidebar) },
+  { combo: "Mod+B",         cmdId: "fmt-bold",        label: "Bold",                   run: () => wrapSelection("**", "**") },
+  { combo: "Mod+Shift+B",   cmdId: "tog-sidebar",     label: "Toggle sidebar",          run: () => setTweak("showSidebar", !state.settings.showSidebar) },
   { combo: "Mod+\\",        cmdId: "tog-outline",    label: "Toggle outline",         run: () => setTweak("showOutline", !state.settings.showOutline) },
   { combo: "Mod+/",         cmdId: "tog-chrome",     label: "Toggle chrome",          run: () => setTweak("showChrome",  !state.settings.showChrome) },
   { combo: "Mod+Shift+F",  cmdId: "tog-focus",      label: "Toggle focus mode",      run: () => setTweak("focusMode", !state.settings.focusMode) },
@@ -7378,7 +7379,7 @@ const _STATIC_CMDS = [
   { id: "lens",   label: "Mode: Lens (Ctrl+4)",   kw: "lens inline rendered html", run: () => setMode("lens") },
 
   // Panels
-  { id: "tog-sidebar",   label: "Toggle: Sidebar (Ctrl+B)", kw: "sidebar files", run: () => setTweak("showSidebar", !state.settings.showSidebar) },
+  { id: "tog-sidebar",   label: "Toggle: Sidebar (Ctrl+Shift+B)", kw: "sidebar files", run: () => setTweak("showSidebar", !state.settings.showSidebar) },
   { id: "tog-outline",   label: "Toggle: Outline (Ctrl+\\)", kw: "outline headings", run: () => setTweak("showOutline", !state.settings.showOutline) },
   { id: "tog-chrome",    label: "Toggle: Chrome (distraction-free)", kw: "chrome focus zen distraction-free", run: () => setTweak("showChrome", !state.settings.showChrome) },
   { id: "tog-gutter",    label: "Toggle: Editor line numbers", kw: "gutter lines numbers", run: () => setTweak("showGutter", !state.settings.showGutter) },
@@ -9641,51 +9642,127 @@ function hlEsc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+// Resolve common fence-language aliases to the names hljs actually registers.
+const _hlLangAliases = {
+  html: "xml", htm: "xml", svg: "xml",
+  js: "javascript", jsx: "javascript",
+  ts: "typescript", tsx: "typescript",
+  sh: "bash", zsh: "bash",
+  py: "python", py3: "python",
+  rb: "ruby",
+};
+function hlResolve(lang) {
+  const l = (lang || "").toLowerCase();
+  return _hlLangAliases[l] || l;
+}
+
+// Highlight a single line with hljs; falls back to escaped plain text.
+function hljsOneLine(line, lang) {
+  const resolved = hlResolve(lang);
+  if (!window.hljs || !resolved || !hljs.getLanguage(resolved)) return hlEsc(line);
+  try { return hljs.highlight(line, { language: resolved, ignoreIllegals: true }).value; }
+  catch (e) { return hlEsc(line); }
+}
+
+// Highlight a single prose markdown line (everything that isn't a fence or HTML block).
+function hlMdLine(line) {
+  const headM = line.match(/^(#{1,6})([ \t]+)(.*)/);
+  if (headM) {
+    const lvl = headM[1].length;
+    return `<span class="sh-hashes">${hlEsc(headM[1])}</span>`
+         + `<span class="sh-h${lvl}">${hlEsc(headM[2])}${hlInline(headM[3])}</span>`;
+  }
+  if (/^>/.test(line)) return `<span class="sh-bq">${hlEsc(line)}</span>`;
+  if (/^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) return `<span class="sh-hr">${hlEsc(line)}</span>`;
+  const ulM = line.match(/^(\s*)([-*+])([ \t]+)(.*)/);
+  if (ulM) {
+    return hlEsc(ulM[1])
+      + `<span class="sh-list-marker">${hlEsc(ulM[2])}</span>`
+      + hlEsc(ulM[3])
+      + hlInline(ulM[4]);
+  }
+  const olM = line.match(/^(\s*)(\d+\.)([ \t]+)(.*)/);
+  if (olM) {
+    return hlEsc(olM[1])
+      + `<span class="sh-list-marker">${hlEsc(olM[2])}</span>`
+      + hlEsc(olM[3])
+      + hlInline(olM[4]);
+  }
+  return hlInline(line);
+}
+
 function highlightMd(text) {
-  let inFence = false;
-  return text.split("\n").map(line => {
-    // Fenced code block boundary
-    const fenceM = line.match(/^(`{3,}|~{3,})/);
-    if (fenceM) {
-      inFence = !inFence;
-      return `<span class="sh-fence">${hlEsc(line)}</span>`;
+  const lines = text.split("\n");
+  const out   = [];
+
+  let inFence = false, fenceCh = "", fenceLen = 0, fenceLang = "";
+  let fencePending = []; // {idx, raw} — resolved with hljs when the block closes
+
+  let inStyle = false; // inside <style>…</style>
+
+  const flushFence = () => {
+    const resolved = hlResolve(fenceLang);
+    if (!fencePending.length || !resolved || !window.hljs || !hljs.getLanguage(resolved)) return;
+    try {
+      const raw = fencePending.map(p => p.raw).join("\n");
+      const hlLines = hljs.highlight(raw, { language: resolved, ignoreIllegals: true }).value.split("\n");
+      for (let j = 0; j < fencePending.length; j++) {
+        if (hlLines[j] !== undefined) out[fencePending[j].idx] = hlLines[j];
+      }
+    } catch (e) { /* keep sh-code-block placeholders */ }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    // ── Fenced code block ──────────────────────────────────────────────────
+    if (!inFence) {
+      const m = line.match(/^(`{3,}|~{3,})(\S*)/);
+      if (m) {
+        inFence = true; fenceCh = m[1][0]; fenceLen = m[1].length;
+        fenceLang = m[2] || ""; fencePending = [];
+        out.push(`<span class="sh-fence">${hlEsc(line)}</span>`);
+        continue;
+      }
+    } else {
+      const closeM = line.match(/^([`~]+)\s*$/);
+      if (closeM && closeM[1][0] === fenceCh && closeM[1].length >= fenceLen) {
+        flushFence();
+        out.push(`<span class="sh-fence">${hlEsc(line)}</span>`);
+        inFence = false; fenceCh = ""; fenceLen = 0; fenceLang = ""; fencePending = [];
+        continue;
+      }
+      const idx = out.length;
+      out.push(`<span class="sh-code-block">${hlEsc(line)}</span>`);
+      fencePending.push({ idx, raw: line });
+      continue;
     }
-    if (inFence) return `<span class="sh-code-block">${hlEsc(line)}</span>`;
 
-    // Heading
-    const headM = line.match(/^(#{1,6})([ \t]+)(.*)/);
-    if (headM) {
-      const lvl = headM[1].length;
-      return `<span class="sh-hashes">${hlEsc(headM[1])}</span>`
-           + `<span class="sh-h${lvl}">${hlEsc(headM[2])}${hlInline(headM[3])}</span>`;
+    // ── <style> block (CSS inside HTML) ───────────────────────────────────
+    if (!inStyle && /^<style(\s[^>]*)?\s*>/i.test(line)) {
+      inStyle = true;
+      out.push(hljsOneLine(line, "xml"));
+      if (/<\/style\s*>/i.test(line)) inStyle = false;
+      continue;
+    }
+    if (inStyle) {
+      if (/<\/style\s*>/i.test(line)) { inStyle = false; out.push(hljsOneLine(line, "xml")); }
+      else                             { out.push(hljsOneLine(line, "css")); }
+      continue;
     }
 
-    // Blockquote
-    if (/^>/.test(line)) return `<span class="sh-bq">${hlEsc(line)}</span>`;
-
-    // HR
-    if (/^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) return `<span class="sh-hr">${hlEsc(line)}</span>`;
-
-    // Unordered list marker
-    const ulM = line.match(/^(\s*)([-*+])([ \t]+)(.*)/);
-    if (ulM) {
-      return hlEsc(ulM[1])
-        + `<span class="sh-list-marker">${hlEsc(ulM[2])}</span>`
-        + hlEsc(ulM[3])
-        + hlInline(ulM[4]);
+    // ── Raw HTML block lines ───────────────────────────────────────────────
+    if (/^<[a-zA-Z!\/]/.test(line)) {
+      out.push(hljsOneLine(line, "xml"));
+      continue;
     }
 
-    // Ordered list marker
-    const olM = line.match(/^(\s*)(\d+\.)([ \t]+)(.*)/);
-    if (olM) {
-      return hlEsc(olM[1])
-        + `<span class="sh-list-marker">${hlEsc(olM[2])}</span>`
-        + hlEsc(olM[3])
-        + hlInline(olM[4]);
-    }
+    // ── Markdown prose ─────────────────────────────────────────────────────
+    out.push(hlMdLine(line));
+  }
 
-    return hlInline(line);
-  }).join("\n");
+  if (inFence) flushFence(); // unterminated fence at EOF
+  return out.join("\n");
 }
 
 function hlInline(text) {
