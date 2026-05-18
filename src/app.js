@@ -139,6 +139,10 @@ const TWEAK_DEFAULTS = {
     banned:     true,         // banned-word list from terminology
     whitespace: true,         // double spaces, etc.
   },
+  // Review / CriticMarkup
+  reviewerName:     "",     // injected into {>>@name: <<} comment tokens
+  criticAutoMarkup: false,  // open markup-view by default when CM tokens detected
+
   // AI / LLM (opt-in at runtime; entry points and the side panel only
   // appear when llmEnabled is true). Configuration lives in a dedicated
   // panel separate from the main settings.
@@ -179,6 +183,8 @@ const TOOLTIPS = {
   wordGoal:          "Target word count. When set, the status bar shows a progress bar. 0 = off.",
   wordWrap:          "Wrap long lines in the editor. Disable for code-heavy files.",
   scrollSync:        "In split mode, scroll the preview when you scroll the source.",
+  reviewerName:      "Your name, shown in CriticMarkup comment tokens ({>>@name: …<<}).",
+  criticAutoMarkup:  "When opening a file that contains CriticMarkup, default to markup view.",
 };
 
 // ---------- State ----------
@@ -199,6 +205,7 @@ const state = {
   navHistory: [],   // { path, mode, scroll } back-stack for jumps (batch 6 wiring)
   navFuture: [],
   closedTabStack: [],   // recently-closed file paths for "Reopen closed tab" (batch 4)
+  criticMode: "markup", // "markup" | "clean" — CriticMarkup rendering mode
 };
 
 function loadSettings() {
@@ -583,6 +590,8 @@ function renderMarkdown(src, filePath = null) {
     const n = indexMap.get(id);
     return `<sup class="fn-ref"><a href="#fn-${id}" id="fnref-${id}">[${n}]</a></sup>`;
   });
+
+  src = processCriticMarkup(src, state.criticMode);
 
   let html = marked.parse(src);
 
@@ -1172,6 +1181,7 @@ root.innerHTML = `
       <button class="icon-btn" id="btn-save" title="Save (Ctrl+S)">${icon("save")}</button>
       <button class="icon-btn" id="btn-find" title="Find (Ctrl+F)">${icon("search")}</button>
       <button class="icon-btn" id="btn-outline" title="Outline (Ctrl+\\)">${icon("list")}</button>
+      <button class="icon-btn" id="btn-cm-toggle" title="Toggle markup / clean view (Ctrl+Shift+M)" hidden>${icon("file-diff")}</button>
       <button class="icon-btn" id="btn-llm-settings" title="AI settings" hidden>${icon("sparkles")}</button>
       <button class="icon-btn" id="btn-settings" title="Settings (Ctrl+,)">${icon("settings")}</button>
     </div>
@@ -2960,6 +2970,16 @@ function renderTabs() {
   document.getElementById("btn-outline").classList.toggle("active", state.settings.showOutline);
   document.getElementById("btn-find").classList.toggle("active", state.findOpen);
 
+  // CriticMarkup toggle: visible only when current doc contains CM tokens
+  const _cmActive = activeFile();
+  const _hasCm = _cmActive && hasCriticMarkup(_cmActive.content);
+  const _cmBtn = document.getElementById("btn-cm-toggle");
+  if (_cmBtn) {
+    _cmBtn.hidden = !_hasCm;
+    _cmBtn.classList.toggle("cm-markup-active", _hasCm && state.criticMode === "markup");
+    _cmBtn.title = `${state.criticMode === "markup" ? "Clean view" : "Markup view"} (Ctrl+Shift+M)`;
+  }
+
   // Keep the active tab visible if there are more than fit.
   requestAnimationFrame(scrollActiveTabIntoView);
 }
@@ -3922,6 +3942,173 @@ function restoreSnapshot() {
 }
 
 // =====================================================================
+// CriticMarkup — plain-text editorial review
+// Spec: https://fletcher.github.io/MultiMarkdown-6/syntax/critic.html
+// Tokens: {++ins++}  {--del--}  {~~old~>new~~}  {>>comment<<}  {==hl==}
+// =====================================================================
+
+function hasCriticMarkup(text) {
+  return /\{\+\+|{--|{>>|{==|{~~/.test(text);
+}
+
+// Single-pass replacer: matches code spans/fences first (to skip them),
+// then all five CriticMarkup token forms.
+const _CM_RE = /(`{3,}[\s\S]*?`{3,}|`[^`\n]+`|\{\+\+[\s\S]*?\+\+\}|\{--[\s\S]*?--\}|\{~~[\s\S]*?~~\}|\{>>[\s\S]*?<<\}|\{==[\s\S]*?==\})/g;
+
+function processCriticMarkup(src, mode) {
+  if (!src || !hasCriticMarkup(src)) return src;
+  let id = 0;
+  return src.replace(_CM_RE, (full) => {
+    if (full[0] === "`") return full; // code span/fence — leave untouched
+    let m;
+    // {++insertion++}
+    if ((m = full.match(/^\{\+\+([\s\S]*?)\+\+\}$/)))
+      return mode === "clean" ? m[1]
+        : `<ins class="cm-ins" data-cm-id="${++id}" data-cm-type="ins">${m[1]}</ins>`;
+    // {--deletion--}
+    if ((m = full.match(/^\{--([\s\S]*?)--\}$/)))
+      return mode === "clean" ? ""
+        : `<del class="cm-del" data-cm-id="${++id}" data-cm-type="del">${m[1]}</del>`;
+    // {~~old~>new~~}
+    if ((m = full.match(/^\{~~([\s\S]*?)~>([\s\S]*?)~~\}$/)))
+      return mode === "clean" ? m[2]
+        : `<del class="cm-del" data-cm-id="${++id}" data-cm-type="sub-del">${m[1]}</del><ins class="cm-ins" data-cm-id="${id}" data-cm-type="sub-ins">${m[2]}</ins>`;
+    // {>>comment<<}
+    if ((m = full.match(/^\{>>([\s\S]*?)<<\}$/)))
+      return mode === "clean" ? ""
+        : `<span class="cm-comment-anchor" data-cm-id="${++id}" data-cm-type="comment"><span class="cm-comment-bubble">${escapeHtmlBasic(m[1].trim())}</span></span>`;
+    // {==highlight==}
+    if ((m = full.match(/^\{==([\s\S]*?)==\}$/)))
+      return mode === "clean" ? m[1]
+        : `<mark class="cm-hl" data-cm-id="${++id}" data-cm-type="hl">${m[1]}</mark>`;
+    return full;
+  });
+}
+
+// Accept all tracked changes in source text (does not alter the file on disk).
+function criticAcceptAll(src) {
+  return src
+    .replace(/\{\+\+([\s\S]*?)\+\+\}/g, "$1")
+    .replace(/\{--([\s\S]*?)--\}/g, "")
+    .replace(/\{~~([\s\S]*?)~>([\s\S]*?)~~\}/g, "$2")
+    .replace(/\{>>([\s\S]*?)<<\}/g, "")
+    .replace(/\{==([\s\S]*?)==\}/g, "$1");
+}
+
+// Reject all tracked changes in source text.
+function criticRejectAll(src) {
+  return src
+    .replace(/\{\+\+([\s\S]*?)\+\+\}/g, "")
+    .replace(/\{--([\s\S]*?)--\}/g, "$1")
+    .replace(/\{~~([\s\S]*?)~>([\s\S]*?)~~\}/g, "$1")
+    .replace(/\{>>([\s\S]*?)<<\}/g, "")
+    .replace(/\{==([\s\S]*?)==\}/g, "$1");
+}
+
+// Apply a transform function (criticAcceptAll / criticRejectAll) to the
+// active tab's content and push it back into the editor.
+function applyToActiveContent(fn) {
+  const a = activeFile();
+  const ta = document.getElementById("editor-area");
+  if (!a || !ta) return;
+  const result = fn(a.content);
+  ta.value = result;
+  a.content = result;
+  a.dirty = true;
+  flushEdit(ta);
+  showWlToast("Changes resolved.");
+}
+
+// Toggle criticMode between "markup" and "clean", re-render preview.
+function toggleCriticMode() {
+  state.criticMode = state.criticMode === "markup" ? "clean" : "markup";
+  schedulePreviewRender();
+  renderAll();
+}
+
+// Insert a {>>comment<<} token at cursor (wraps selection if present).
+function insertCriticComment() {
+  const ta = document.getElementById("editor-area");
+  if (!ta) return;
+  const { selectionStart: s, selectionEnd: e, value } = ta;
+  const sel  = value.slice(s, e);
+  const name = state.settings.reviewerName ? `@${state.settings.reviewerName}: ` : "";
+  const token = `{>>${name}${sel}<<}`;
+  // Use document.execCommand so the insert is undoable.
+  ta.focus();
+  ta.setSelectionRange(s, e);
+  document.execCommand("insertText", false, token);
+  // Position cursor before the closing <<}
+  const newPos = s + token.length - 3;
+  ta.setSelectionRange(newPos, newPos);
+  flushEdit(ta);
+}
+
+// Compare current document content to a named snapshot using Myers diff,
+// opening the CriticMarkup-annotated result in a new unsaved tab.
+async function compareToSnapshot() {
+  const a = activeFile();
+  if (!a) return;
+  const key = a.path || a.name;
+  const snaps = getSnapshots(key);
+  if (!snaps.length) { showWlToast("No snapshots for this file."); return; }
+
+  // Show snapshot picker (reuse the restoreSnapshot menu pattern)
+  const choice = await new Promise(resolve => {
+    const menu = document.createElement("div");
+    menu.className = "snapshot-menu";
+    menu.innerHTML = `
+      <div class="snap-title">Compare to snapshot</div>
+      ${snaps.map((s, i) => `
+        <div class="snap-item" data-snap-idx="${i}">
+          <span class="snap-name">${escapeHtml(s.name)}</span>
+          <span class="snap-date">${new Date(s.time).toLocaleString()}</span>
+        </div>
+      `).join("")}
+      <div class="snap-item snap-cancel">Cancel</div>
+    `;
+    document.body.append(menu);
+    Object.assign(menu.style, { top: "30%", left: "50%", transform: "translateX(-50%)" });
+    const cleanup = () => menu.remove();
+    menu.addEventListener("click", (ev) => {
+      if (ev.target.closest(".snap-cancel")) { cleanup(); resolve(null); return; }
+      const item = ev.target.closest("[data-snap-idx]");
+      if (!item) return;
+      cleanup();
+      resolve(parseInt(item.dataset.snapIdx, 10));
+    });
+    document.addEventListener("click", function onOut(ev) {
+      if (!menu.contains(ev.target)) { cleanup(); resolve(null); document.removeEventListener("click", onOut); }
+    }, { capture: true, once: false });
+  });
+
+  if (choice === null || isNaN(choice)) return;
+  const snap = snaps[choice];
+
+  // Compute diff using the Rust backend
+  let diffed;
+  try {
+    diffed = await invoke("diff_documents", {
+      a: snap.content,
+      b: a.content,
+      granularity: "word",
+    });
+  } catch (err) {
+    showWlToast("Diff failed: " + err); return;
+  }
+
+  // Open result in a new unsaved tab
+  const diffName = `diff-${a.name}`;
+  const diffFile = newFile({ name: diffName, content: diffed });
+  state.files.push(diffFile);
+  state.openTabs.push(diffFile.id);
+  state.activeId = diffFile.id;
+  state.criticMode = "markup";
+  renderAll();
+  showWlToast(`Diff opened: ${snap.name} → current`);
+}
+
+// =====================================================================
 // Document statistics popup
 // =====================================================================
 
@@ -4415,6 +4602,17 @@ function renderSettings() {
     </div>
 
     <div class="tweak-section">
+      <div class="tweak-section-title">Review</div>
+      <div class="hint">CriticMarkup tracks insertions, deletions, substitutions and comments in plain text. Interoperable with nvUltra, MultiMarkdown, Obsidian.</div>
+      ${row("Reviewer name", TOOLTIPS.reviewerName, `
+        <input class="tweak-input" type="text" data-tk="reviewerName"
+          value="${esc(t.reviewerName || "")}" placeholder="e.g. Alice"
+          title="${esc(TOOLTIPS.reviewerName)}"/>
+      `)}
+      ${toggleRow("Default to markup view", "criticAutoMarkup", t.criticAutoMarkup, TOOLTIPS.criticAutoMarkup)}
+    </div>
+
+    <div class="tweak-section">
       <div class="tweak-section-title">AI</div>
       <div class="hint">AI features (local + remote models, providers) have their own dedicated panel — click <button class="link-btn" id="open-llm-from-settings">Open AI settings</button> or use the ${icon("sparkles", 12)} button in the toolbar.</div>
     </div>
@@ -4904,6 +5102,7 @@ document.getElementById("btn-settings-close").onclick = () => toggleSettings(fal
 els.settingsOverlay.onclick = () => toggleSettings(false);
 document.getElementById("btn-sidebar").onclick = () => setTweak("showSidebar", !state.settings.showSidebar);
 document.getElementById("btn-outline").onclick = () => setTweak("showOutline", !state.settings.showOutline);
+document.getElementById("btn-cm-toggle").onclick = () => toggleCriticMode();
 document.getElementById("btn-find").onclick = () => toggleFind();
 document.getElementById("btn-find-close").onclick = () => toggleFind(false);
 document.getElementById("btn-find-prev").onclick = () => findNext(true);
@@ -6480,6 +6679,8 @@ const SHORTCUTS = [
   { combo: "Mod+Shift+Tab", cmdId: "tab-prev",       label: "Previous tab",           run: () => cycleTab(-1) },
   { combo: "Mod+I",         cmdId: "fmt-italic",     label: "Italic",                 run: () => wrapSelection("*", "*") },
   { combo: "Mod+Shift+D",   cmdId: "daily-note",     label: "Open daily note",        run: () => openDailyNote() },
+  { combo: "Mod+Shift+M",   cmdId: "critic-toggle",  label: "Toggle markup/clean view", run: () => toggleCriticMode() },
+  { combo: "Ctrl+Shift+/",  cmdId: "critic-comment", label: "Insert review comment",  run: () => insertCriticComment() },
 ];
 
 function shortcutFor(cmdId) {
@@ -6642,6 +6843,11 @@ function setActive(id) {
         (st.mode === "view" || st.mode === "split" || st.mode === "edit")) {
       state.mode = st.mode;
     }
+  }
+  // If the newly active file contains CriticMarkup and the setting is on,
+  // default to markup view.
+  if (f && state.settings.criticAutoMarkup && hasCriticMarkup(f.content)) {
+    state.criticMode = "markup";
   }
   renderAll();
   watchActive();
@@ -7313,6 +7519,13 @@ const _STATIC_CMDS = [
   { id: "ins-toc",    label: "Insert: Table of Contents",    kw: "toc contents headings index", run: () => generateToc() },
   { id: "snap-save",  label: "Snapshot: Save named snapshot…", kw: "snapshot save version history backup", run: () => saveSnapshot() },
   { id: "snap-restore", label: "Snapshot: Restore snapshot…", kw: "snapshot restore version history", run: () => restoreSnapshot() },
+  { id: "snap-compare", label: "Snapshot: Compare to snapshot…", kw: "snapshot diff compare changes", run: () => compareToSnapshot() },
+  { id: "critic-toggle",  label: "Review: Toggle markup / clean view (Ctrl+Shift+M)", kw: "critic markup clean review track changes", run: () => toggleCriticMode() },
+  { id: "critic-comment", label: "Review: Insert comment token (Ctrl+Shift+/)",       kw: "critic comment annotate review insert", run: () => insertCriticComment() },
+  { id: "critic-accept-all", label: "Review: Accept all changes",  kw: "critic accept all resolve markup", run: () => applyToActiveContent(criticAcceptAll) },
+  { id: "critic-reject-all", label: "Review: Reject all changes",  kw: "critic reject all discard markup", run: () => applyToActiveContent(criticRejectAll) },
+  { id: "critic-markup", label: "Review: Markup view (show changes)", kw: "markup show tracked changes review", run: () => { state.criticMode = "markup"; schedulePreviewRender(); renderAll(); } },
+  { id: "critic-clean",  label: "Review: Clean view (accept all in preview)", kw: "clean preview accepted view", run: () => { state.criticMode = "clean";  schedulePreviewRender(); renderAll(); } },
   { id: "tog-wordwrap", label: "Toggle: Word wrap", kw: "word wrap line nowrap toggle", run: () => setTweak("wordWrap", !state.settings.wordWrap) },
   { id: "rename-file",  label: "File: Rename…", kw: "rename file move name",
     run: () => { if (state.activeId) renameFile(state.activeId); }
@@ -9570,6 +9783,24 @@ function hlInline(text) {
       if (end !== -1) {
         out += `<span class="sh-strike">${hlEsc(text.slice(i, end + 2))}</span>`;
         i = end + 2; continue;
+      }
+    }
+
+    // CriticMarkup tokens: {++ --} {-- --} {>> <<} {== ==} {~~ ~~}
+    if (ch === "{" && i + 1 < len) {
+      const n = text[i+1];
+      let cls = "", close = "";
+      if (n === "+" && text[i+2] === "+")      { cls = "hl-cm-ins";     close = "++}"; }
+      else if (n === "-" && text[i+2] === "-") { cls = "hl-cm-del";     close = "--}"; }
+      else if (n === ">" && text[i+2] === ">") { cls = "hl-cm-comment"; close = "<<}"; }
+      else if (n === "=" && text[i+2] === "=") { cls = "hl-cm-hl";      close = "==}"; }
+      else if (n === "~" && text[i+2] === "~") { cls = "hl-cm-sub";     close = "~~}"; }
+      if (cls) {
+        const end = text.indexOf(close, i + 3);
+        if (end !== -1) {
+          out += `<span class="${cls}">${hlEsc(text.slice(i, end + close.length))}</span>`;
+          i = end + close.length; continue;
+        }
       }
     }
 

@@ -11,6 +11,17 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+#### CriticMarkup review annotations
+
+- CriticMarkup token rendering in the preview: insertions (`{++…++}`) underlined green, deletions (`{--…--}`) struck red, substitutions (`{~~old~>new~~}`), highlights (`{==…==}`), and inline comments (`{>>…<<}`) with a dotted amber underline and hover tooltip
+- "Clean view" mode strips all annotation tokens so the accepted-state prose renders without markup; toggle with the file-diff toolbar button or Ctrl+Shift+M
+- Toolbar button is hidden when the active document contains no CriticMarkup tokens, so it never clutters a plain document
+- Source-editor overlay highlights all five token types in matching colours so they remain readable while editing raw markup
+- Accept all / Reject all palette commands apply the whole set of tracked changes in one step, writing the result back to the document
+- Insert comment token shortcut (Ctrl+Shift+/) wraps the cursor position in `{>>@name: <<}` using the reviewer name from Settings → Review
+- Compare to snapshot palette command diffs the active document against a chosen snapshot and opens the CriticMarkup diff in a new tab (requires Phase 3 Rust diff engine)
+- Settings → Review: reviewer name field and "default to markup view" toggle
+
 #### Prose checker (non-AI)
 
 - Spell-check via vendored nspell + en-GB hunspell dictionary; pure-JS, no sidecar, no network at runtime. Words flagged with browser-native-style red wavy underlines in a sibling overlay layer next to the find-highlight layer.
