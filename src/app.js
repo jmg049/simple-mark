@@ -1178,6 +1178,7 @@ root.innerHTML = `
       <button class="mode-seg" data-mode="split">${icon("columns")} Split</button>
       <button class="mode-seg" data-mode="edit">${icon("edit")} Edit</button>
       <button class="mode-seg" data-mode="lens" title="Lens (Ctrl+4) — render rich blocks inline"><span class="mode-glyph">&#9676;</span> Lens</button>
+      <button class="mode-seg mode-seg-review" data-mode="review" title="Review (Ctrl+5) — markup preview with annotations">${icon("file-diff", 13)} Review</button>
     </div>
     <div class="tb-right-toolbar">
       <button class="icon-btn" id="btn-open" title="Open file (Ctrl+O)">${icon("folder-open")}</button>
@@ -2616,6 +2617,39 @@ async function exportPortableMarkdown() {
   }
 }
 
+// Export the document with all tracked changes accepted (clean copy).
+async function exportClean() {
+  if (!invoke) return;
+  const a = activeFile();
+  if (!a) { showWlToast("Open a document first"); return; }
+  try {
+    const baseName = (a.name || "document").replace(/\.md$/i, "");
+    const path = await invoke("pick_save_path", { defaultName: baseName + ".clean.md" });
+    if (!path) return;
+    const cleaned = criticAcceptAll(a.content || "");
+    await invoke("save_file", { path, content: cleaned });
+    showWlToast("Clean copy saved to " + path.split(/[\\/]/).pop());
+  } catch (err) {
+    alert("Export failed: " + err);
+  }
+}
+
+// Export the document preserving all CriticMarkup tokens (markup copy).
+async function exportWithMarkup() {
+  if (!invoke) return;
+  const a = activeFile();
+  if (!a) { showWlToast("Open a document first"); return; }
+  try {
+    const baseName = (a.name || "document").replace(/\.md$/i, "");
+    const path = await invoke("pick_save_path", { defaultName: baseName + ".review.md" });
+    if (!path) return;
+    await invoke("save_file", { path, content: a.content || "" });
+    showWlToast("Review copy saved to " + path.split(/[\\/]/).pop());
+  } catch (err) {
+    alert("Export failed: " + err);
+  }
+}
+
 async function exportSettings() {
   if (!invoke) return;
   try {
@@ -3312,7 +3346,7 @@ function extractSectionWords(src) {
 function renderContent() {
   scheduleMermaid(); // queued for after the new HTML lands
   const a = activeFile();
-  els.formatbar.hidden = !a || state.mode === "view";
+  els.formatbar.hidden = !a || state.mode === "view" || state.mode === "review";
   if (!a) {
     const recents = (state.settings.recents || []).slice(0, 5);
     const recentList = recents.length
@@ -3383,6 +3417,18 @@ function renderContent() {
     ta.style.whiteSpace = state.settings.wordWrap !== false ? "pre-wrap" : "pre";
     updateHighlight();
     ta.focus({ preventScroll: true });
+  } else if (state.mode === "review") {
+    // Review mode: markup preview occupying the full content area.
+    // criticMode is forced to "markup" by setMode before this renders,
+    // so `rendered.html` already has CM tokens highlighted.
+    els.content.innerHTML = `
+      <div class="single review-mode">
+        <div class="reader" data-density="${t.density}">
+          ${_rtBar}
+          <div class="reader-inner md">${rendered.html}</div>
+        </div>
+      </div>
+    `;
   } else if (state.mode === "lens") {
     els.content.innerHTML = `
       <div class="single">
@@ -6878,6 +6924,7 @@ const SHORTCUTS = [
   { combo: "Mod+2",         cmdId: "split",          label: "Mode: Split",            run: () => setMode("split") },
   { combo: "Mod+3",         cmdId: "edit",           label: "Mode: Edit",             run: () => setMode("edit") },
   { combo: "Mod+4",         cmdId: "lens",           label: "Mode: Lens",             run: () => setMode("lens") },
+  { combo: "Mod+5",         cmdId: "review-mode",    label: "Mode: Review",           run: () => setMode("review") },
   { combo: "Mod+B",         cmdId: "tog-sidebar",    label: "Toggle sidebar",         run: () => setTweak("showSidebar", !state.settings.showSidebar) },
   { combo: "Mod+\\",        cmdId: "tog-outline",    label: "Toggle outline",         run: () => setTweak("showOutline", !state.settings.showOutline) },
   { combo: "Mod+/",         cmdId: "tog-chrome",     label: "Toggle chrome",          run: () => setTweak("showChrome",  !state.settings.showChrome) },
@@ -7043,10 +7090,16 @@ function setMode(m) {
   if (state.mode === m) return;
   saveScrollPos();
   state.mode = m;
+  // Review mode forces markup view and opens the annotations panel.
+  if (m === "review") {
+    state.criticMode = "markup";
+    if (!state.settings.showAnnotations) setTweak("showAnnotations", true);
+  }
   const a = activeFile();
   if (a && a.path) writeTabState(a, { mode: m });
   renderContent();
   renderTabs();
+  renderAnnotations();
   applySettings();
   attachScrollSync();
   applyTypewriter();
@@ -7665,10 +7718,11 @@ const _STATIC_CMDS = [
     run: () => { const a = activeFile(); if (a && a.path) onExternalChange(a.path); } },
 
   // Modes
-  { id: "view",   label: "Mode: View (Ctrl+1)",   kw: "view read reader", run: () => setMode("view") },
-  { id: "split",  label: "Mode: Split (Ctrl+2)",  kw: "split side", run: () => setMode("split") },
-  { id: "edit",   label: "Mode: Edit (Ctrl+3)",   kw: "edit write", run: () => setMode("edit") },
-  { id: "lens",   label: "Mode: Lens (Ctrl+4)",   kw: "lens inline rendered html", run: () => setMode("lens") },
+  { id: "view",        label: "Mode: View (Ctrl+1)",         kw: "view read reader",          run: () => setMode("view") },
+  { id: "split",       label: "Mode: Split (Ctrl+2)",        kw: "split side",                run: () => setMode("split") },
+  { id: "edit",        label: "Mode: Edit (Ctrl+3)",         kw: "edit write",                run: () => setMode("edit") },
+  { id: "lens",        label: "Mode: Lens (Ctrl+4)",         kw: "lens inline rendered html", run: () => setMode("lens") },
+  { id: "review-mode", label: "Mode: Review (Ctrl+5)",       kw: "review markup track changes annotations", run: () => setMode("review") },
 
   // Panels
   { id: "tog-sidebar",   label: "Toggle: Sidebar (Ctrl+B)", kw: "sidebar files", run: () => setTweak("showSidebar", !state.settings.showSidebar) },
@@ -7752,10 +7806,12 @@ const _STATIC_CMDS = [
   { id: "critic-toggle",      label: "Review: Toggle markup / clean view (Ctrl+Shift+M)", kw: "critic markup clean review track changes", run: () => toggleCriticMode() },
   { id: "critic-comment",     label: "Review: Insert comment token (Ctrl+Shift+/)",       kw: "critic comment annotate review insert", run: () => insertCriticComment() },
   { id: "tog-annotations",    label: "Review: Toggle annotations panel (Ctrl+Shift+A)",   kw: "annotations panel review comments tracked changes", run: () => setTweak("showAnnotations", !state.settings.showAnnotations) },
-  { id: "critic-accept-all", label: "Review: Accept all changes",  kw: "critic accept all resolve markup", run: () => applyToActiveContent(criticAcceptAll) },
-  { id: "critic-reject-all", label: "Review: Reject all changes",  kw: "critic reject all discard markup", run: () => applyToActiveContent(criticRejectAll) },
-  { id: "critic-markup", label: "Review: Markup view (show changes)", kw: "markup show tracked changes review", run: () => { state.criticMode = "markup"; schedulePreviewRender(); renderAll(); } },
-  { id: "critic-clean",  label: "Review: Clean view (accept all in preview)", kw: "clean preview accepted view", run: () => { state.criticMode = "clean";  schedulePreviewRender(); renderAll(); } },
+  { id: "critic-accept-all",  label: "Review: Accept all changes",                    kw: "critic accept all resolve markup", run: () => applyToActiveContent(criticAcceptAll) },
+  { id: "critic-reject-all",  label: "Review: Reject all changes",                    kw: "critic reject all discard markup", run: () => applyToActiveContent(criticRejectAll) },
+  { id: "critic-markup",      label: "Review: Markup view (show changes)",             kw: "markup show tracked changes review", run: () => { state.criticMode = "markup"; schedulePreviewRender(); renderAll(); } },
+  { id: "critic-clean",       label: "Review: Clean view (accept all in preview)",     kw: "clean preview accepted view", run: () => { state.criticMode = "clean";  schedulePreviewRender(); renderAll(); } },
+  { id: "export-clean",       label: "Export: Clean copy (accept all changes)",        kw: "export save clean accepted markup review", run: () => exportClean() },
+  { id: "export-with-markup", label: "Export: Review copy (preserve markup tokens)",   kw: "export save markup review critic tokens", run: () => exportWithMarkup() },
   { id: "tog-wordwrap", label: "Toggle: Word wrap", kw: "word wrap line nowrap toggle", run: () => setTweak("wordWrap", !state.settings.wordWrap) },
   { id: "rename-file",  label: "File: Rename…", kw: "rename file move name",
     run: () => { if (state.activeId) renameFile(state.activeId); }

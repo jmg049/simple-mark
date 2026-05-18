@@ -11,6 +11,11 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+#### Review mode and export
+
+- Review mode (Ctrl+5 or toolbar button): dedicated full-screen markup preview that forces markup view and opens the annotations panel automatically — the go-to mode while actively working through tracked changes
+- "Export: Clean copy" palette command saves a new file with all tracked changes accepted; "Export: Review copy" saves the file as-is with CriticMarkup tokens preserved for handoff to other tools
+
 #### Snapshot comparison (diff)
 
 - "Compare to snapshot" palette command diffs the active document against any saved snapshot using a Myers diff engine (word-level by default) and opens the result as a new tab with all differences rendered as CriticMarkup tokens — ready to accept, reject, or annotate

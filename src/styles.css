@@ -30,9 +30,9 @@
   --ink-200: #d8d4cd;
   --ink-100: #e9e5dd;
   /* Fonts — app chrome uses system fonts; Inter/Poppins load on demand via Google Fonts */
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-display: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "Menlo", "Cascadia Mono", "Roboto Mono", monospace;
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-display: system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'Menlo', 'Cascadia Mono', 'Roboto Mono', monospace;
 }
 
 /* ============================================================
@@ -78,9 +78,7 @@
   color-scheme: light;
 }
 
-[data-theme=eggshell] {
-  /* default */
-}
+[data-theme=eggshell] { /* default */ }
 
 [data-theme=eggshell-warm] {
   --t-app-bg: #efece4;
@@ -3432,9 +3430,9 @@ mark.__find_hit.__find_active {
     color-scheme: light !important;
   }
   .titlebar, .toolbar, .formatbar, .statusbar,
-.sidebar, .outline, .findbar,
-.settings-overlay, .palette-overlay,
-.switcher-overlay, .gsearch-overlay {
+  .sidebar, .outline, .findbar,
+  .settings-overlay, .palette-overlay,
+  .switcher-overlay, .gsearch-overlay {
     display: none !important;
   }
   html, body {
@@ -4446,12 +4444,12 @@ mark.__find_hit.__find_active {
 .lens-html {
   position: relative;
   /* No border, no background, no card. The rendered HTML
-   carries its own visual. We only add a hair of breathing
-   space so adjacent prose doesn't crowd it. */
+     carries its own visual. We only add a hair of breathing
+     space so adjacent prose doesn't crowd it. */
   padding: 4px 0;
   /* a faint left-margin glyph indicates "richer representation
-   available". Sits in the inner padding so it never touches
-   the content. */
+     available". Sits in the inner padding so it never touches
+     the content. */
 }
 .lens-html .lens-glyph {
   position: absolute;
