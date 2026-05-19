@@ -1282,6 +1282,8 @@ pub fn run() {
         sharing::list_local_peers,
         sharing::pause_local_discovery,
         sharing::resume_local_discovery,
+        sharing::push_local_change,
+        sharing::end_session,
     ]);
 
     builder

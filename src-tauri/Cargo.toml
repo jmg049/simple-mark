@@ -9,7 +9,7 @@ edition = "2021"
 default = []
 # Compile in P2P document sharing (iroh transport, peer discovery, live sessions).
 # Without this flag the binary is smaller and has no network dependencies.
-sharing = ["dep:iroh", "dep:mdns-sd"]
+sharing = ["dep:iroh", "dep:mdns-sd", "dep:diamond-types"]
 # Enable the local LLM backend. Heavy compile; off by default so contributors
 # without an ML toolchain can build the editor in seconds.
 llm = ["dep:mistralrs"]
@@ -43,6 +43,8 @@ iroh = { version = "0.98.2", optional = true, features = ["default"] }
 # Local-network peer discovery (mDNS / DNS-SD). Pure Rust, no system daemon
 # required. Only pulled in when the `sharing` feature is enabled.
 mdns-sd = { version = "0.13", optional = true }
+# CRDT engine for live collaborative editing. Sharing-only.
+diamond-types = { version = "1.0", optional = true }
 
 mistralrs = { git = "https://github.com/ericlbuehler/mistral.rs", default-features = false, optional = true }
 

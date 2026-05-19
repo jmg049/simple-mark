@@ -1,17 +1,19 @@
 // Only compiled when the `sharing` feature is enabled.
 // Phase 1: internet document handoff via iroh 0.98 (QUIC + n0 relay/DNS).
-// Future phases: local mDNS discovery, live CRDT sessions.
+// Phase 2 (MVP, this batch): live CRDT sessions via diamond-types over a
+// bi-directional stream opened immediately after the one-shot handoff.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use diamond_types::list::{encoding::EncodeOptions, ListCRDT};
 use iroh::{endpoint::presets, Endpoint, EndpointAddr, EndpointId, SecretKey};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex};
 
 // ---------------------------------------------------------------------------
 // mDNS / DNS-SD constants
@@ -28,6 +30,7 @@ const MDNS_PORT: u16 = 1;
 
 const ALPN: &[u8] = b"simplemark/transfer/1";
 const MAX_DOC_BYTES: usize = 50 * 1024 * 1024;
+const MAX_OP_BYTES: u32 = 8 * 1024 * 1024; // per CRDT op frame
 const SEND_TIMEOUT: Duration = Duration::from_secs(300);
 const RECV_TIMEOUT: Duration = Duration::from_secs(120); // covers connect + decision wait
 const DECISION_TIMEOUT: Duration = Duration::from_secs(60);
@@ -217,6 +220,7 @@ pub struct ShareState {
     block_list: Mutex<HashMap<String, BlockedPeer>>,
     rate_limiter: Mutex<RateLimiter>,
     mdns: StdMutex<MdnsHandle>,
+    sessions: Mutex<HashMap<String, Arc<Mutex<Session>>>>,
 }
 
 impl ShareState {
@@ -230,8 +234,274 @@ impl ShareState {
             block_list: Mutex::new(block_list),
             rate_limiter: Mutex::new(RateLimiter::new()),
             mdns: StdMutex::new(MdnsHandle::new()),
+            sessions: Mutex::new(HashMap::new()),
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// CRDT Session — one per peer-pair-per-document. Holds the diamond-types
+// document and a back-channel queue of outbound op frames.
+//
+// MVP scope:
+//   - Two-peer only. No fan-out.
+//   - No reconnect / catch-up: closing the connection ends the session.
+//   - Concurrent local typing + inbound remote op can diverge for the writer
+//     because we replace the textarea value wholesale. Documented as a
+//     known limitation; convergence happens once both sides stop typing.
+//   - Diff against `last_content` uses common-prefix/common-suffix only.
+//     A burst of local edits that crosses a moved region collapses to a
+//     single insert/delete pair; this still produces correct convergence
+//     but may produce sub-optimal CRDT history.
+// ---------------------------------------------------------------------------
+
+#[allow(dead_code)]
+struct Session {
+    /// Diamond-types document. Initialised from the seed content on both peers.
+    crdt: ListCRDT,
+    /// Local agent id inside `crdt` (derived from our own EndpointId).
+    agent_id: diamond_types::AgentId,
+    /// Last content we know both sides agree on (post-merge, post-local-apply).
+    /// Used to compute the diff against the next local push.
+    last_content: String,
+    /// Outbound op queue. The session task drains this onto the wire.
+    /// `None` after `end_session` / connection drop.
+    outbound: Option<mpsc::UnboundedSender<SessionFrame>>,
+    /// Pretty info for the frontend.
+    peer_id: String,
+    peer_name: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum SessionFrame {
+    /// Diamond-types `encode_from` delta bytes.
+    Op { delta: Vec<u8> },
+    /// Graceful shutdown.
+    Bye,
+}
+
+/// Compute (prefix_len, suffix_len) such that
+/// `old[..prefix_len] == new[..prefix_len]` and
+/// `old[old.len()-suffix_len..] == new[new.len()-suffix_len..]`,
+/// with the two ranges not overlapping in either string.
+/// All counts are in **chars**, not bytes — diamond-types positions are char
+/// offsets. Returns `(prefix_chars, suffix_chars, removed_chars, inserted_str)`.
+fn char_diff(old: &str, new: &str) -> (usize, usize, usize, String) {
+    let o: Vec<char> = old.chars().collect();
+    let n: Vec<char> = new.chars().collect();
+    let mut prefix = 0usize;
+    while prefix < o.len() && prefix < n.len() && o[prefix] == n[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < o.len() - prefix
+        && suffix < n.len() - prefix
+        && o[o.len() - 1 - suffix] == n[n.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let removed = o.len() - prefix - suffix;
+    let inserted: String = n[prefix..n.len() - suffix].iter().collect();
+    (prefix, suffix, removed, inserted)
+}
+
+fn encode_oplog_from(crdt: &ListCRDT, from: &[usize]) -> Vec<u8> {
+    crdt.oplog.encode_from(EncodeOptions::default(), from)
+}
+
+fn current_content(crdt: &ListCRDT) -> String {
+    crdt.branch.content().to_string()
+}
+
+/// Apply the local-change diff to the CRDT and return the delta-encoded ops
+/// to broadcast. `last_content` is updated in place to the new content.
+fn apply_local_and_encode(
+    crdt: &mut ListCRDT,
+    agent: diamond_types::AgentId,
+    last_content: &mut String,
+    new_content: &str,
+) -> Option<Vec<u8>> {
+    if new_content == last_content {
+        return None;
+    }
+    let version_before = crdt.oplog.local_version();
+    let (prefix, _suffix, removed, inserted) = char_diff(last_content, new_content);
+    // Delete first so the insert position is well-defined.
+    if removed > 0 {
+        crdt.delete(agent, prefix..prefix + removed);
+    }
+    if !inserted.is_empty() {
+        crdt.insert(agent, prefix, &inserted);
+    }
+    *last_content = new_content.to_string();
+    Some(encode_oplog_from(crdt, &version_before))
+}
+
+/// Read a u32-BE length-prefixed frame from a recv stream. Returns Ok(None)
+/// on clean EOF, Err on any other error.
+async fn read_frame<S>(stream: &mut S) -> Result<Option<Vec<u8>>, String>
+where
+    S: tokio::io::AsyncReadExt + Unpin,
+{
+    let mut len_buf = [0u8; 4];
+    match stream.read_exact(&mut len_buf).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(format!("read frame len: {e}")),
+    }
+    let len = u32::from_be_bytes(len_buf);
+    if len > MAX_OP_BYTES {
+        return Err(format!("frame too large: {len}"));
+    }
+    let mut buf = vec![0u8; len as usize];
+    stream
+        .read_exact(&mut buf)
+        .await
+        .map_err(|e| format!("read frame body: {e}"))?;
+    Ok(Some(buf))
+}
+
+async fn write_frame<S>(stream: &mut S, bytes: &[u8]) -> Result<(), String>
+where
+    S: tokio::io::AsyncWriteExt + Unpin,
+{
+    let len = bytes.len() as u32;
+    stream
+        .write_all(&len.to_be_bytes())
+        .await
+        .map_err(|e| format!("write frame len: {e}"))?;
+    stream
+        .write_all(bytes)
+        .await
+        .map_err(|e| format!("write frame body: {e}"))?;
+    Ok(())
+}
+
+#[derive(Serialize, Clone)]
+pub struct SessionStartedEvent {
+    pub session_id: String,
+    pub peer_id: String,
+    pub peer_name: String,
+    /// "sender" — we initiated the share; or "receiver" — we received it.
+    pub role: String,
+}
+
+#[derive(Serialize, Clone)]
+pub struct RemoteEditEvent {
+    pub session_id: String,
+    pub content: String,
+}
+
+#[derive(Serialize, Clone)]
+pub struct SessionEndedEvent {
+    pub session_id: String,
+    pub reason: String,
+}
+
+/// Bridges one bi-di stream onto a Session. Reads inbound frames, applies CRDT
+/// ops, emits `share-remote-edit`; pulls outbound frames from the mpsc and
+/// writes them.
+async fn run_session_task(
+    app: AppHandle,
+    session_id: String,
+    session: Arc<Mutex<Session>>,
+    mut send: iroh::endpoint::SendStream,
+    mut recv: iroh::endpoint::RecvStream,
+    mut out_rx: mpsc::UnboundedReceiver<SessionFrame>,
+) {
+    #[allow(unused_assignments)]
+    let mut closed_reason = "closed".to_string();
+    loop {
+        tokio::select! {
+            // Inbound: read frames from peer, decode, apply, emit content.
+            frame = read_frame(&mut recv) => {
+                match frame {
+                    Ok(Some(bytes)) => {
+                        let parsed: Result<SessionFrame, _> = serde_json::from_slice(&bytes);
+                        match parsed {
+                            Ok(SessionFrame::Op { delta }) => {
+                                // Empty deltas are used as a "hello" handshake
+                                // (open_bi requires the opener to write first).
+                                if delta.is_empty() { continue; }
+                                let new_content = {
+                                    let mut s = session.lock().await;
+                                    if let Err(e) = s.crdt.merge_data_and_ff(&delta) {
+                                        eprintln!("[sharing] crdt merge error: {e:?}");
+                                        continue;
+                                    }
+                                    let c = current_content(&s.crdt);
+                                    s.last_content = c.clone();
+                                    c
+                                };
+                                let _ = app.emit("share-remote-edit", RemoteEditEvent {
+                                    session_id: session_id.clone(),
+                                    content: new_content,
+                                });
+                            }
+                            Ok(SessionFrame::Bye) => {
+                                closed_reason = "peer_left".into();
+                                break;
+                            }
+                            Err(e) => {
+                                eprintln!("[sharing] session frame decode: {e}");
+                            }
+                        }
+                    }
+                    Ok(None) => { closed_reason = "peer_disconnected".into(); break; }
+                    Err(e) => {
+                        eprintln!("[sharing] session read: {e}");
+                        closed_reason = "transport_error".into();
+                        break;
+                    }
+                }
+            }
+            // Outbound: drain the mpsc, write to peer.
+            maybe_out = out_rx.recv() => {
+                match maybe_out {
+                    Some(frame) => {
+                        let json = match serde_json::to_vec(&frame) {
+                            Ok(j) => j,
+                            Err(e) => { eprintln!("[sharing] encode frame: {e}"); continue; }
+                        };
+                        if let Err(e) = write_frame(&mut send, &json).await {
+                            eprintln!("[sharing] session write: {e}");
+                            closed_reason = "transport_error".into();
+                            break;
+                        }
+                        // Best-effort: graceful end after a Bye.
+                        if matches!(frame, SessionFrame::Bye) {
+                            closed_reason = "local_left".into();
+                            break;
+                        }
+                    }
+                    None => { closed_reason = "local_left".into(); break; }
+                }
+            }
+        }
+    }
+
+    // Tear down: drop session entry, mark outbound closed.
+    {
+        let mut s = session.lock().await;
+        s.outbound = None;
+    }
+    let ss: tauri::State<'_, ShareState> = app.state();
+    ss.sessions.lock().await.remove(&session_id);
+    let _ = send.finish();
+    let _ = app.emit(
+        "share-session-ended",
+        SessionEndedEvent {
+            session_id,
+            reason: closed_reason,
+        },
+    );
+}
+
+fn agent_name_from_id(id: &EndpointId) -> String {
+    // Diamond-types just needs a stable, unique string per peer. The full
+    // EndpointId (hex) is fine and ensures no collisions between agents.
+    id.to_string()
 }
 
 async fn get_or_init_endpoint(state: &ShareState) -> Result<Arc<Endpoint>, String> {
@@ -470,6 +740,9 @@ pub async fn share_document_start(
     let sender_name = config.display_name.unwrap_or_else(|| pet_name_for(&id));
     let our_id = id.to_string();
 
+    // The seed content is what the CRDT session is initialised with on both
+    // peers. Clone before moving into the SenderMessage.
+    let seed_for_session: Arc<String> = Arc::new(content.clone());
     let message = SenderMessage::Accepted {
         filename,
         content,
@@ -520,7 +793,11 @@ pub async fn share_document_start(
             }
         };
 
-        let result = tokio::time::timeout(SEND_TIMEOUT, accept_loop(&ep, &payload, &app_c)).await;
+        let result = tokio::time::timeout(
+            SEND_TIMEOUT,
+            accept_loop(&ep, &payload, seed_for_session.as_str(), &app_c),
+        )
+        .await;
 
         let event = match result {
             Ok(Ok(())) => ShareStatusEvent {
@@ -550,7 +827,156 @@ pub async fn share_document_start(
 // accept_loop — runs in background; loops until the document is sent
 // ---------------------------------------------------------------------------
 
-async fn accept_loop(ep: &Endpoint, payload: &[u8], app: &AppHandle) -> Result<(), String> {
+/// On the receiver side: after parsing the Accepted doc, open a bi-di stream
+/// and start the live CRDT session.
+async fn start_receiver_session(
+    app: &AppHandle,
+    conn: iroh::endpoint::Connection,
+    seed_content: String,
+    peer_id: String,
+    peer_name: String,
+    our_id: EndpointId,
+) -> Result<String, String> {
+    // open_bi must write before the peer can accept_bi(). Send the initial
+    // empty Op frame to satisfy that.
+    let (mut send, recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| format!("open session stream: {e}"))?;
+
+    // Send a zero-length op as a "hello" so the sender's accept_bi resolves.
+    // The sender will ignore Op frames that don't decode to anything useful.
+    let hello = serde_json::to_vec(&SessionFrame::Op { delta: Vec::new() })
+        .map_err(|e| format!("encode hello: {e}"))?;
+    write_frame(&mut send, &hello)
+        .await
+        .map_err(|e| format!("write hello: {e}"))?;
+
+    let session_id = format!("{}::{}", peer_id, our_id);
+    let mut crdt = ListCRDT::new();
+    let agent = crdt.get_or_create_agent_id(&agent_name_from_id(&our_id));
+    if !seed_content.is_empty() {
+        // Seed locally; we DON'T broadcast this — the sender already has
+        // identical seed content. This is the MVP convergence assumption.
+        crdt.insert(agent, 0, &seed_content);
+    }
+
+    let (out_tx, out_rx) = mpsc::unbounded_channel::<SessionFrame>();
+    let session = Arc::new(Mutex::new(Session {
+        crdt,
+        agent_id: agent,
+        last_content: seed_content,
+        outbound: Some(out_tx),
+        peer_id: peer_id.clone(),
+        peer_name: peer_name.clone(),
+    }));
+
+    {
+        let ss: tauri::State<'_, ShareState> = app.state();
+        ss.sessions
+            .lock()
+            .await
+            .insert(session_id.clone(), session.clone());
+    }
+
+    let _ = app.emit(
+        "share-session-started",
+        SessionStartedEvent {
+            session_id: session_id.clone(),
+            peer_id,
+            peer_name,
+            role: "receiver".into(),
+        },
+    );
+
+    tokio::spawn(run_session_task(
+        app.clone(),
+        session_id.clone(),
+        session,
+        send,
+        recv,
+        out_rx,
+    ));
+
+    Ok(session_id)
+}
+
+/// On the sender side: after the Accepted handoff finishes, start a CRDT
+/// session by accepting a bi-directional stream from the receiver.
+async fn start_sender_session(
+    app: &AppHandle,
+    conn: iroh::endpoint::Connection,
+    seed_content: String,
+    peer_id: String,
+    peer_name: String,
+) -> Result<(), String> {
+    let our_id = {
+        let ss: tauri::State<'_, ShareState> = app.state();
+        let ep = get_or_init_endpoint(&ss).await?;
+        ep.id()
+    };
+
+    // Receiver opens the bi-di stream first (it knows when it has parsed
+    // the doc); we accept it here. Allow up to RECV_TIMEOUT.
+    let (send, recv) = match tokio::time::timeout(RECV_TIMEOUT, conn.accept_bi()).await {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) => return Err(format!("accept session stream: {e}")),
+        Err(_) => return Err("session stream timeout".into()),
+    };
+
+    let session_id = format!("{}::{}", our_id, peer_id);
+    let mut crdt = ListCRDT::new();
+    let agent = crdt.get_or_create_agent_id(&agent_name_from_id(&our_id));
+    if !seed_content.is_empty() {
+        crdt.insert(agent, 0, &seed_content);
+    }
+
+    let (out_tx, out_rx) = mpsc::unbounded_channel::<SessionFrame>();
+    let session = Arc::new(Mutex::new(Session {
+        crdt,
+        agent_id: agent,
+        last_content: seed_content,
+        outbound: Some(out_tx),
+        peer_id: peer_id.clone(),
+        peer_name: peer_name.clone(),
+    }));
+
+    {
+        let ss: tauri::State<'_, ShareState> = app.state();
+        ss.sessions
+            .lock()
+            .await
+            .insert(session_id.clone(), session.clone());
+    }
+
+    let _ = app.emit(
+        "share-session-started",
+        SessionStartedEvent {
+            session_id: session_id.clone(),
+            peer_id,
+            peer_name,
+            role: "sender".into(),
+        },
+    );
+
+    tokio::spawn(run_session_task(
+        app.clone(),
+        session_id,
+        session,
+        send,
+        recv,
+        out_rx,
+    ));
+
+    Ok(())
+}
+
+async fn accept_loop(
+    ep: &Endpoint,
+    payload: &[u8],
+    seed: &str,
+    app: &AppHandle,
+) -> Result<(), String> {
     loop {
         let incoming = ep
             .accept()
@@ -716,6 +1142,12 @@ async fn accept_loop(ep: &Endpoint, payload: &[u8], app: &AppHandle) -> Result<(
                     .await
                     .map_err(|e| format!("write: {e}"))?;
                 send.finish().map_err(|e| format!("finish stream: {e}"))?;
+                // Transition to live CRDT session over the same connection.
+                if let Err(e) =
+                    start_sender_session(app, conn, seed.to_string(), peer_id, pet).await
+                {
+                    eprintln!("[sharing] sender session failed: {e}");
+                }
                 return Ok(());
             }
             Decision::Deny => {
@@ -782,10 +1214,12 @@ pub struct ReceivedDoc {
     pub content: String,
     pub sender_id: String,
     pub sender_name: String,
+    pub session_id: String,
 }
 
 #[tauri::command]
 pub async fn receive_document(
+    app: AppHandle,
     state: tauri::State<'_, ShareState>,
     ticket: String,
 ) -> Result<ReceivedDoc, String> {
@@ -824,12 +1258,33 @@ pub async fn receive_document(
             content,
             sender_id,
             sender_name,
-        } => Ok(ReceivedDoc {
-            filename,
-            content,
-            sender_id,
-            sender_name,
-        }),
+        } => {
+            // Start the live CRDT session over the same connection. The
+            // receiver is the side that opens the bi-di stream.
+            let session_id = match start_receiver_session(
+                &app,
+                conn,
+                content.clone(),
+                sender_id.clone(),
+                sender_name.clone(),
+                ep.id(),
+            )
+            .await
+            {
+                Ok(id) => id,
+                Err(e) => {
+                    eprintln!("[sharing] receiver session failed: {e}");
+                    String::new()
+                }
+            };
+            Ok(ReceivedDoc {
+                filename,
+                content,
+                sender_id,
+                sender_name,
+                session_id,
+            })
+        }
         SenderMessage::Rejected { reason } => {
             let human = match reason.as_str() {
                 "denied" => "The sender declined your connection request.",
@@ -1144,4 +1599,78 @@ pub async fn resume_local_discovery(
     state: tauri::State<'_, ShareState>,
 ) -> Result<(), String> {
     ensure_mdns_started(&state).await
+}
+
+// ---------------------------------------------------------------------------
+// Tauri commands — live CRDT session
+// ---------------------------------------------------------------------------
+
+/// Frontend calls this whenever the active textarea content changes during
+/// a live session. Rust diffs against the last-known content, applies the
+/// diff to the CRDT, and broadcasts a delta-encoded op to the peer.
+///
+/// MVP TODO: a fast incremental diff (LCS / Myers) would produce smaller
+/// CRDT histories on bursty edits. The naive prefix/suffix diff is enough
+/// for convergence but loses fine-grained edit history on the wire.
+#[tauri::command]
+pub async fn push_local_change(
+    state: tauri::State<'_, ShareState>,
+    session_id: String,
+    new_content: String,
+) -> Result<(), String> {
+    let session = {
+        let sessions = state.sessions.lock().await;
+        sessions
+            .get(&session_id)
+            .cloned()
+            .ok_or_else(|| format!("no such session: {session_id}"))?
+    };
+    let frame_to_send = {
+        let mut s = session.lock().await;
+        let agent = s.agent_id;
+        // Borrow-checker dance: split the mutable borrow on the struct.
+        let Session {
+            crdt,
+            last_content,
+            outbound,
+            ..
+        } = &mut *s;
+        let Some(delta) = apply_local_and_encode(crdt, agent, last_content, &new_content) else {
+            return Ok(());
+        };
+        if outbound.is_none() {
+            return Err("session closed".into());
+        }
+        SessionFrame::Op { delta }
+    };
+    let tx_opt = {
+        let s = session.lock().await;
+        s.outbound.clone()
+    };
+    if let Some(tx) = tx_opt {
+        tx.send(frame_to_send)
+            .map_err(|_| "session channel closed".to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn end_session(
+    state: tauri::State<'_, ShareState>,
+    session_id: String,
+) -> Result<(), String> {
+    let session = {
+        let sessions = state.sessions.lock().await;
+        sessions.get(&session_id).cloned()
+    };
+    if let Some(session) = session {
+        let tx_opt = {
+            let s = session.lock().await;
+            s.outbound.clone()
+        };
+        if let Some(tx) = tx_opt {
+            let _ = tx.send(SessionFrame::Bye);
+        }
+    }
+    Ok(())
 }

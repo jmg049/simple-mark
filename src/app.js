@@ -260,6 +260,8 @@ const state = {
     localPeers: [],          // DiscoveredPeer[] from list_local_peers (mDNS LAN discovery)
     _pendingTicket: "",
     _localPeersTimer: null,  // setInterval id while the share panel is open
+    activeSession: null,     // Live CRDT session: { sessionId, peerId, peerName, fileId, role } or null
+    applyingRemote: false,   // suppresses the input handler's local-push while a remote edit is being applied
   },
   settings: loadSettings(),
   activeHeading: null,
@@ -7693,6 +7695,7 @@ els.content.addEventListener("input", (e) => {
   scheduleHighlight(); // rAF-coalesced: at most one highlight pass per frame
   onAfterEdit();
   fmAcRefresh();
+  pushSessionEdit(a);
 });
 
 // Lens-mode input — debounced re-serialization of the segmented DOM back
@@ -9532,6 +9535,18 @@ function renderSharePanel() {
       state.files.push(f);
       state.openTabs.push(f.id);
       state.activeId = f.id;
+      // Bind the live CRDT session to the new file. The share-session-started
+      // event may arrive before or after this — we cover both cases by
+      // pre-seeding here and updating in the listener.
+      if (doc.session_id) {
+        state.sharing.activeSession = {
+          sessionId: doc.session_id,
+          peerId: doc.sender_id,
+          peerName: doc.sender_name,
+          role: "receiver",
+          fileId: f.id,
+        };
+      }
       toggleShare(false);
       renderAll();
     } catch (err) {
@@ -9572,6 +9587,66 @@ async function refreshBlockList() {
   try {
     state.sharing.blockList = await invoke("get_block_list");
   } catch (_) {}
+}
+
+// ---------- Live CRDT session helpers ----------
+//
+// MVP: one session at a time, attached to one open file. The session is
+// established automatically after a successful share_document_start (sender)
+// or receive_document (receiver) and torn down when the connection drops.
+// No reconnect, no presence, no caret sync.
+//
+// `pushSessionEdit` is called on every editor input event. If the active
+// file is the one bound to the live session, we send the full content over
+// to Rust; Rust computes the diff against its last-known state and broadcasts
+// CRDT ops. The `applyingRemote` flag short-circuits this during inbound
+// edits so we don't echo the same change back.
+
+function pushSessionEdit(file) {
+  const s = state.sharing.activeSession;
+  if (!s || !invoke) return;
+  if (state.sharing.applyingRemote) return;
+  if (file.id !== s.fileId) return;
+  // Fire-and-forget — diff + broadcast happens in Rust.
+  invoke("push_local_change", { sessionId: s.sessionId, newContent: file.content })
+    .catch(err => console.warn("push_local_change failed:", err));
+}
+
+function applyRemoteEdit(sessionId, content) {
+  const s = state.sharing.activeSession;
+  if (!s || s.sessionId !== sessionId) return;
+  const f = state.files.find(x => x.id === s.fileId);
+  if (!f) return;
+  if (f.content === content) return;
+
+  state.sharing.applyingRemote = true;
+  try {
+    // Best-effort caret preservation: keep numeric offset within new length.
+    let caret = null;
+    const ta = document.getElementById("editor-area");
+    if (ta && f.id === state.activeId) {
+      caret = Math.min(ta.selectionStart, content.length);
+    }
+    f.content = content;
+    f.dirty = true;
+    if (f.id === state.activeId && ta) {
+      ta.value = content;
+      if (caret != null) {
+        try { ta.setSelectionRange(caret, caret); } catch (_) {}
+      }
+      scheduleHighlight();
+      onAfterEdit();
+    }
+  } finally {
+    state.sharing.applyingRemote = false;
+  }
+}
+
+async function endActiveSession() {
+  const s = state.sharing.activeSession;
+  if (!s || !invoke) return;
+  try { await invoke("end_session", { sessionId: s.sessionId }); } catch (_) {}
+  state.sharing.activeSession = null;
 }
 
 async function initSharing() {
@@ -11218,6 +11293,48 @@ if (tauriEvent) {
   tauriEvent.listen("block-list-changed", async () => {
     await refreshBlockList();
     if (state.shareOpen) renderSharePanel();
+  });
+
+  // Live session — emitted from Rust on both sides once the bi-di stream
+  // is established. The sender side binds the session to whatever file was
+  // active when `share_document_start` was invoked; the receiver side binds
+  // it to the newly-opened file (the receive flow stores its id below).
+  tauriEvent.listen("share-session-started", (e) => {
+    const ev = e.payload;
+    if (!ev) return;
+    // If we don't have a pending binding (e.g. the receiver path filled it
+    // in before this event fired) the session_id may already match.
+    const current = state.sharing.activeSession;
+    if (current && current.sessionId === ev.session_id) {
+      current.peerId = ev.peer_id;
+      current.peerName = ev.peer_name;
+      current.role = ev.role;
+      return;
+    }
+    // Sender role: bind to the currently active file.
+    const fileId = (ev.role === "sender" && activeFile()) ? activeFile().id : null;
+    state.sharing.activeSession = {
+      sessionId: ev.session_id,
+      peerId: ev.peer_id,
+      peerName: ev.peer_name,
+      role: ev.role,
+      fileId,
+    };
+  });
+
+  tauriEvent.listen("share-remote-edit", (e) => {
+    const ev = e.payload;
+    if (!ev) return;
+    applyRemoteEdit(ev.session_id, ev.content);
+  });
+
+  tauriEvent.listen("share-session-ended", (e) => {
+    const ev = e.payload;
+    if (!ev) return;
+    const s = state.sharing.activeSession;
+    if (s && s.sessionId === ev.session_id) {
+      state.sharing.activeSession = null;
+    }
   });
 }
 
