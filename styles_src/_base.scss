@@ -400,6 +400,48 @@ body {
 /* KaTeX error visibility */
 .katex-error { color: var(--t-error-fg) !important; background: var(--t-error-bg); padding: 0 4px; border-radius: 3px; }
 
+/* Inline mermaid live preview — floating panel anchored to the viewport.
+   Shown only while the caret is inside a ```mermaid fenced block in edit mode. */
+.mermaid-live-panel {
+  position: fixed;
+  top: 88px;
+  right: 24px;
+  width: min(420px, 38vw);
+  max-height: 60vh;
+  display: none;
+  flex-direction: column;
+  background: var(--t-canvas);
+  border: 1px solid var(--t-hairline);
+  border-radius: 10px;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.18);
+  z-index: 60;
+  overflow: hidden;
+  font-family: var(--font-sans);
+}
+.mermaid-live-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--t-hairline);
+  background: var(--t-surface);
+  font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--t-fg-3);
+}
+.mermaid-live-title { font-weight: 700; }
+.mermaid-live-close {
+  appearance: none; background: transparent; border: 0; color: var(--t-fg-2);
+  cursor: pointer; font-size: 18px; line-height: 1; padding: 0 4px;
+  border-radius: 4px;
+}
+.mermaid-live-close:hover { background: var(--t-hairline); color: var(--t-fg-1); }
+.mermaid-live-body {
+  padding: 10px 12px;
+  overflow: auto;
+  display: flex; align-items: center; justify-content: center;
+}
+.mermaid-live-body svg { max-width: 100%; height: auto; }
+.mermaid-live-hint { color: var(--t-fg-3); font-size: 12px; padding: 12px; }
+.mermaid-live-err { width: 100%; }
+
 /* Empty-state recents (batch 12) */
 .empty-recents { margin: 18px auto 0; max-width: 380px; text-align: left; }
 .empty-recents-title { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--t-fg-3); margin-bottom: 6px; }

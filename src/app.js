@@ -109,6 +109,7 @@ const TWEAK_DEFAULTS = {
   vimMode: false,            // vim-style modal editing in the editor textarea
   scrollSync: true,          // split mode: source scroll → preview scroll
   sortableTables: true,      // click table headers in the preview to sort rows
+  inlineMermaidPreview: true,// floating live preview panel for the mermaid block under the caret (edit mode)
   splitRatio: 0.5,           // fraction of split view given to the source pane
   recents: [],               // [{ path, name, lastOpened }] persisted across sessions
   commands: [],              // user-defined custom commands
@@ -205,6 +206,7 @@ const TOOLTIPS = {
   scrollSync:        "In split mode, scroll the preview when you scroll the source.",
   equationNumbering: "Auto-number display-math blocks ($$...$$) and resolve \\ref{label} / \\eqref{label}. Add \\nonumber or \\notag inside a block to skip its number.",
   sortableTables:    "Click a column header in the rendered preview to sort table rows. The source markdown is not modified.",
+  inlineMermaidPreview: "When the caret is inside a ```mermaid fenced block (Edit mode), show a floating live preview panel beside the editor. Errors render inline.",
   reviewerName:      "Your name, shown in CriticMarkup comment tokens ({>>@name: …<<}).",
   criticAutoMarkup:  "When opening a file that contains CriticMarkup, default to markup view.",
   showAnnotations:   "Show the annotations panel listing all review comments and tracked changes (Ctrl+Shift+A).",
@@ -842,6 +844,146 @@ async function runMermaid() {
         </div>`;
     }
   }
+}
+
+// ---------- Inline mermaid live preview ----------
+// Caret-aware floating panel: when the user is editing inside a fenced
+// mermaid block, surface a live render next to the editor. Re-renders are
+// debounced and use mermaid.render directly (no document re-render) so
+// fast typing never starves the main render pipeline.
+let __mermaidLivePanel = null;
+let __mermaidLiveTimer = null;
+let __mermaidLiveSeq = 0;          // monotonic; lets us drop stale async results
+let __mermaidLiveDismissed = false; // user-closed; stays hidden until caret leaves the block
+let __mermaidLiveLastSource = "";
+let __mermaidLiveLastBlockKey = null;
+
+// Scan `src` once with a small state machine and return the fenced block
+// containing `caret` if it's tagged `mermaid`. Returns { source } or null.
+function mermaidBlockAtCaret(src, caret) {
+  if (!src) return null;
+  const fenceRe = /^(\s*)(`{3,}|~{3,})([^\n]*)$/gm;
+  let m;
+  let open = null; // { fence, langOk, contentStart, headerEnd }
+  while ((m = fenceRe.exec(src)) !== null) {
+    const lineStart = m.index;
+    const headerEnd = m.index + m[0].length;
+    if (!open) {
+      const tag = (m[3] || "").trim().toLowerCase();
+      const langOk = tag === "mermaid" || tag.startsWith("mermaid ") || tag.startsWith("mermaid\t");
+      // Track opening even if non-mermaid so we correctly skip nested fences.
+      open = { fenceLen: m[2].length, fenceChar: m[2][0], langOk, contentStart: headerEnd + 1, openerStart: lineStart };
+    } else {
+      // Closing fence: same char, length >= opener, no language tag, no extra text on the line.
+      if (m[2][0] === open.fenceChar && m[2].length >= open.fenceLen && !(m[3] || "").trim()) {
+        if (open.langOk && caret > open.openerStart && caret <= lineStart) {
+          return {
+            source: src.slice(open.contentStart, lineStart).replace(/\s+$/, ""),
+            key: open.openerStart + ":" + lineStart,
+          };
+        }
+        open = null;
+      }
+    }
+  }
+  // Unterminated trailing fence — treat the rest of the buffer as the block.
+  if (open && open.langOk && caret > open.openerStart) {
+    return {
+      source: src.slice(open.contentStart).replace(/\s+$/, ""),
+      key: open.openerStart + ":eof",
+    };
+  }
+  return null;
+}
+
+function ensureMermaidLivePanel() {
+  if (__mermaidLivePanel) return __mermaidLivePanel;
+  const el = document.createElement("div");
+  el.className = "mermaid-live-panel";
+  el.setAttribute("role", "complementary");
+  el.setAttribute("aria-label", "Mermaid live preview");
+  el.innerHTML = `
+    <div class="mermaid-live-head">
+      <span class="mermaid-live-title">Mermaid preview</span>
+      <button type="button" class="mermaid-live-close" aria-label="Close mermaid preview" title="Close">&times;</button>
+    </div>
+    <div class="mermaid-live-body"><div class="mermaid-live-hint">Loading…</div></div>`;
+  // Don't steal focus from the textarea.
+  el.addEventListener("mousedown", (e) => { e.preventDefault(); });
+  el.querySelector(".mermaid-live-close").addEventListener("click", () => {
+    __mermaidLiveDismissed = true;
+    hideMermaidLivePanel();
+  });
+  document.body.appendChild(el);
+  __mermaidLivePanel = el;
+  return el;
+}
+
+function hideMermaidLivePanel() {
+  if (__mermaidLivePanel) __mermaidLivePanel.style.display = "none";
+  __mermaidLiveLastBlockKey = null;
+  __mermaidLiveLastSource = "";
+}
+
+function showMermaidLivePanel() {
+  const el = ensureMermaidLivePanel();
+  el.style.display = "flex";
+}
+
+async function renderMermaidLive(source) {
+  const seq = ++__mermaidLiveSeq;
+  const body = __mermaidLivePanel && __mermaidLivePanel.querySelector(".mermaid-live-body");
+  if (!body) return;
+  if (!source.trim()) {
+    body.innerHTML = `<div class="mermaid-live-hint">Type your diagram…</div>`;
+    return;
+  }
+  if (!window.mermaid) {
+    ensureMermaid(() => { if (seq === __mermaidLiveSeq) renderMermaidLive(source); });
+    body.innerHTML = `<div class="mermaid-live-hint">Loading mermaid…</div>`;
+    return;
+  }
+  try {
+    const id = "mermaid-live-" + seq;
+    const { svg } = await window.mermaid.render(id, source);
+    if (seq !== __mermaidLiveSeq) return;
+    body.innerHTML = svg;
+  } catch (err) {
+    if (seq !== __mermaidLiveSeq) return;
+    const msg = String((err && err.message) || err);
+    body.innerHTML = `
+      <div class="mermaid-error mermaid-live-err">
+        <div class="mermaid-error-title">Mermaid failed to render</div>
+        <pre class="mermaid-error-msg">${escapeHtmlBasic(msg)}</pre>
+      </div>`;
+  }
+}
+
+// Called from input/selectionchange/keyup/click on the editor. Cheap up-front
+// gate; expensive work (parse + render) is debounced.
+function scheduleMermaidLiveProbe() {
+  if (state.settings.inlineMermaidPreview === false) { hideMermaidLivePanel(); return; }
+  if (state.mode !== "edit") { hideMermaidLivePanel(); return; }
+  const ta = document.getElementById("editor-area");
+  if (!ta) { hideMermaidLivePanel(); return; }
+  const block = mermaidBlockAtCaret(ta.value, ta.selectionStart);
+  if (!block) {
+    __mermaidLiveDismissed = false; // user moved out — re-arm
+    hideMermaidLivePanel();
+    return;
+  }
+  if (__mermaidLiveDismissed && block.key === __mermaidLiveLastBlockKey) return;
+  if (block.key !== __mermaidLiveLastBlockKey) {
+    __mermaidLiveDismissed = false;
+    __mermaidLiveLastBlockKey = block.key;
+  }
+  if (block.source === __mermaidLiveLastSource && __mermaidLivePanel && __mermaidLivePanel.style.display !== "none") {
+    return; // no work needed
+  }
+  __mermaidLiveLastSource = block.source;
+  showMermaidLivePanel();
+  clearTimeout(__mermaidLiveTimer);
+  __mermaidLiveTimer = setTimeout(() => renderMermaidLive(block.source), 250);
 }
 
 function renderMarkdown(src, filePath = null) {
@@ -2001,6 +2143,10 @@ function setTweak(key, value) {
   if (key === "spellcheck" && typeof runProseCheck === "function") runProseCheck();
   if (key === "sortableTables") {
     document.querySelectorAll(".reader-inner").forEach(enhanceTables);
+  }
+  if (key === "inlineMermaidPreview") {
+    if (!value) hideMermaidLivePanel();
+    else scheduleMermaidLiveProbe();
   }
   renderTabs();
   renderSettings();
@@ -5477,6 +5623,7 @@ function renderSettings() {
       ${toggleRow("Vim mode", "vimMode", t.vimMode, "Modal editing: Normal, Insert, and Visual modes with standard vim keybindings.")}
       ${toggleRow("Scroll sync (split)", "scrollSync", t.scrollSync, TOOLTIPS.scrollSync)}
       ${toggleRow("Sortable tables (preview)", "sortableTables", t.sortableTables !== false, TOOLTIPS.sortableTables)}
+      ${toggleRow("Inline mermaid preview (edit mode)", "inlineMermaidPreview", t.inlineMermaidPreview !== false, TOOLTIPS.inlineMermaidPreview)}
       ${row(`Auto-save delay <span class="val">${t.autoSaveDelay}ms</span>`, "Wait this long after the last keystroke before saving.", `
         <input class="tweak-slider" type="range" min="500" max="5000" step="100" value="${t.autoSaveDelay}" data-tk="autoSaveDelay"/>
       `)}
@@ -6720,6 +6867,21 @@ document.addEventListener("selectionchange", () => {
   for (const seg of lens.querySelectorAll('.lens-html[data-peeled="1"]')) {
     if (seg !== currentSeg) refoldSegment(seg);
   }
+});
+
+// Caret-only motion inside the editor textarea (arrow keys, click, programmatic
+// setSelectionRange). Input is already covered via onAfterEdit.
+document.addEventListener("selectionchange", () => {
+  if (state.mode !== "edit") return;
+  const active = document.activeElement;
+  if (!active || active.id !== "editor-area") return;
+  scheduleMermaidLiveProbe();
+});
+els.content.addEventListener("click", (e) => {
+  if (e.target && e.target.id === "editor-area") scheduleMermaidLiveProbe();
+});
+els.content.addEventListener("keyup", (e) => {
+  if (e.target && e.target.id === "editor-area") scheduleMermaidLiveProbe();
 });
 // Frontmatter autocomplete keys must run before list-continuation so Tab/Enter
 // commit the suggestion.
@@ -8008,6 +8170,7 @@ function runPaletteCommand(cmd) {
 function setMode(m) {
   if (state.mode === m) return;
   saveScrollPos();
+  if (m !== "edit") hideMermaidLivePanel();
   state.mode = m;
   // Review mode forces markup view and opens the annotations panel.
   if (m === "review") {
@@ -8655,6 +8818,7 @@ function onAfterEdit() {
   scheduleAutoSave();
   scheduleHistorySnapshot();
   if (typeof scheduleProseCheck === "function") scheduleProseCheck();
+  scheduleMermaidLiveProbe();
 }
 
 function highlightFind() {
@@ -8986,6 +9150,7 @@ const _STATIC_CMDS = [
   { id: "tog-autosave",  label: "Toggle: Auto-save", kw: "autosave save automatic", run: () => setTweak("autoSave", !state.settings.autoSave) },
   { id: "tog-scrollsync",label: "Toggle: Scroll sync (split)", kw: "scroll sync split", run: () => setTweak("scrollSync", !state.settings.scrollSync) },
   { id: "tog-sortable-tables", label: "Toggle: Sortable tables (preview)", kw: "table sort header column", run: () => setTweak("sortableTables", state.settings.sortableTables === false) },
+  { id: "tog-inline-mermaid", label: "Toggle: Inline mermaid preview", kw: "mermaid diagram preview live caret", run: () => setTweak("inlineMermaidPreview", state.settings.inlineMermaidPreview === false) },
 
   // Find / palette / settings
   { id: "find",     label: "Find (Ctrl+F)",       kw: "find search", run: () => toggleFind(true) },
