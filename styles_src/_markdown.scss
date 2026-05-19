@@ -671,3 +671,70 @@
 
   em { font-style: italic; }
 }
+
+/* ============================================================
+   Block reorder — drag handles + drop zones in preview
+   ============================================================ */
+
+.reader-inner .md-block-host {
+  position: relative;
+}
+
+.reader-inner .block-drag-handle {
+  position: absolute;
+  left: -28px;
+  top: 0.25em;
+  width: 20px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--t-fg-3);
+  font-size: 14px;
+  line-height: 1;
+  letter-spacing: -2px;
+  cursor: grab;
+  opacity: 0;
+  border-radius: 4px;
+  transition: opacity 90ms ease, background 90ms ease, color 90ms ease;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.reader-inner .block-drag-handle:hover {
+  background: var(--t-elev-1, rgba(127, 127, 127, 0.08));
+  color: var(--t-fg-1);
+}
+.reader-inner .block-drag-handle:active {
+  cursor: grabbing;
+}
+.reader-inner .md-block-host:hover > .block-drag-handle,
+.reader-inner .block-drag-handle:focus-visible {
+  opacity: 1;
+}
+
+.reader-inner .md-block.block-dragging {
+  opacity: 0.5;
+}
+
+.reader-inner .block-drop-zone {
+  height: 6px;
+  margin: -3px 0;
+  border-radius: 3px;
+  pointer-events: auto;
+  background: transparent;
+  transition: background 90ms ease, height 90ms ease, margin 90ms ease;
+}
+.reader-inner .block-drop-zone.dropping {
+  height: 10px;
+  margin: -1px 0;
+  background: var(--t-accent, #4f8cff);
+  box-shadow: 0 0 0 1px var(--t-accent, #4f8cff);
+}
+
+@media print {
+  .reader-inner .block-drag-handle,
+  .reader-inner .block-drop-zone { display: none; }
+}

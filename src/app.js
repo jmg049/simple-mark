@@ -110,6 +110,7 @@ const TWEAK_DEFAULTS = {
   scrollSync: true,          // split mode: source scroll → preview scroll
   sortableTables: true,      // click table headers in the preview to sort rows
   inlineMermaidPreview: true,// floating live preview panel for the mermaid block under the caret (edit mode)
+  blockReorder: true,        // drag-handle reordering of top-level blocks in the preview
   splitRatio: 0.5,           // fraction of split view given to the source pane
   recents: [],               // [{ path, name, lastOpened }] persisted across sessions
   commands: [],              // user-defined custom commands
@@ -213,6 +214,7 @@ const TOOLTIPS = {
   citationStyle:     "How @key references render. Numbered shows [1], [2]…; Author-year shows (Smith 2024). Both also render a References section at the end of the preview. \"None\" leaves the raw @key text untouched.",
   sortableTables:    "Click a column header in the rendered preview to sort table rows. The source markdown is not modified.",
   inlineMermaidPreview: "When the caret is inside a ```mermaid fenced block (Edit mode), show a floating live preview panel beside the editor. Errors render inline.",
+  blockReorder:      "Show drag handles on the left of each top-level block in the preview. Drag to rewrite the source order. Dragging a heading moves all of its descendant content with it.",
   reviewerName:      "Your name, shown in CriticMarkup comment tokens ({>>@name: …<<}).",
   criticAutoMarkup:  "When opening a file that contains CriticMarkup, default to markup view.",
   showAnnotations:   "Show the annotations panel listing all review comments and tracked changes (Ctrl+Shift+A).",
@@ -672,6 +674,396 @@ function _applyPreviewDiff(container, html) {
   while (container.children.length > nNew) container.removeChild(container.lastChild);
 }
 
+// ---------- Block reorder (drag-to-move top-level preview blocks) ----------
+// Parses the markdown buffer into top-level block ranges, annotates the rendered
+// preview children with data-start-line / data-end-line, and wires HTML5 DnD so
+// the user can drag whole blocks (a heading and its descendants for headings)
+// to new positions. Source is rewritten on drop and the file marked dirty.
+
+function _isBlankLine(s) { return /^\s*$/.test(s); }
+
+// Count the source-line count consumed by frontmatter, so block parsing
+// can start at the right offset.
+function _frontmatterLineCount(src) {
+  const fm = parseFrontmatter(src || "");
+  if (!fm.matched || !fm.consumed) return 0;
+  return src.slice(0, fm.consumed).split("\n").length - 1;
+}
+
+// Identify the top-level block starting at `lines[i]`. Returns
+// { kind, end } where `end` is inclusive. Returns null if line is a
+// skip line (blank or footnote-def — neither produces a rendered block).
+function _classifyBlockAt(lines, i) {
+  const ln = lines[i];
+  if (_isBlankLine(ln)) return null;
+
+  // Footnote definition (rendered separately at end, source line skipped)
+  if (/^\[\^[^\]]+\]:\s/.test(ln)) {
+    let end = i;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (_isBlankLine(lines[j])) break;
+      if (/^\[\^[^\]]+\]:\s/.test(lines[j])) break;
+      if (/^#{1,6}\s/.test(lines[j])) break;
+      end = j;
+    }
+    return { kind: "footnote-def", end, skip: true };
+  }
+
+  // ATX heading
+  const hM = ln.match(/^(#{1,6})\s+\S/);
+  if (hM) {
+    const level = hM[1].length;
+    let end = lines.length - 1;
+    for (let j = i + 1; j < lines.length; j++) {
+      const hM2 = lines[j].match(/^(#{1,6})\s+\S/);
+      if (hM2 && hM2[1].length <= level) { end = j - 1; break; }
+    }
+    return { kind: "heading", end, level };
+  }
+
+  // Fenced code (``` or ~~~)
+  const fM = ln.match(/^(`{3,}|~{3,})/);
+  if (fM) {
+    const fChar = fM[1][0];
+    const fLen = fM[1].length;
+    const closeRe = new RegExp(`^${fChar === "`" ? "`" : "~"}{${fLen},}\\s*$`);
+    let end = lines.length - 1;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (closeRe.test(lines[j])) { end = j; break; }
+    }
+    return { kind: "code", end };
+  }
+
+  // Display math: $$ alone on a line
+  if (/^\$\$\s*$/.test(ln)) {
+    let end = lines.length - 1;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (/^\$\$\s*$/.test(lines[j])) { end = j; break; }
+    }
+    return { kind: "math", end };
+  }
+  // $$ inline-open + close on same chunk handled by paragraph fall-through.
+
+  // Horizontal rule
+  if (/^([-*_])\s*\1\s*\1[\s\1]*$/.test(ln)) return { kind: "hr", end: i };
+
+  // Blockquote
+  if (/^>/.test(ln)) {
+    let end = i;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (_isBlankLine(lines[j])) break;
+      if (!/^>/.test(lines[j]) && !/^\s{2,}\S/.test(lines[j])) break;
+      end = j;
+    }
+    return { kind: "blockquote", end };
+  }
+
+  // Table: requires a separator line of |---|---| at i+1
+  if (/\|/.test(ln) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1]) && /\|/.test(lines[i + 1])) {
+    let end = i + 1;
+    for (let j = i + 2; j < lines.length; j++) {
+      if (_isBlankLine(lines[j])) break;
+      if (!/\|/.test(lines[j])) break;
+      end = j;
+    }
+    return { kind: "table", end };
+  }
+
+  // List (unordered/ordered). A list ends at a blank line that isn't followed
+  // by an indented continuation or another list item.
+  if (/^(\s{0,3})([-*+]|\d+[.)])\s+/.test(ln)) {
+    let end = i;
+    let lastNonBlank = i;
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j];
+      if (_isBlankLine(l)) {
+        // Peek ahead — list continues if next non-blank is indented or another list item.
+        let k = j + 1;
+        while (k < lines.length && _isBlankLine(lines[k])) k++;
+        if (k >= lines.length) break;
+        const next = lines[k];
+        if (/^(\s{2,})/.test(next) || /^(\s{0,3})([-*+]|\d+[.)])\s+/.test(next)) {
+          end = j;
+          continue;
+        }
+        break;
+      }
+      // Heading or fence at column 0 ends the list.
+      if (/^#{1,6}\s/.test(l) || /^(`{3,}|~{3,})/.test(l)) break;
+      lastNonBlank = j;
+      end = j;
+    }
+    return { kind: "list", end: lastNonBlank };
+  }
+
+  // Raw HTML block
+  if (/^<\/?[a-zA-Z][a-zA-Z0-9-]*/.test(ln) || /^<!--/.test(ln)) {
+    let end = i;
+    try { end = _scanLensBlockHtmlEnd(lines, i); } catch (_) { end = i; }
+    return { kind: "html", end };
+  }
+
+  // Paragraph: until blank line or block-starter.
+  let end = i;
+  for (let j = i + 1; j < lines.length; j++) {
+    const l = lines[j];
+    if (_isBlankLine(l)) break;
+    if (/^#{1,6}\s/.test(l)) break;
+    if (/^(`{3,}|~{3,})/.test(l)) break;
+    if (/^>/.test(l)) break;
+    if (/^\$\$\s*$/.test(l)) break;
+    if (/^\[\^[^\]]+\]:\s/.test(l)) break;
+    end = j;
+  }
+  return { kind: "paragraph", end };
+}
+
+// Walk the source and return top-level block descriptors (rendered ones only,
+// in order). Each entry: { startLine, endLine, kind }. Lines are 0-indexed
+// into the original source string (frontmatter included).
+function parseTopLevelBlocks(src) {
+  const out = [];
+  if (!src) return out;
+  const lines = src.split("\n");
+  const fmLines = _frontmatterLineCount(src);
+  let i = fmLines;
+  while (i < lines.length) {
+    if (_isBlankLine(lines[i])) { i++; continue; }
+    const info = _classifyBlockAt(lines, i);
+    if (!info) { i++; continue; }
+    if (!info.skip) {
+      out.push({ startLine: i, endLine: info.end, kind: info.kind });
+    }
+    i = info.end + 1;
+  }
+  return out;
+}
+
+// Annotate first-level children of the preview container with
+// data-start-line / data-end-line corresponding to source ranges.
+// Children that are not rendered markdown blocks (frontmatter card,
+// footnotes section, bib references) are skipped and left unannotated.
+function annotateBlockSourceLines(container, src) {
+  if (!container || !src) return;
+  const blocks = parseTopLevelBlocks(src);
+  let bi = 0;
+  const skipSelectors = new Set([
+    "frontmatter-card",
+    "footnotes",
+    "bib-refs",
+  ]);
+  for (const child of Array.from(container.children)) {
+    // Skip non-block wrappers injected by renderMarkdown.
+    const cls = child.classList;
+    let skip = false;
+    for (const c of skipSelectors) { if (cls.contains(c)) { skip = true; break; } }
+    if (skip) continue;
+    if (child.tagName === "SECTION" && child.classList.contains("footnotes")) continue;
+    const b = blocks[bi++];
+    if (!b) break;
+    child.dataset.startLine = String(b.startLine);
+    child.dataset.endLine = String(b.endLine);
+    child.dataset.blockKind = b.kind;
+    child.classList.add("md-block");
+  }
+}
+
+// Inject drag handles + drop zones into an already-annotated preview.
+function injectBlockReorderUi(container) {
+  if (!container) return;
+  if (state.settings.blockReorder === false) return;
+  // Remove any prior UI (the preview-diff may have left stale handles).
+  container.querySelectorAll(":scope > .block-drop-zone, :scope > .block-drag-handle").forEach(n => n.remove());
+  container.querySelectorAll(":scope > .md-block > .block-drag-handle").forEach(n => n.remove());
+
+  const annotated = Array.from(container.children).filter(c => c.classList.contains("md-block"));
+  if (!annotated.length) return;
+
+  // Drop zone before the first block.
+  const firstDz = _makeDropZone(0);
+  container.insertBefore(firstDz, annotated[0]);
+
+  for (let i = 0; i < annotated.length; i++) {
+    const el = annotated[i];
+    // Drag handle inside the block (positioned via CSS).
+    const handle = document.createElement("button");
+    handle.type = "button";
+    handle.className = "block-drag-handle";
+    handle.setAttribute("draggable", "true");
+    handle.setAttribute("aria-label", "Drag to reorder block");
+    handle.title = "Drag to reorder";
+    handle.textContent = "⋮⋮";
+    el.appendChild(handle);
+    el.classList.add("md-block-host");
+
+    // Drop zone after each block.
+    const dz = _makeDropZone(i + 1);
+    if (el.nextSibling) container.insertBefore(dz, el.nextSibling);
+    else container.appendChild(dz);
+  }
+}
+
+function _makeDropZone(index) {
+  const dz = document.createElement("div");
+  dz.className = "block-drop-zone";
+  dz.dataset.dropIndex = String(index);
+  return dz;
+}
+
+// ---- Drag state (lives on the active container) ----
+let _blockDrag = null; // { src, container, blocks }
+
+function _getOrderedBlocks(container) {
+  return Array.from(container.children).filter(c => c.classList.contains("md-block"));
+}
+
+function _handleBlockDragStart(e) {
+  const handle = e.target.closest(".block-drag-handle");
+  if (!handle) return;
+  const block = handle.closest(".md-block");
+  if (!block) return;
+  const container = block.parentElement;
+  const ordered = _getOrderedBlocks(container);
+  const idx = ordered.indexOf(block);
+  if (idx < 0) return;
+  _blockDrag = { container, fromIndex: idx, block };
+  block.classList.add("block-dragging");
+  try {
+    e.dataTransfer.effectAllowed = "move";
+    // Set drag image to the whole block so the user sees what's moving.
+    e.dataTransfer.setData("text/x-simple-mark-block", String(idx));
+    e.dataTransfer.setDragImage(block, 16, 16);
+  } catch (_) {}
+}
+
+function _handleBlockDragEnd() {
+  if (_blockDrag && _blockDrag.block) _blockDrag.block.classList.remove("block-dragging");
+  document.querySelectorAll(".block-drop-zone.dropping").forEach(n => n.classList.remove("dropping"));
+  _blockDrag = null;
+}
+
+function _handleBlockDragOver(e) {
+  if (!_blockDrag) return;
+  const dz = e.target.closest(".block-drop-zone");
+  if (!dz || dz.parentElement !== _blockDrag.container) return;
+  e.preventDefault();
+  try { e.dataTransfer.dropEffect = "move"; } catch (_) {}
+  if (!dz.classList.contains("dropping")) {
+    document.querySelectorAll(".block-drop-zone.dropping").forEach(n => n.classList.remove("dropping"));
+    dz.classList.add("dropping");
+  }
+}
+
+function _handleBlockDragLeave(e) {
+  const dz = e.target.closest(".block-drop-zone");
+  if (dz) dz.classList.remove("dropping");
+}
+
+function _handleBlockDrop(e) {
+  if (!_blockDrag) return;
+  const dz = e.target.closest(".block-drop-zone");
+  if (!dz || dz.parentElement !== _blockDrag.container) return;
+  e.preventDefault();
+  const toIndex = parseInt(dz.dataset.dropIndex, 10);
+  const fromIndex = _blockDrag.fromIndex;
+  _handleBlockDragEnd();
+  if (!Number.isFinite(toIndex)) return;
+  if (toIndex === fromIndex || toIndex === fromIndex + 1) return; // no-op
+  applyBlockReorder(fromIndex, toIndex);
+}
+
+// Rewrite the active file's content so the block at `fromIndex` is moved to
+// the position represented by `toIndex` (a drop-zone index in the rendered
+// ordering). Marks dirty, autosaves, re-renders.
+function applyBlockReorder(fromIndex, toIndex) {
+  const a = activeFile();
+  if (!a) return;
+  const blocks = parseTopLevelBlocks(a.content);
+  if (fromIndex < 0 || fromIndex >= blocks.length) return;
+  if (toIndex < 0 || toIndex > blocks.length) return;
+  const lines = a.content.split("\n");
+  const src = blocks[fromIndex];
+  // Extract the lifted slice (inclusive). Include the trailing blank line
+  // immediately after the block if there is one, so paragraph spacing is
+  // preserved on the move.
+  let cutEnd = src.endLine + 1;
+  if (cutEnd < lines.length && _isBlankLine(lines[cutEnd])) cutEnd++;
+  const lifted = lines.slice(src.startLine, cutEnd);
+
+  // Compute the line position for the drop. toIndex N means "before block N"
+  // (or after the last block when N === blocks.length).
+  let insertLine;
+  if (toIndex >= blocks.length) {
+    insertLine = lines.length;
+  } else {
+    insertLine = blocks[toIndex].startLine;
+  }
+
+  // Splice out the lifted range first, adjust the insert index if we removed
+  // lines before it.
+  const before = lines.slice(0, src.startLine);
+  const after = lines.slice(cutEnd);
+  let remaining = before.concat(after);
+  if (insertLine > src.startLine) insertLine -= (cutEnd - src.startLine);
+
+  // Ensure a blank separator before the insertion point so blocks don't fuse.
+  if (insertLine > 0 && remaining[insertLine - 1] != null && !_isBlankLine(remaining[insertLine - 1])
+      && (!lifted.length || !_isBlankLine(lifted[0]))) {
+    remaining.splice(insertLine, 0, "");
+    insertLine++;
+  }
+  // Ensure a blank separator after the lifted block when the following line is
+  // not blank and the lifted block doesn't already end with a blank line.
+  const liftedEndsBlank = lifted.length > 0 && _isBlankLine(lifted[lifted.length - 1]);
+  const followIsBlank = insertLine < remaining.length && _isBlankLine(remaining[insertLine]);
+  if (lifted.length > 0 && !liftedEndsBlank && insertLine < remaining.length && !followIsBlank) {
+    lifted.push("");
+  }
+
+  const finalLines = remaining.slice(0, insertLine).concat(lifted, remaining.slice(insertLine));
+  const next = finalLines.join("\n");
+  if (next === a.content) return;
+
+  a.content = next;
+  a.dirty = true;
+
+  // Keep the editor textarea (split/edit modes) in sync.
+  const ta = document.getElementById("editor-area");
+  if (ta) ta.value = a.content;
+
+  schedulePreviewRender();
+  scheduleAutoSave();
+  renderTitle();
+  renderTabs();
+  renderStatus();
+}
+
+// Walk every visible preview container and (re)annotate + (re)inject UI.
+function refreshBlockReorderUi() {
+  const a = activeFile();
+  if (!a) return;
+  const containers = [
+    document.getElementById("preview-inner"),
+    document.querySelector(".single:not(.review-mode) .reader-inner"),
+    document.querySelector(".single.review-mode .reader-inner"),
+  ].filter(Boolean);
+  for (const c of containers) {
+    // Strip any leftover drop zones / handles before re-annotating, so the
+    // block walker sees a clean child list.
+    c.querySelectorAll(":scope > .block-drop-zone").forEach(n => n.remove());
+    c.querySelectorAll(":scope > .md-block > .block-drag-handle").forEach(n => n.remove());
+    for (const ch of Array.from(c.children)) {
+      ch.classList.remove("md-block", "md-block-host", "block-dragging");
+      delete ch.dataset.startLine;
+      delete ch.dataset.endLine;
+      delete ch.dataset.blockKind;
+    }
+    if (state.settings.blockReorder === false) continue;
+    annotateBlockSourceLines(c, a.content);
+    injectBlockReorderUi(c);
+  }
+}
+
 // Sortable tables — click a <th> in the preview to sort rows by that column.
 // Source markdown is never mutated; this is a view-only transform on the
 // rendered DOM. Cycle: asc → desc → unsorted (original DOM order).
@@ -809,9 +1201,14 @@ function schedulePreviewRender() {
     if (!af) return;
     const preview = document.getElementById("preview-inner");
     if (preview) {
+      // Strip block-reorder UI before diffing so its DOM noise doesn't
+      // confuse the child-by-child comparison.
+      preview.querySelectorAll(":scope > .block-drop-zone").forEach(n => n.remove());
+      preview.querySelectorAll(":scope > .md-block > .block-drag-handle").forEach(n => n.remove());
       _applyPreviewDiff(preview, renderMarkdown(af.content, af.path).html);
       enhanceTables(preview);
       scheduleMermaid();
+      refreshBlockReorderUi();
     }
     renderOutline();
     renderAnnotations();
@@ -2326,6 +2723,7 @@ function setTweak(key, value) {
     if (!value) hideMermaidLivePanel();
     else scheduleMermaidLiveProbe();
   }
+  if (key === "blockReorder") refreshBlockReorderUi();
   if (key === "citationStyle") {
     const a = activeFile();
     if (a) {
@@ -4226,6 +4624,7 @@ function renderContent() {
   }
   // Post-render hooks for the freshly-rendered preview DOM.
   els.content.querySelectorAll(".reader-inner").forEach(enhanceTables);
+  refreshBlockReorderUi();
 }
 
 function attachSplitResizer() {
@@ -5815,6 +6214,7 @@ function renderSettings() {
       ${toggleRow("Scroll sync (split)", "scrollSync", t.scrollSync, TOOLTIPS.scrollSync)}
       ${toggleRow("Sortable tables (preview)", "sortableTables", t.sortableTables !== false, TOOLTIPS.sortableTables)}
       ${toggleRow("Inline mermaid preview (edit mode)", "inlineMermaidPreview", t.inlineMermaidPreview !== false, TOOLTIPS.inlineMermaidPreview)}
+      ${toggleRow("Drag-to-reorder preview blocks", "blockReorder", t.blockReorder !== false, TOOLTIPS.blockReorder)}
       ${row(`Auto-save delay <span class="val">${t.autoSaveDelay}ms</span>`, "Wait this long after the last keystroke before saving.", `
         <input class="tweak-slider" type="range" min="500" max="5000" step="100" value="${t.autoSaveDelay}" data-tk="autoSaveDelay"/>
       `)}
@@ -6474,6 +6874,14 @@ els.content.addEventListener("drop", (e) => {
   ta.focus();
   insertAtCursor(`![${imgName.replace(/\.[^.]+$/, "")}](${relPath})`);
 });
+
+// Drag-to-reorder top-level preview blocks. Scoped to .block-drag-handle so
+// it doesn't interfere with tab or sidebar DnD.
+els.app.addEventListener("dragstart", _handleBlockDragStart);
+els.app.addEventListener("dragend", _handleBlockDragEnd);
+els.app.addEventListener("dragover", _handleBlockDragOver);
+els.app.addEventListener("dragleave", _handleBlockDragLeave);
+els.app.addEventListener("drop", _handleBlockDrop);
 
 document.getElementById("btn-settings").onclick = () => toggleSettings();
 document.getElementById("btn-settings-close").onclick = () => toggleSettings(false);
@@ -9419,6 +9827,7 @@ const _STATIC_CMDS = [
   { id: "tog-scrollsync",label: "Toggle: Scroll sync (split)", kw: "scroll sync split", run: () => setTweak("scrollSync", !state.settings.scrollSync) },
   { id: "tog-sortable-tables", label: "Toggle: Sortable tables (preview)", kw: "table sort header column", run: () => setTweak("sortableTables", state.settings.sortableTables === false) },
   { id: "tog-inline-mermaid", label: "Toggle: Inline mermaid preview", kw: "mermaid diagram preview live caret", run: () => setTweak("inlineMermaidPreview", state.settings.inlineMermaidPreview === false) },
+  { id: "tog-block-reorder", label: "Toggle: Drag-to-reorder preview blocks", kw: "block reorder drag handle move section", run: () => setTweak("blockReorder", state.settings.blockReorder === false) },
 
   // Find / palette / settings
   { id: "find",     label: "Find (Ctrl+F)",       kw: "find search", run: () => toggleFind(true) },
