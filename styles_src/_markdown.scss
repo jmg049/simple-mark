@@ -194,6 +194,44 @@
 }
 .md tr:hover td { background: var(--t-accent-soft); }
 
+// Sortable tables — interactive header affordance + asc/desc indicator.
+.md table[data-sortable="1"] th[data-sort-bound] {
+  cursor: pointer;
+  user-select: none;
+  position: relative;
+  padding-right: 22px;
+  transition: background 120ms ease;
+}
+.md table[data-sortable="1"] th[data-sort-bound]:hover {
+  background: var(--t-accent-soft);
+  filter: brightness(0.97);
+}
+.md table[data-sortable="1"] th[data-sort-bound]:focus-visible {
+  outline: 2px solid var(--t-accent);
+  outline-offset: -2px;
+}
+.md table[data-sortable="1"] th[data-sort-bound]::after {
+  content: "";
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 9px;
+  opacity: 0.35;
+  letter-spacing: 0;
+  line-height: 1;
+}
+.md table[data-sortable="1"] th[data-sort-bound][data-sort-active="asc"]::after {
+  content: "\25B2"; // ▲
+  opacity: 1;
+  color: var(--t-accent-strong);
+}
+.md table[data-sortable="1"] th[data-sort-bound][data-sort-active="desc"]::after {
+  content: "\25BC"; // ▼
+  opacity: 1;
+  color: var(--t-accent-strong);
+}
+
 .md hr {
   border: none;
   height: 1px;

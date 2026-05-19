@@ -108,6 +108,7 @@ const TWEAK_DEFAULTS = {
   wordWrap: true,            // wrap long lines in the editor textarea
   vimMode: false,            // vim-style modal editing in the editor textarea
   scrollSync: true,          // split mode: source scroll → preview scroll
+  sortableTables: true,      // click table headers in the preview to sort rows
   splitRatio: 0.5,           // fraction of split view given to the source pane
   recents: [],               // [{ path, name, lastOpened }] persisted across sessions
   commands: [],              // user-defined custom commands
@@ -190,6 +191,7 @@ const TOOLTIPS = {
   wordWrap:          "Wrap long lines in the editor. Disable for code-heavy files.",
   scrollSync:        "In split mode, scroll the preview when you scroll the source.",
   equationNumbering: "Auto-number display-math blocks ($$...$$) and resolve \\ref{label} / \\eqref{label}. Add \\nonumber or \\notag inside a block to skip its number.",
+  sortableTables:    "Click a column header in the rendered preview to sort table rows. The source markdown is not modified.",
   reviewerName:      "Your name, shown in CriticMarkup comment tokens ({>>@name: …<<}).",
   criticAutoMarkup:  "When opening a file that contains CriticMarkup, default to markup view.",
   showAnnotations:   "Show the annotations panel listing all review comments and tracked changes (Ctrl+Shift+A).",
@@ -646,6 +648,122 @@ function _applyPreviewDiff(container, html) {
   while (container.children.length > nNew) container.removeChild(container.lastChild);
 }
 
+// Sortable tables — click a <th> in the preview to sort rows by that column.
+// Source markdown is never mutated; this is a view-only transform on the
+// rendered DOM. Cycle: asc → desc → unsorted (original DOM order).
+function _sortableNumericValue(s) {
+  // Strip currency, percent, commas, surrounding whitespace; if what's left
+  // parses cleanly as a float, return it; otherwise NaN.
+  const t = String(s == null ? "" : s).trim().replace(/[$£€¥,%]/g, "").replace(/\s+/g, "");
+  if (t === "") return NaN;
+  const n = parseFloat(t);
+  return Number.isFinite(n) && /^-?\d*\.?\d+(?:[eE][+-]?\d+)?$/.test(t) ? n : NaN;
+}
+function _sortTableByColumn(table, th) {
+  const colHeaders = Array.from(th.parentElement.children);
+  const colIndex = colHeaders.indexOf(th);
+  if (colIndex < 0) return;
+  // Cycle state lives on the table itself.
+  const cur = table.getAttribute("data-sort-col");
+  const curDir = table.getAttribute("data-sort-dir") || "";
+  let dir;
+  if (String(colIndex) !== cur)      dir = "asc";
+  else if (curDir === "asc")          dir = "desc";
+  else if (curDir === "desc")         dir = "none";
+  else                                dir = "asc";
+
+  // Operate per <tbody> so multi-body tables stay grouped.
+  const bodies = table.tBodies && table.tBodies.length
+    ? Array.from(table.tBodies)
+    : [table];
+  for (const tb of bodies) {
+    const rows = Array.from(tb.rows).filter(r => r.parentElement.tagName !== "THEAD");
+    if (!rows.length) continue;
+    // Snapshot the original order once so we can restore on the "none" step.
+    if (!tb.__origOrder) tb.__origOrder = rows.slice();
+    if (dir === "none") {
+      for (const r of tb.__origOrder) tb.appendChild(r);
+      continue;
+    }
+    const cells = rows.map(r => {
+      const c = r.children[colIndex];
+      return (c ? c.textContent : "").trim();
+    });
+    const numeric = cells.every(v => v === "" || !Number.isNaN(_sortableNumericValue(v)))
+                 && cells.some(v => v !== "" && !Number.isNaN(_sortableNumericValue(v)));
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    const idx = rows.map((r, i) => i);
+    idx.sort((ai, bi) => {
+      const av = cells[ai], bv = cells[bi];
+      const aE = av === "", bE = bv === "";
+      if (aE && bE) return 0;
+      if (aE) return 1;   // empties to the end regardless of dir
+      if (bE) return -1;
+      let cmp;
+      if (numeric) {
+        cmp = _sortableNumericValue(av) - _sortableNumericValue(bv);
+      } else {
+        cmp = collator.compare(av, bv);
+      }
+      return dir === "asc" ? cmp : -cmp;
+    });
+    for (const i of idx) tb.appendChild(rows[i]);
+  }
+
+  // Update indicator state.
+  table.setAttribute("data-sort-col", dir === "none" ? "" : String(colIndex));
+  table.setAttribute("data-sort-dir", dir === "none" ? "" : dir);
+  for (const h of colHeaders) {
+    h.removeAttribute("data-sort-active");
+    h.setAttribute("aria-sort", "none");
+  }
+  if (dir !== "none") {
+    th.setAttribute("data-sort-active", dir);
+    th.setAttribute("aria-sort", dir === "asc" ? "ascending" : "descending");
+  }
+}
+function enhanceTables(container) {
+  if (!container) return;
+  const enabled = state.settings.sortableTables !== false;
+  const tables = container.querySelectorAll("table");
+  for (const table of tables) {
+    if (!enabled) {
+      if (table.dataset.sortable === "1") {
+        table.removeAttribute("data-sortable");
+        table.removeAttribute("data-sort-col");
+        table.removeAttribute("data-sort-dir");
+        table.querySelectorAll("th[data-sort-bound]").forEach(h => {
+          h.removeAttribute("data-sort-bound");
+          h.removeAttribute("data-sort-active");
+          h.removeAttribute("aria-sort");
+          h.removeAttribute("tabindex");
+          h.removeAttribute("role");
+        });
+      }
+      continue;
+    }
+    table.dataset.sortable = "1";
+    const heads = table.querySelectorAll("thead th, tr:first-child th");
+    for (const th of heads) {
+      if (th.dataset.sortBound === "1") continue;
+      th.dataset.sortBound = "1";
+      th.setAttribute("tabindex", "0");
+      th.setAttribute("role", "button");
+      th.setAttribute("aria-sort", "none");
+      th.addEventListener("click", (e) => {
+        e.preventDefault();
+        _sortTableByColumn(table, th);
+      });
+      th.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          _sortTableByColumn(table, th);
+        }
+      });
+    }
+  }
+}
+
 let __renderTimer = null;
 // Scale the debounce delay with document size so the parser is never
 // triggered faster than it can complete. Thresholds are conservative:
@@ -668,6 +786,7 @@ function schedulePreviewRender() {
     const preview = document.getElementById("preview-inner");
     if (preview) {
       _applyPreviewDiff(preview, renderMarkdown(af.content, af.path).html);
+      enhanceTables(preview);
       scheduleMermaid();
     }
     renderOutline();
@@ -1865,6 +1984,9 @@ function setTweak(key, value) {
   // Browser spell-check feeds into the prose-rule gate; re-check so any
   // stale spell underlines drop when both sources end up off.
   if (key === "spellcheck" && typeof runProseCheck === "function") runProseCheck();
+  if (key === "sortableTables") {
+    document.querySelectorAll(".reader-inner").forEach(enhanceTables);
+  }
   renderTabs();
   renderSettings();
   renderSidebar();
@@ -1892,6 +2014,7 @@ function rerunMermaidOnExisting() {
   ].filter(Boolean);
   for (const t of targets) {
     t.innerHTML = renderMarkdown(a.content, a.path).html;
+    enhanceTables(t);
   }
   scheduleMermaid();
 }
@@ -3688,6 +3811,8 @@ function renderContent() {
     updateHighlight();
     attachSplitResizer();
   }
+  // Post-render hooks for the freshly-rendered preview DOM.
+  els.content.querySelectorAll(".reader-inner").forEach(enhanceTables);
 }
 
 function attachSplitResizer() {
@@ -5275,6 +5400,7 @@ function renderSettings() {
       ${toggleRow("Word wrap", "wordWrap", t.wordWrap !== false, TOOLTIPS.wordWrap)}
       ${toggleRow("Vim mode", "vimMode", t.vimMode, "Modal editing: Normal, Insert, and Visual modes with standard vim keybindings.")}
       ${toggleRow("Scroll sync (split)", "scrollSync", t.scrollSync, TOOLTIPS.scrollSync)}
+      ${toggleRow("Sortable tables (preview)", "sortableTables", t.sortableTables !== false, TOOLTIPS.sortableTables)}
       ${row(`Auto-save delay <span class="val">${t.autoSaveDelay}ms</span>`, "Wait this long after the last keystroke before saving.", `
         <input class="tweak-slider" type="range" min="500" max="5000" step="100" value="${t.autoSaveDelay}" data-tk="autoSaveDelay"/>
       `)}
@@ -8592,6 +8718,7 @@ const _STATIC_CMDS = [
   { id: "tog-focus",    label: "Toggle: Focus mode (Ctrl+Shift+F)", kw: "focus dim spotlight concentration", run: () => setTweak("focusMode", !state.settings.focusMode) },
   { id: "tog-autosave",  label: "Toggle: Auto-save", kw: "autosave save automatic", run: () => setTweak("autoSave", !state.settings.autoSave) },
   { id: "tog-scrollsync",label: "Toggle: Scroll sync (split)", kw: "scroll sync split", run: () => setTweak("scrollSync", !state.settings.scrollSync) },
+  { id: "tog-sortable-tables", label: "Toggle: Sortable tables (preview)", kw: "table sort header column", run: () => setTweak("sortableTables", state.settings.sortableTables === false) },
 
   // Find / palette / settings
   { id: "find",     label: "Find (Ctrl+F)",       kw: "find search", run: () => toggleFind(true) },
