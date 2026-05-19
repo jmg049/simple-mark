@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - Typography: font stacks now pick up Inter, Source Sans 3, Noto Sans, Ubuntu, Cantarell, JetBrains Mono, Fira Code, Cascadia Code, and many more locally-installed fonts automatically — no web-font request needed if they are already on the system; `--font-display` is now a distinct geometric/rounded sans stack (DM Sans, Outfit, Nunito) rather than a copy of the body stack
+- Themes: error, success, and warning colours in diff stats, lint severity badges, KaTeX error blocks, and Mermaid failures now adapt to each theme via semantic tokens instead of hardcoded hex values
 
 ### Fixed
 

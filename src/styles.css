@@ -18,21 +18,31 @@
   --ink-800: #171717;
   --ink-700: #2a2a2a;
   --ink-600: #4b5563;
-  --ink-400: #6d6860;
-  /* darkened from #8a857e: ~4.7:1 on eggshell (WCAG 1.4.3) */
+  --ink-400: #6d6860; /* darkened from #8a857e: ~4.7:1 on eggshell (WCAG 1.4.3) */
   /*
- * Fonts — three roles:
- *   sans    — UI chrome, body prose (picks up Inter, Ubuntu, Noto, etc. if installed)
- *   display — headings, welcome screen (geometric/rounded sans preferred)
- *   mono    — code blocks, editor, inline code
- *
- * Each stack prefers common locally-installed fonts before falling back to
- * system-ui so users with popular fonts installed get them automatically.
- * Inter / Poppins / Geist are also available on-demand via settings.
- */
-  --font-sans: "Inter", "Source Sans 3", "Source Sans Pro", "Noto Sans", "Ubuntu", "Cantarell", "Fira Sans", "Oxygen", "Droid Sans", "Helvetica Neue", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-display: "DM Sans", "Outfit", "Nunito", "Overpass", "Jost", "Plus Jakarta Sans", "Exo 2", "Raleway", system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
-  --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", "Cascadia Mono", "Source Code Pro", "Hack", "Iosevka", "Inconsolata", "IBM Plex Mono", "Noto Mono", "DejaVu Sans Mono", ui-monospace, "SF Mono", "Menlo", "Roboto Mono", monospace;
+   * Fonts — three roles:
+   *   sans    — UI chrome, body prose (picks up Inter, Ubuntu, Noto, etc. if installed)
+   *   display — headings, welcome screen (geometric/rounded sans preferred)
+   *   mono    — code blocks, editor, inline code
+   *
+   * Each stack prefers common locally-installed fonts before falling back to
+   * system-ui so users with popular fonts installed get them automatically.
+   * Inter / Poppins / Geist are also available on-demand via settings.
+   */
+  --font-sans:
+    'Inter', 'Source Sans 3', 'Source Sans Pro',
+    'Noto Sans', 'Ubuntu', 'Cantarell', 'Fira Sans',
+    'Oxygen', 'Droid Sans', 'Helvetica Neue',
+    system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-display:
+    'DM Sans', 'Outfit', 'Nunito', 'Overpass', 'Jost',
+    'Plus Jakarta Sans', 'Exo 2', 'Raleway',
+    system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
+  --font-mono:
+    'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Cascadia Mono',
+    'Source Code Pro', 'Hack', 'Iosevka', 'Inconsolata',
+    'IBM Plex Mono', 'Noto Mono', 'DejaVu Sans Mono',
+    ui-monospace, 'SF Mono', 'Menlo', 'Roboto Mono', monospace;
 }
 
 /* ============================================================
@@ -87,9 +97,7 @@
   color-scheme: light;
 }
 
-[data-theme=eggshell] {
-  /* default */
-}
+[data-theme=eggshell] { /* default */ }
 
 [data-theme=eggshell-warm] {
   --t-app-bg: #efece4;
@@ -115,8 +123,7 @@
   --t-statusbar-fg: #ffffff;
   --t-fg-1: #111111;
   --t-fg-2: #4b5563;
-  --t-fg-3: #6e737c;
-  /* was #9ca3af: 2.54:1 WCAG fail → 4.77:1 on white */
+  --t-fg-3: #6e737c; /* was #9ca3af: 2.54:1 WCAG fail → 4.77:1 on white */
   --t-hairline: rgba(0, 0, 0, 0.07);
   --t-pre-bg: #f5f5f5;
   --t-kbd-bg: #f0f0f0;
@@ -160,8 +167,7 @@
   --t-tab-active: #f1f4ee;
   --t-fg-1: #1f2a25;
   --t-fg-2: #4e5a54;
-  --t-fg-3: #606c68;
-  /* was #8b9690: 2.76:1 WCAG fail → 4.92:1 on canvas */
+  --t-fg-3: #606c68; /* was #8b9690: 2.76:1 WCAG fail → 4.92:1 on canvas */
   --t-hairline: rgba(31, 42, 37, 0.10);
   --t-pre-bg: #dde3da;
   --t-pre-fg: #1f2a25;
@@ -182,8 +188,7 @@
   --t-statusbar-fg: #d9efe4;
   --t-fg-1: #e8f0eb;
   --t-fg-2: #9eb3a8;
-  --t-fg-3: #7a8f87;
-  /* was #5b6e65: 3.18:1 borderline → 5.03:1 on canvas */
+  --t-fg-3: #7a8f87; /* was #5b6e65: 3.18:1 borderline → 5.03:1 on canvas */
   --t-accent: #34d399;
   --t-accent-strong: #6ee7b7;
   --t-accent-soft: rgba(52, 211, 153, 0.12);
@@ -229,8 +234,7 @@
   --t-statusbar-fg: #e5e5e5;
   --t-fg-1: #ededed;
   --t-fg-2: #a3a3a3;
-  --t-fg-3: #898989;
-  /* was #6b6b6b: 2.99:1 WCAG fail → 4.55:1 on canvas */
+  --t-fg-3: #898989; /* was #6b6b6b: 2.99:1 WCAG fail → 4.55:1 on canvas */
   --t-accent: #d4af37;
   --t-accent-strong: #e6c14b;
   --t-accent-soft: rgba(212, 175, 55, 0.10);
@@ -275,8 +279,7 @@
   --t-statusbar-fg: #ffffff;
   --t-fg-1: #fafafa;
   --t-fg-2: #a3a3a3;
-  --t-fg-3: #777777;
-  /* was #5a5a5a: 2.96:1 WCAG fail → 4.55:1 on canvas */
+  --t-fg-3: #777777; /* was #5a5a5a: 2.96:1 WCAG fail → 4.55:1 on canvas */
   --t-accent: #34d399;
   --t-accent-strong: #6ee7b7;
   --t-accent-soft: rgba(52, 211, 153, 0.10);
@@ -649,50 +652,7 @@ body {
   outline-offset: -2px;
 }
 
-/* Right-click context menu (tabs + file tree) */
-.tab-ctx-menu {
-  position: fixed;
-  z-index: 9999;
-  min-width: 200px;
-  padding: 4px;
-  border-radius: 8px;
-  background: var(--t-panel-solid);
-  border: 1px solid var(--t-hairline);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.1);
-  font-family: var(--font-sans);
-  font-size: 13px;
-  color: var(--t-fg-1);
-}
-
-.tab-ctx-item {
-  padding: 6px 10px;
-  border-radius: 5px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.tab-ctx-item:hover {
-  background: var(--t-accent-soft);
-  color: var(--t-accent-strong);
-}
-
-.tab-ctx-item.disabled {
-  color: var(--t-fg-3);
-  cursor: default;
-  opacity: 0.6;
-}
-
-.tab-ctx-item.disabled:hover {
-  background: transparent;
-  color: var(--t-fg-3);
-}
-
-.tab-ctx-sep {
-  height: 1px;
-  background: var(--t-hairline);
-  margin: 4px 6px;
-}
-
+/* Right-click context menu canonical definition — see also outline/tab area below */
 /* Clickable status-bar groups (added in batch 5) */
 .statusbar [data-status] {
   cursor: pointer;
@@ -1085,13 +1045,13 @@ body {
 }
 
 .ext-change-stats .ec-add {
-  background: rgba(40, 167, 69, 0.15);
-  color: #1f7a36;
+  background: var(--t-success-bg);
+  color: var(--t-success-fg);
 }
 
 .ext-change-stats .ec-del {
-  background: rgba(220, 53, 69, 0.15);
-  color: #a82935;
+  background: var(--t-error-bg);
+  color: var(--t-error-fg);
 }
 
 .ext-change-stats .ec-meta {
@@ -1130,24 +1090,24 @@ body {
 }
 
 .ext-change-diff .diff-add {
-  background: rgba(40, 167, 69, 0.12);
+  background: var(--t-success-bg);
 }
 
 .ext-change-diff .diff-add .diff-op {
-  color: #1f7a36;
+  color: var(--t-success-fg);
 }
 
 .ext-change-diff .diff-del {
-  background: rgba(220, 53, 69, 0.12);
+  background: var(--t-error-bg);
 }
 
 .ext-change-diff .diff-del .diff-op {
-  color: #a82935;
+  color: var(--t-error-fg);
 }
 
 /* Resilient rendering: mermaid errors + clipped <style> blocks (batch 9) */
 .reader-inner .mermaid-failed {
-  background: rgba(220, 53, 69, 0.08);
+  background: var(--t-error-bg);
   border: 1px solid rgba(220, 53, 69, 0.35);
   border-radius: 8px;
   padding: 10px 12px;
@@ -1156,7 +1116,7 @@ body {
 
 .mermaid-error-title {
   font-weight: 700;
-  color: #a82935;
+  color: var(--t-error-fg);
   margin-bottom: 6px;
 }
 
@@ -1194,8 +1154,8 @@ body {
 
 /* KaTeX error visibility */
 .katex-error {
-  color: #a82935 !important;
-  background: rgba(220, 53, 69, 0.08);
+  color: var(--t-error-fg) !important;
+  background: var(--t-error-bg);
   padding: 0 4px;
   border-radius: 3px;
 }
@@ -1329,13 +1289,13 @@ body {
 }
 
 .lint-row .lint-sev.sev-error {
-  background: rgba(220, 53, 69, 0.18);
-  color: #a82935;
+  background: var(--t-error-bg);
+  color: var(--t-error-fg);
 }
 
 .lint-row .lint-sev.sev-warning {
-  background: rgba(255, 193, 7, 0.2);
-  color: #8a6500;
+  background: var(--t-warning-bg);
+  color: var(--t-warning-fg);
 }
 
 .lint-row .lint-sev.sev-info {
@@ -2279,30 +2239,48 @@ body.dragging-resizer, body.dragging-resizer * {
   color: var(--t-fg-1) !important;
 }
 
+/* Right-click context menu (tabs + file tree) */
 .tab-ctx-menu {
   position: fixed;
+  z-index: 9999;
+  min-width: 200px;
+  padding: 4px;
+  border-radius: 8px;
   background: var(--t-panel-solid);
   border: 1px solid var(--t-hairline-strong);
-  border-radius: 8px;
   box-shadow: var(--t-shadow-lg);
-  z-index: 50;
-  overflow: hidden;
-  min-width: 160px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  color: var(--t-fg-1);
 }
 
 .tab-ctx-item {
   padding: 8px 14px;
   font-size: 12.5px;
   color: var(--t-fg-1);
+  border-radius: 5px;
   cursor: pointer;
+  user-select: none;
 }
 .tab-ctx-item:hover {
   background: var(--t-accent-soft);
+  color: var(--t-accent-strong);
 }
 .tab-ctx-item.disabled {
   color: var(--t-fg-3);
   cursor: default;
   pointer-events: none;
+  opacity: 0.6;
+}
+.tab-ctx-item.disabled:hover {
+  background: transparent;
+  color: var(--t-fg-3);
+}
+
+.tab-ctx-sep {
+  height: 1px;
+  background: var(--t-hairline);
+  margin: 4px 6px;
 }
 
 .wl-toast {
@@ -4075,9 +4053,9 @@ details.tweak-section[open] > summary.tweak-section-title::before {
     color-scheme: light !important;
   }
   .titlebar, .toolbar, .formatbar, .statusbar,
-.sidebar, .outline, .findbar,
-.settings-overlay, .palette-overlay,
-.switcher-overlay, .gsearch-overlay {
+  .sidebar, .outline, .findbar,
+  .settings-overlay, .palette-overlay,
+  .switcher-overlay, .gsearch-overlay {
     display: none !important;
   }
   html, body {
@@ -5203,12 +5181,12 @@ details.tweak-section[open] > summary.tweak-section-title::before {
 .lens-html {
   position: relative;
   /* No border, no background, no card. The rendered HTML
-   carries its own visual. We only add a hair of breathing
-   space so adjacent prose doesn't crowd it. */
+     carries its own visual. We only add a hair of breathing
+     space so adjacent prose doesn't crowd it. */
   padding: 4px 0;
   /* a faint left-margin glyph indicates "richer representation
-   available". Sits in the inner padding so it never touches
-   the content. */
+     available". Sits in the inner padding so it never touches
+     the content. */
 }
 .lens-html .lens-glyph {
   position: absolute;
@@ -6398,3 +6376,5 @@ details.tweak-section[open] > summary.tweak-section-title::before {
   color: #fcd34d;
   background: rgba(253, 224, 71, 0.18);
 }
+
+/*# sourceMappingURL=styles.css.map */
