@@ -764,6 +764,14 @@ pub struct BibEntry {
     file: String,
     label: String,
     year: Option<String>,
+    author: Option<String>,
+    title: Option<String>,
+    journal: Option<String>,
+    booktitle: Option<String>,
+    publisher: Option<String>,
+    volume: Option<String>,
+    number: Option<String>,
+    pages: Option<String>,
 }
 
 fn collect_bib_dir(root: &Path, out: &mut Vec<BibEntry>, depth: usize) {
@@ -874,12 +882,26 @@ fn parse_bib(src: &str, file: &str, out: &mut Vec<BibEntry>) {
             (Some(a), None) => short_author(a),
             (None, None) => key.clone(),
         };
+        let journal = field(body, "journal");
+        let booktitle = field(body, "booktitle");
+        let publisher = field(body, "publisher");
+        let volume = field(body, "volume");
+        let number = field(body, "number");
+        let pages = field(body, "pages");
         out.push(BibEntry {
             key,
             kind: kind.to_lowercase(),
             file: file.to_string(),
             label,
             year,
+            author,
+            title,
+            journal,
+            booktitle,
+            publisher,
+            volume,
+            number,
+            pages,
         });
         i = k;
     }

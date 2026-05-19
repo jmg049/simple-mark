@@ -4977,6 +4977,49 @@ details.tweak-section[open] > summary.tweak-section-title::before {
   opacity: 0.75;
 }
 
+/* Citations — inline @key markers and the appended References section. */
+.md .bib-cite {
+  color: var(--t-accent);
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.md .bib-cite:hover {
+  text-decoration: underline;
+}
+
+.md .bib-refs {
+  margin: 2.5em 0 0;
+  padding-top: 1.25em;
+  border-top: 1px solid var(--t-border);
+  font-size: 0.95em;
+  color: var(--t-fg);
+}
+.md .bib-refs h2 {
+  font-size: 1.15em;
+  margin: 0 0 0.75em;
+}
+.md .bib-refs ol, .md .bib-refs ul {
+  margin: 0;
+  padding-left: 1.5em;
+}
+.md .bib-refs li {
+  margin-bottom: 0.45em;
+  line-height: 1.5;
+  scroll-margin-top: 4em;
+}
+.md .bib-refs li:target {
+  background: var(--t-selection);
+  border-radius: 3px;
+  padding: 1px 4px;
+  margin-left: -4px;
+}
+.md .bib-refs em {
+  font-style: italic;
+}
+
 /* ============================================================
    Highlight.js — token colours derived from theme tokens.
    We pick warm amber / cool blue / pink-magenta so they read well

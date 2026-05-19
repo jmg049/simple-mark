@@ -152,6 +152,11 @@ const TWEAK_DEFAULTS = {
   // Math
   equationNumbering: true,  // auto-number $$...$$ blocks and resolve \ref / \eqref
 
+  // Citations — how `@key` references render in the preview. "none" leaves
+  // the @key text alone. Both "numbered" and "author-year" also append a
+  // formatted References section at the end of the preview.
+  citationStyle: "numbered", // "numbered" | "author-year" | "none"
+
   // Review / CriticMarkup
   reviewerName:     "",     // injected into {>>@name: <<} comment tokens
   criticAutoMarkup: false,  // open markup-view by default when CM tokens detected
@@ -205,6 +210,7 @@ const TOOLTIPS = {
   wordWrap:          "Wrap long lines in the editor. Disable for code-heavy files.",
   scrollSync:        "In split mode, scroll the preview when you scroll the source.",
   equationNumbering: "Auto-number display-math blocks ($$...$$) and resolve \\ref{label} / \\eqref{label}. Add \\nonumber or \\notag inside a block to skip its number.",
+  citationStyle:     "How @key references render. Numbered shows [1], [2]…; Author-year shows (Smith 2024). Both also render a References section at the end of the preview. \"None\" leaves the raw @key text untouched.",
   sortableTables:    "Click a column header in the rendered preview to sort table rows. The source markdown is not modified.",
   inlineMermaidPreview: "When the caret is inside a ```mermaid fenced block (Edit mode), show a floating live preview panel beside the editor. Errors render inline.",
   reviewerName:      "Your name, shown in CriticMarkup comment tokens ({>>@name: …<<}).",
@@ -987,6 +993,171 @@ function scheduleMermaidLiveProbe() {
   __mermaidLiveTimer = setTimeout(() => renderMermaidLive(block.source), 250);
 }
 
+// ---------- Citations (inline replacement + References section) ----------
+// Pull the first author's family name out of a BibTeX `author` field.
+// Handles "Last, First" and "First Last". Joiners with " and ".
+function _bibAuthors(field) {
+  if (!field) return [];
+  return field.split(/\s+and\s+/i).map(s => s.trim()).filter(Boolean);
+}
+function _bibFamilyName(one) {
+  if (!one) return "";
+  const t = one.trim();
+  if (t.includes(",")) return t.slice(0, t.indexOf(",")).trim();
+  const parts = t.split(/\s+/);
+  return parts[parts.length - 1] || t;
+}
+function _bibFullName(one) {
+  // "Last, First" -> "First Last"; otherwise leave alone.
+  const t = one.trim();
+  const c = t.indexOf(",");
+  if (c < 0) return t;
+  const last = t.slice(0, c).trim();
+  const first = t.slice(c + 1).trim();
+  return first ? `${first} ${last}` : last;
+}
+function _bibAuthorYearTag(entry) {
+  const authors = _bibAuthors(entry.author);
+  const year = entry.year || "n.d.";
+  if (authors.length === 0) return `(${entry.key} ${year})`;
+  if (authors.length === 1) return `(${_bibFamilyName(authors[0])} ${year})`;
+  if (authors.length === 2)
+    return `(${_bibFamilyName(authors[0])} & ${_bibFamilyName(authors[1])} ${year})`;
+  return `(${_bibFamilyName(authors[0])} et al. ${year})`;
+}
+function _bibFormattedRef(entry) {
+  // Minimal renderer: Author(s) (Year). *Title*. Type-specific suffix.
+  const authors = _bibAuthors(entry.author).map(_bibFullName);
+  let authorStr;
+  if (authors.length === 0) authorStr = "";
+  else if (authors.length <= 2) authorStr = authors.join(" & ");
+  else authorStr = `${authors.slice(0, -1).join(", ")}, & ${authors[authors.length - 1]}`;
+  const year = entry.year ? `(${entry.year})` : "(n.d.)";
+  const title = entry.title ? `<em>${escapeHtmlBasic(entry.title)}</em>` : "";
+  const parts = [];
+  if (authorStr) parts.push(escapeHtmlBasic(authorStr));
+  parts.push(year + ".");
+  if (title) parts.push(title + ".");
+  const kind = (entry.kind || entry.type || "").toLowerCase();
+  let suffix = "";
+  if (kind === "article" && entry.journal) {
+    suffix = escapeHtmlBasic(entry.journal);
+    if (entry.volume) {
+      suffix += ` ${escapeHtmlBasic(entry.volume)}`;
+      if (entry.number) suffix += `(${escapeHtmlBasic(entry.number)})`;
+    }
+    if (entry.pages) suffix += `, ${escapeHtmlBasic(entry.pages)}`;
+    suffix += ".";
+  } else if (kind === "book" && entry.publisher) {
+    suffix = `${escapeHtmlBasic(entry.publisher)}.`;
+  } else if ((kind === "inproceedings" || kind === "incollection") && entry.booktitle) {
+    suffix = `In ${escapeHtmlBasic(entry.booktitle)}`;
+    if (entry.pages) suffix += `, ${escapeHtmlBasic(entry.pages)}`;
+    if (entry.publisher) suffix += `. ${escapeHtmlBasic(entry.publisher)}`;
+    suffix += ".";
+  } else if (entry.publisher) {
+    suffix = `${escapeHtmlBasic(entry.publisher)}.`;
+  }
+  return [parts.join(" "), suffix].filter(Boolean).join(" ");
+}
+
+// Walk the rendered HTML, replace `@key` matches inside text nodes (skipping
+// <code>, <pre>, <a>, headings, math). Returns { html, cited } where `cited`
+// is the ordered list of unique keys in first-appearance order, plus the
+// resolved entry (or null when unknown).
+function _renderCitationsInHtml(html, style) {
+  if (style === "none" || !html || __bibIndex.length === 0) {
+    return { html, cited: [] };
+  }
+  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
+  const root = doc.body.firstChild;
+  if (!root) return { html, cited: [] };
+
+  const cited = [];               // ordered unique keys (only resolved ones get numbered)
+  const orderIndex = new Map();   // key -> 1-based number for "numbered"
+  const SKIP_TAGS = new Set(["CODE", "PRE", "SCRIPT", "STYLE", "A"]);
+
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      let p = node.parentNode;
+      while (p && p !== root) {
+        if (p.nodeType === 1 && SKIP_TAGS.has(p.tagName)) return NodeFilter.FILTER_REJECT;
+        p = p.parentNode;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+
+  const re = /(^|[^A-Za-z0-9_/])@([A-Za-z][A-Za-z0-9_:\-]*)/g;
+  const targets = [];
+  let n;
+  while ((n = walker.nextNode())) targets.push(n);
+
+  for (const textNode of targets) {
+    const text = textNode.nodeValue;
+    if (!text.includes("@")) continue;
+    re.lastIndex = 0;
+    let last = 0;
+    let m;
+    const frag = doc.createDocumentFragment();
+    let touched = false;
+    while ((m = re.exec(text))) {
+      const before = m[1];
+      const key = m[2];
+      const entry = __bibByKey.get(key);
+      if (!entry) continue; // leave unknown @keys as-is
+      touched = true;
+      const startIdx = m.index + before.length;
+      if (startIdx > last) frag.appendChild(doc.createTextNode(text.slice(last, startIdx)));
+      let num = orderIndex.get(key);
+      if (num == null) {
+        num = cited.length + 1;
+        orderIndex.set(key, num);
+        cited.push({ key, entry });
+      }
+      const span = doc.createElement("a");
+      span.className = "bib-cite";
+      span.setAttribute("href", `#bib-${key}`);
+      span.setAttribute("data-bib-key", key);
+      const title = _bibFormattedRef(entry).replace(/<[^>]+>/g, "");
+      if (title) span.setAttribute("title", title);
+      span.textContent = style === "author-year"
+        ? _bibAuthorYearTag(entry)
+        : `[${num}]`;
+      frag.appendChild(span);
+      last = m.index + m[0].length;
+    }
+    if (!touched) continue;
+    if (last < text.length) frag.appendChild(doc.createTextNode(text.slice(last)));
+    textNode.parentNode.replaceChild(frag, textNode);
+  }
+
+  if (cited.length === 0) {
+    return { html: root.innerHTML, cited };
+  }
+
+  // Build the References section, sorted per style.
+  let ordered = cited.slice();
+  if (style === "author-year") {
+    ordered.sort((a, b) => {
+      const fa = _bibFamilyName(_bibAuthors(a.entry.author)[0] || a.entry.key).toLowerCase();
+      const fb = _bibFamilyName(_bibAuthors(b.entry.author)[0] || b.entry.key).toLowerCase();
+      if (fa !== fb) return fa < fb ? -1 : 1;
+      const ya = a.entry.year || "";
+      const yb = b.entry.year || "";
+      return ya < yb ? -1 : ya > yb ? 1 : 0;
+    });
+  }
+  const isNumbered = style !== "author-year";
+  const listTag = isNumbered ? "ol" : "ul";
+  const items = ordered.map(({ key, entry }) => {
+    const body = _bibFormattedRef(entry);
+    return `<li id="bib-${escapeHtmlBasic(key)}" data-bib-key="${escapeHtmlBasic(key)}">${body}</li>`;
+  }).join("");
+  const section = `<section class="bib-refs" aria-label="References"><h2>References</h2><${listTag}>${items}</${listTag}></section>`;
+  return { html: root.innerHTML + section, cited };
+}
+
 function renderMarkdown(src, filePath = null) {
   src = src || "";
 
@@ -1053,6 +1224,12 @@ function renderMarkdown(src, filePath = null) {
       return `<li id="fn-${id}">${text}<a href="#fnref-${id}" class="fn-back" aria-label="Back">↩</a></li>`;
     }).join("");
     html += `<section class="footnotes" aria-label="Footnotes"><hr class="footnote-sep"><ol>${lis}</ol></section>`;
+  }
+
+  // Inline citation replacement + References section.
+  const citeStyle = state.settings.citationStyle || "numbered";
+  if (citeStyle !== "none") {
+    html = _renderCitationsInHtml(html, citeStyle).html;
   }
 
   html = sanitizePreviewHtml(html);
@@ -2148,6 +2325,19 @@ function setTweak(key, value) {
   if (key === "inlineMermaidPreview") {
     if (!value) hideMermaidLivePanel();
     else scheduleMermaidLiveProbe();
+  }
+  if (key === "citationStyle") {
+    const a = activeFile();
+    if (a) {
+      const targets = [
+        document.getElementById("preview-inner"),
+        document.querySelector(".single .reader-inner"),
+      ].filter(Boolean);
+      for (const tgt of targets) {
+        tgt.innerHTML = renderMarkdown(a.content, a.path).html;
+        enhanceTables(tgt);
+      }
+    }
   }
   renderTabs();
   renderSettings();
@@ -5649,6 +5839,18 @@ function renderSettings() {
       <summary class="tweak-section-title">Math</summary>
       <div class="hint">Display-math blocks (<code>$$ … $$</code>) get sequential numbers. Use <code>\label{name}</code> inside a block, then <code>\ref{name}</code> (yields <em>1</em>) or <code>\eqref{name}</code> (yields <em>(1)</em>) anywhere in inline math. Add <code>\nonumber</code> or <code>\notag</code> to skip a block.</div>
       ${toggleRow("Equation numbering", "equationNumbering", t.equationNumbering !== false, TOOLTIPS.equationNumbering)}
+    </details>
+
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Citations</summary>
+      <div class="hint">Render <code>@key</code> references from <code>.bib</code> files indexed in the open folder. Unknown keys are left untouched. A References section is appended to the preview when there is at least one resolved citation.</div>
+      ${row("Citation style", TOOLTIPS.citationStyle, `
+        <select class="tweak-select" data-tk="citationStyle" title="${esc(TOOLTIPS.citationStyle)}">
+          <option value="numbered"${(t.citationStyle || "numbered") === "numbered" ? " selected" : ""}>Numbered — [1], [2]</option>
+          <option value="author-year"${t.citationStyle === "author-year" ? " selected" : ""}>Author-year — (Smith 2024)</option>
+          <option value="none"${t.citationStyle === "none" ? " selected" : ""}>None — leave @key as-is</option>
+        </select>
+      `)}
     </details>
 
     <details class="tweak-section">
