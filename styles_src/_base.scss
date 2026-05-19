@@ -630,7 +630,7 @@ body {
 /* Body grid */
 .body {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto 1fr auto auto;
   min-height: 0;
   overflow: hidden;
 }

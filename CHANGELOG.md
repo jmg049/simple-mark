@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Review: accept/reject buttons in the annotations panel now apply changes immediately in all modes — they previously did nothing in Review mode (no textarea) and gave no visible feedback in Edit mode; changes now take effect with a synchronous re-render across all modes
+- Review: `{>>comment<<}` tokens now show a small amber ▾ marker so they are visible and hoverable; previously the comment anchor was a zero-width invisible element
+
 - Spell check setting now takes effect immediately and custom dictionary words (set in Settings → Behaviour) are written to the Enchant personal dictionary so the OS-level checker respects them; spell check is off by default until enabled
 - Settings panel sections are now collapsible; Appearance, Layout, and Behaviour are open by default, all others closed to reduce scroll length
 - File watcher no longer shows stale content after an external write — a 100 ms settle delay is applied before re-reading

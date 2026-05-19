@@ -1609,7 +1609,7 @@ body {
 /* Body grid */
 .body {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto 1fr auto auto;
   min-height: 0;
   overflow: hidden;
 }
@@ -6033,8 +6033,16 @@ details.tweak-section[open] > summary.tweak-section-title::before {
 }
 .reader .cm-comment-anchor {
   position: relative;
-  border-bottom: 1.5px dotted var(--cm-comment-dot, #f59e0b);
   cursor: default;
+}
+.reader .cm-comment-marker {
+  display: inline-block;
+  color: var(--cm-comment-dot, #f59e0b);
+  font-size: 0.75em;
+  line-height: 1;
+  border-bottom: 1.5px dotted var(--cm-comment-dot, #f59e0b);
+  padding: 0 1px;
+  vertical-align: middle;
 }
 .reader .cm-comment-bubble {
   display: none;

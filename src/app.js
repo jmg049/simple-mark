@@ -4209,7 +4209,14 @@ function hasCriticMarkup(text) {
 const _CM_RE = /(`{3,}[\s\S]*?`{3,}|`[^`\n]+`|\{\+\+[\s\S]*?\+\+\}|\{--[\s\S]*?--\}|\{~~[\s\S]*?~~\}|\{>>[\s\S]*?<<\}|\{==[\s\S]*?==\})/g;
 
 // Populated each time processCriticMarkup runs. Maps id → { type, full, text1, text2 }.
+// Keyed by IDs from processCriticMarkup (used by inline preview action bars).
 let _cmTokenMap = new Map();
+
+// Populated each time renderAnnotations runs. Maps id → { type, full, text, text2 }.
+// Keyed by IDs from buildAnnotationsList (used by annotations panel buttons).
+// Separate from _cmTokenMap because both iterate different sources (frontmatter-stripped
+// vs full content), which can shift IDs for any document with frontmatter.
+let _annItemMap = new Map();
 
 function processCriticMarkup(src, mode) {
   if (!src || !hasCriticMarkup(src)) { _cmTokenMap = new Map(); return src; }
@@ -4244,7 +4251,7 @@ function processCriticMarkup(src, mode) {
       const myId = ++id;
       _cmTokenMap.set(myId, { type: "comment", full, text1: m[1].trim() });
       return mode === "clean" ? ""
-        : `<span class="cm-comment-anchor" data-cm-id="${myId}" data-cm-type="comment"><span class="cm-comment-bubble">${escapeHtmlBasic(m[1].trim())}</span></span>`;
+        : `<span class="cm-comment-anchor" data-cm-id="${myId}" data-cm-type="comment"><span class="cm-comment-marker" aria-hidden="true">&#x25BE;</span><span class="cm-comment-bubble">${escapeHtmlBasic(m[1].trim())}</span></span>`;
     }
     // {==highlight==}
     if ((m = full.match(/^\{==([\s\S]*?)==\}$/))) {
@@ -4281,13 +4288,8 @@ function criticRejectAll(src) {
 // active tab's content and push it back into the editor.
 function applyToActiveContent(fn) {
   const a = activeFile();
-  const ta = document.getElementById("editor-area");
-  if (!a || !ta) return;
-  const result = fn(a.content);
-  ta.value = result;
-  a.content = result;
-  a.dirty = true;
-  flushEdit(ta);
+  if (!a) return;
+  _applyContentChange(a, fn(a.content));
   showWlToast("Changes resolved.");
 }
 
@@ -4384,51 +4386,61 @@ async function compareToSnapshot() {
 // CriticMarkup — per-change accept / reject + annotations panel
 // =====================================================================
 
+// Commit a CM accept/reject change: update content, push history, then do a
+// synchronous re-render so the view reflects the change immediately in all modes.
+// (schedulePreviewRender alone is too slow and doesn't help in review or edit mode.)
+function _applyContentChange(a, result) {
+  a.content = result;
+  a.dirty = true;
+  pushHistory(a, { force: true });
+  onAfterEdit();
+  renderContent();
+  renderAnnotations();
+}
+
+// Resolve a single CM token in a.content: remove the markup wrapper and
+// leave either the kept text (accept) or the discarded text (reject).
+function _resolveToken(a, full, replacement) {
+  const idx = a.content.indexOf(full);
+  if (idx === -1) return;
+  _applyContentChange(a, a.content.slice(0, idx) + replacement + a.content.slice(idx + full.length));
+}
+
 // Apply a single-change accept to the active file's source text.
-// Finds the token by its raw string (stored in _cmTokenMap during last render).
+// Uses _annItemMap (populated by renderAnnotations) for panel buttons; falls
+// back to _cmTokenMap for inline preview action-bar buttons.
 function acceptChange(id) {
   const a = activeFile();
-  const ta = document.getElementById("editor-area");
-  if (!a || !ta) return;
-  const info = _cmTokenMap.get(id);
+  if (!a) return;
+  const info = _annItemMap.get(id) || _cmTokenMap.get(id);
   if (!info) return;
-  const { type, full, text1, text2 } = info;
+  const { type, full } = info;
+  const text1 = info.text1 !== undefined ? info.text1 : info.text;
+  const text2 = info.text2;
   const replacement =
     type === "ins"     ? text1 :
     type === "del"     ? ""    :
     type === "sub"     ? (text2 || "") :
     type === "comment" ? ""    :
     type === "hl"      ? text1 : full;
-  const idx = a.content.indexOf(full);
-  if (idx === -1) return;
-  const result = a.content.slice(0, idx) + replacement + a.content.slice(idx + full.length);
-  ta.value = result;
-  a.content = result;
-  a.dirty = true;
-  flushEdit(ta);
+  _resolveToken(a, full, replacement);
 }
 
 // Apply a single-change reject to the active file's source text.
 function rejectChange(id) {
   const a = activeFile();
-  const ta = document.getElementById("editor-area");
-  if (!a || !ta) return;
-  const info = _cmTokenMap.get(id);
+  if (!a) return;
+  const info = _annItemMap.get(id) || _cmTokenMap.get(id);
   if (!info) return;
-  const { type, full, text1 } = info;
+  const { type, full } = info;
+  const text1 = info.text1 !== undefined ? info.text1 : info.text;
   const replacement =
     type === "ins"     ? ""    :
     type === "del"     ? text1 :
     type === "sub"     ? text1 :
     type === "comment" ? ""    :
     type === "hl"      ? text1 : full;
-  const idx = a.content.indexOf(full);
-  if (idx === -1) return;
-  const result = a.content.slice(0, idx) + replacement + a.content.slice(idx + full.length);
-  ta.value = result;
-  a.content = result;
-  a.dirty = true;
-  flushEdit(ta);
+  _resolveToken(a, full, replacement);
 }
 
 // Extract all CM tokens from src and return an ordered array of annotation objects.
@@ -4467,7 +4479,12 @@ function renderAnnotations() {
     return;
   }
   const items = buildAnnotationsList(a.content);
-  if (!items.length) { els.annotations.innerHTML = ""; return; }
+  if (!items.length) { _annItemMap = new Map(); els.annotations.innerHTML = ""; return; }
+
+  // Rebuild the panel-local lookup so acceptChange/rejectChange can work without
+  // _cmTokenMap, which is keyed from processCriticMarkup's (frontmatter-stripped)
+  // source and can have different IDs from buildAnnotationsList on the full content.
+  _annItemMap = new Map(items.map(it => [it.id, it]));
 
   const inMarkup = state.criticMode === "markup";
   const rows = items.map(it => {
