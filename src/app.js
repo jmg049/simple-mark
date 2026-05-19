@@ -141,6 +141,9 @@ const TWEAK_DEFAULTS = {
     banned:     true,         // banned-word list from terminology
     whitespace: true,         // double spaces, etc.
   },
+  // Math
+  equationNumbering: true,  // auto-number $$...$$ blocks and resolve \ref / \eqref
+
   // Review / CriticMarkup
   reviewerName:     "",     // injected into {>>@name: <<} comment tokens
   criticAutoMarkup: false,  // open markup-view by default when CM tokens detected
@@ -186,6 +189,7 @@ const TOOLTIPS = {
   wordGoal:          "Target word count. When set, the status bar shows a progress bar. 0 = off.",
   wordWrap:          "Wrap long lines in the editor. Disable for code-heavy files.",
   scrollSync:        "In split mode, scroll the preview when you scroll the source.",
+  equationNumbering: "Auto-number display-math blocks ($$...$$) and resolve \\ref{label} / \\eqref{label}. Add \\nonumber or \\notag inside a block to skip its number.",
   reviewerName:      "Your name, shown in CriticMarkup comment tokens ({>>@name: …<<}).",
   criticAutoMarkup:  "When opening a file that contains CriticMarkup, default to markup view.",
   showAnnotations:   "Show the annotations panel listing all review comments and tracked changes (Ctrl+Shift+A).",
@@ -372,6 +376,59 @@ function _katexRender(src, displayMode) {
   return html;
 }
 
+// Equation numbering + cross-refs.
+// State spans block math (renders the number) and inline math (substitutes
+// \ref / \eqref). Marked extension renderers are plain functions with no
+// per-render closure, so the scan results live at module scope and are
+// refreshed by renderMarkdown() before each marked.parse().
+const _eqState = {
+  // label name -> assigned number (only blocks that get numbered enter here)
+  labels: new Map(),
+  // FIFO of numbers in source order, consumed by the block renderer
+  numbers: [],
+  blockIdx: 0,
+  // labels referenced via \ref / \eqref but never defined; surfaced by lint
+  unknownRefs: new Set(),
+  enabled: true,
+};
+
+const _BLOCK_MATH_RE = /\$\$\n?([\s\S]+?)\n?\$\$(?:\n+|$)/g;
+const _LABEL_RE = /\\label\{([^}]+)\}/;
+const _NONUMBER_RE = /\\(?:nonumber|notag)\b/;
+const _REF_RE = /\\(eqref|ref)\{([^}]+)\}/g;
+
+// Pre-scan source for $$ ... $$ blocks. Blocks without \nonumber / \notag
+// receive sequential numbers starting at 1; any \label{name} inside such a
+// block maps to that number for later \ref / \eqref substitution.
+function scanEquationLabels(src) {
+  const labels = new Map();
+  const numbers = [];
+  let n = 0;
+  _BLOCK_MATH_RE.lastIndex = 0;
+  let m;
+  while ((m = _BLOCK_MATH_RE.exec(src)) !== null) {
+    const body = m[1];
+    if (_NONUMBER_RE.test(body)) {
+      numbers.push(null);
+      continue;
+    }
+    n += 1;
+    numbers.push(n);
+    const lm = body.match(_LABEL_RE);
+    if (lm) labels.set(lm[1], n);
+  }
+  return { labels, numbers };
+}
+
+function _resolveMathRefs(src) {
+  if (!_eqState.enabled) return src;
+  return src.replace(_REF_RE, (_, kind, name) => {
+    const num = _eqState.labels.get(name);
+    if (num == null) { _eqState.unknownRefs.add(name); return "?"; }
+    return kind === "eqref" ? `(${num})` : String(num);
+  });
+}
+
 const CALLOUT_RE = /\[!(NOTE|TIP|WARNING|CAUTION|IMPORTANT)\]/i;
 const CALLOUT_HUES = { NOTE: 210, TIP: 145, WARNING: 40, CAUTION: 25, IMPORTANT: 345 };
 const CALLOUT_ICONS = { NOTE: "ℹ️", TIP: "💡", WARNING: "⚠️", CAUTION: "🔥", IMPORTANT: "❗" };
@@ -441,11 +498,12 @@ marked.use({
         if (m) return { type: "inlineMath", raw: m[0], text: m[1] };
       },
       renderer(t) {
+        const src = _resolveMathRefs(t.text);
         if (window.katex) {
-          try { return _katexRender(t.text, false); }
+          try { return _katexRender(src, false); }
           catch (_) {}
         }
-        return `<span class="math-inline">${escapeHtmlBasic(t.text)}</span>`;
+        return `<span class="math-inline">${escapeHtmlBasic(src)}</span>`;
       },
     },
     // Block math: $$ ... $$ on its own lines.
@@ -458,11 +516,21 @@ marked.use({
         if (m) return { type: "blockMath", raw: m[0], text: m[1] };
       },
       renderer(t) {
-        if (window.katex) {
-          try { return `<div class="math-block">${_katexRender(t.text, true)}</div>`; }
-          catch (_) {}
+        // Strip \label / \nonumber / \notag — KaTeX doesn't understand them
+        // and the number is rendered by us in the wrapper anyway.
+        const cleaned = t.text
+          .replace(_LABEL_RE, "")
+          .replace(_NONUMBER_RE, "")
+          .trim();
+        const num = _eqState.enabled ? (_eqState.numbers[_eqState.blockIdx] ?? null) : null;
+        _eqState.blockIdx += 1;
+        const inner = (window.katex)
+          ? (() => { try { return _katexRender(cleaned, true); } catch (_) { return escapeHtmlBasic(cleaned); } })()
+          : escapeHtmlBasic(cleaned);
+        if (num == null) {
+          return `<div class="math-block"><div class="math-body">${inner}</div></div>`;
         }
-        return `<div class="math-block">${escapeHtmlBasic(t.text)}</div>`;
+        return `<div class="math-block has-number"><div class="math-body">${inner}</div><div class="math-num" aria-label="Equation ${num}">(${num})</div></div>`;
       },
     },
     // Wikilinks: [[Note Name]] or [[Note Name|Display Label]]
@@ -682,6 +750,18 @@ function renderMarkdown(src, filePath = null) {
   });
 
   src = processCriticMarkup(src, state.criticMode);
+
+  _eqState.enabled = state.settings.equationNumbering !== false;
+  _eqState.unknownRefs = new Set();
+  _eqState.blockIdx = 0;
+  if (_eqState.enabled) {
+    const scan = scanEquationLabels(src);
+    _eqState.labels = scan.labels;
+    _eqState.numbers = scan.numbers;
+  } else {
+    _eqState.labels = new Map();
+    _eqState.numbers = [];
+  }
 
   let html = marked.parse(src);
 
@@ -3813,6 +3893,31 @@ function lintMarkdown(content) {
     issues.push({ line: lines.length + fmLineOffset, msg: "Unclosed code fence", severity: "error" });
   }
 
+  // Equation refs: \ref{name} / \eqref{name} that don't resolve to a labelled
+  // display-math block. Skips fenced code so prose examples don't false-fire.
+  if (state.settings.equationNumbering !== false) {
+    const { labels } = scanEquationLabels(content);
+    const fullLines = content.split("\n");
+    let fence = false;
+    const seen = new Set();
+    for (let i = 0; i < fullLines.length; i++) {
+      const ln = fullLines[i];
+      if (/^```/.test(ln)) { fence = !fence; continue; }
+      if (fence) continue;
+      const re = /\\(?:eqref|ref)\{([^}]+)\}/g;
+      let m;
+      while ((m = re.exec(ln))) {
+        const name = m[1];
+        const key = name + ":" + (i + 1);
+        if (seen.has(key)) continue;
+        if (!labels.has(name)) {
+          issues.push({ line: i + 1, msg: `Unknown equation reference \\ref{${name}} (no display-math block with that \\label)`, severity: "warning" });
+          seen.add(key);
+        }
+      }
+    }
+  }
+
   // Citation rules: report unknown @keys when a .bib index is loaded.
   if (__bibIndex.length) {
     const seen = new Set();
@@ -5188,6 +5293,12 @@ function renderSettings() {
       ${toggleProseRule("Indefinite articles", "article", t.proseChecks?.article !== false, "\"a apple\" / \"an cat\". Heuristic; mostly right.")}
       ${toggleProseRule("Banned words", "banned", t.proseChecks?.banned !== false, "Flag words listed under <code>terminology-banned</code> in the document frontmatter.")}
       ${toggleProseRule("Whitespace", "whitespace", t.proseChecks?.whitespace !== false, "Multiple consecutive spaces.")}
+    </details>
+
+    <details class="tweak-section">
+      <summary class="tweak-section-title">Math</summary>
+      <div class="hint">Display-math blocks (<code>$$ … $$</code>) get sequential numbers. Use <code>\label{name}</code> inside a block, then <code>\ref{name}</code> (yields <em>1</em>) or <code>\eqref{name}</code> (yields <em>(1)</em>) anywhere in inline math. Add <code>\nonumber</code> or <code>\notag</code> to skip a block.</div>
+      ${toggleRow("Equation numbering", "equationNumbering", t.equationNumbering !== false, TOOLTIPS.equationNumbering)}
     </details>
 
     <details class="tweak-section">

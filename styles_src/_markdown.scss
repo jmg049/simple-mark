@@ -441,6 +441,31 @@
   border-radius: 10px;
   overflow-x: auto;
   text-align: center;
+
+  /* When numbered, lay out as [ spacer | equation | number ] so the equation
+     stays optically centred and the number sits at the vertical midpoint. */
+  &.has-number {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 12px;
+    text-align: initial;
+
+    .math-body {
+      grid-column: 2;
+      text-align: center;
+      min-width: 0;
+      overflow-x: auto;
+    }
+    .math-num {
+      grid-column: 3;
+      justify-self: end;
+      color: var(--t-fg-2);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.95em;
+      user-select: none;
+    }
+  }
 }
 .md .math-inline { padding: 0 2px; }
 .md pre.mermaid {
