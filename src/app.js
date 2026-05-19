@@ -5948,6 +5948,11 @@ els.settingsBody.addEventListener("input", (e) => {
     state.settings[k] = el.value;
     saveSettings();
     applySettings();
+    // WHY: spellcheckWords feeds prose.js terminology; without this re-push,
+    // the custom dictionary only takes effect on the next doc switch.
+    if (k === "spellcheckWords" && typeof applyDocTerminology === "function") {
+      applyDocTerminology();
+    }
   }
 });
 
@@ -10509,7 +10514,16 @@ function extractTerminologyFromDoc(content) {
 function applyDocTerminology() {
   if (!window.Prose) return;
   const a = activeFile();
-  const terms = a ? extractTerminologyFromDoc(a.content) : { vocabulary: [], banned: [] };
+  const docTerms = a ? extractTerminologyFromDoc(a.content) : { vocabulary: [], banned: [] };
+  // WHY: prose.setTerminology REPLACES the active sets, so we must merge the
+  // user's settings-level custom dictionary with the per-doc frontmatter list
+  // before handing it off — otherwise switching docs wipes the user list.
+  const userWords = String(state.settings.spellcheckWords || "")
+    .split("\n").map(w => w.trim()).filter(Boolean);
+  const terms = {
+    vocabulary: [...userWords, ...docTerms.vocabulary],
+    banned:     docTerms.banned,
+  };
   window.Prose.setTerminology(terms);
   // Recheck with the new vocabulary.
   scheduleProseCheck();
