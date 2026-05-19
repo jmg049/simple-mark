@@ -27,6 +27,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Commands: "Edit: Remove all emojis" strips every emoji from the document (including flags, skin-tone variants, and compound ZWJ sequences); "Edit: Convert to ASCII only" replaces smart quotes, dashes, ligatures, arrows, and accented characters with ASCII equivalents then drops any remaining non-ASCII code points — both are undo-safe and report when there is nothing to change
+
 - Editor: typing an opening bracket/quote/tick with text selected now surrounds the selection (`(`, `"`, `'`, `` ` ``, `$` for inline math); `Ctrl+B` bold-wraps the selection in `**`; sidebar toggle moved to `Ctrl+Shift+B`
 - Lint panel: per-issue fix buttons and a "Fix all" action for auto-fixable rules (heading missing space, trailing spaces)
 

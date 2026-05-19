@@ -4737,6 +4737,66 @@ function sortSelectedLines() {
   flushEdit(ta);
 }
 
+function stripEmojis() {
+  const ta = document.getElementById("editor-area");
+  if (!ta) { showWlToast("Switch to Edit or Split mode first."); return; }
+  // \p{Extended_Pictographic} covers all emoji glyphs; \p{RI}\p{RI} = country flags;
+  // \p{EMod} = skin-tone modifiers; \u{FE0F}/\u{20E3} = variation selector / keycap;
+  // \u{200D} = ZWJ used in compound sequences like 👨‍💻
+  const emojiRe = /\p{RI}\p{RI}|\p{Extended_Pictographic}(?:\u{200D}\p{Extended_Pictographic}|\p{EMod}|\u{FE0F}\u{20E3}?)*|\p{EMod}|\u{FE0F}|\u{20E3}|\u{200D}/gu;
+  const before = ta.value;
+  const after = before.replace(emojiRe, "");
+  if (after === before) { showWlToast("No emojis found."); return; }
+  ta.setSelectionRange(0, ta.value.length);
+  document.execCommand("insertText", false, after);
+  if (ta.value !== after) { ta.value = after; ta.dispatchEvent(new Event("input", { bubbles: true })); }
+  flushEdit(ta);
+  showWlToast("Emojis removed.");
+}
+
+function toAscii() {
+  const ta = document.getElementById("editor-area");
+  if (!ta) { showWlToast("Switch to Edit or Split mode first."); return; }
+  const SUBS = [
+    [/[‘’′]/g,   "'"],
+    [/[“”″]/g,   '"'],
+    [/–/g,                 "--"],
+    [/—/g,                 "---"],
+    [/…/g,                 "..."],
+    [/ /g,                 " "],
+    [/[•‣⁃]/g,   "-"],
+    [/→/g,                 "->"],
+    [/←/g,                 "<-"],
+    [/⇒/g,                 "=>"],
+    [/×/g,                 "x"],
+    [/÷/g,                 "/"],
+    [/±/g,                 "+/-"],
+    [/≠/g,                 "!="],
+    [/≤/g,                 "<="],
+    [/≥/g,                 ">="],
+    [/≈/g,                 "~="],
+    [/°/g,                 " deg"],
+    [/ﬀ/g,                 "ff"],
+    [/ﬁ/g,                 "fi"],
+    [/ﬂ/g,                 "fl"],
+    [/ﬃ/g,                 "ffi"],
+    [/ﬄ/g,                 "ffl"],
+  ];
+  const before = ta.value;
+  let after = before;
+  for (const [re, sub] of SUBS) after = after.replace(re, sub);
+  // Decompose accented chars into base + combining mark, then strip the marks (é → e)
+  after = after.normalize("NFD").replace(/[̀-ͯ]/g, "");
+  // Drop anything still non-ASCII
+  after = after.replace(/[^\x00-\x7F]/g, "");
+  if (after === before) { showWlToast("Document is already ASCII-only."); return; }
+  ta.setSelectionRange(0, ta.value.length);
+  document.execCommand("insertText", false, after);
+  if (ta.value !== after) { ta.value = after; ta.dispatchEvent(new Event("input", { bubbles: true })); }
+  flushEdit(ta);
+  showWlToast("Converted to ASCII.");
+}
+
 async function formatDocument() {
   const ta = document.getElementById("editor-area");
   if (!ta) {
@@ -8474,7 +8534,9 @@ const _STATIC_CMDS = [
     const ta = document.getElementById("editor-area"); if (!ta) return;
     ta.dispatchEvent(Object.assign(new KeyboardEvent("keydown", { key: "d", ctrlKey: true, bubbles: true }), {}));
   } },
-  { id: "sort-lines",  label: "Edit: Sort selected lines",  kw: "sort lines alphabetical selection", run: () => sortSelectedLines() },
+  { id: "sort-lines",  label: "Edit: Sort selected lines",     kw: "sort lines alphabetical selection", run: () => sortSelectedLines() },
+  { id: "strip-emoji", label: "Edit: Remove all emojis",       kw: "emoji remove strip clean delete", run: () => stripEmojis() },
+  { id: "to-ascii",    label: "Edit: Convert to ASCII only",   kw: "ascii plain text unicode strip convert clean", run: () => toAscii() },
   { id: "daily-note",  label: "File: Open today's daily note", kw: "daily note today date journal", run: () => openDailyNote() },
   { id: "open-welcome", label: "Help: Open Welcome guide", kw: "welcome help guide tour intro readme", run: () => showWelcome() },
   { id: "fmt-table",   label: "Format: Align table columns",  kw: "table align format pretty", run: () => formatTable() },
