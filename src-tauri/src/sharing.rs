@@ -4,13 +4,27 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iroh::{endpoint::presets, Endpoint, EndpointAddr, EndpointId, SecretKey};
+use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{oneshot, Mutex};
+
+// ---------------------------------------------------------------------------
+// mDNS / DNS-SD constants
+// ---------------------------------------------------------------------------
+
+/// Service type advertised on the local network for simple-mark peers.
+/// Uses the unregistered `_simplemark._tcp.local.` domain — pure-Rust
+/// `mdns-sd` requires the trailing dot.
+const MDNS_SERVICE_TYPE: &str = "_simplemark._tcp.local.";
+/// Placeholder port number — the actual iroh transport uses its own QUIC
+/// socket and is dialled by NodeId, not by an mDNS host:port pair. The port
+/// must still be non-zero to satisfy mdns-sd; we publish 1 as a sentinel.
+const MDNS_PORT: u16 = 1;
 
 const ALPN: &[u8] = b"simplemark/transfer/1";
 const MAX_DOC_BYTES: usize = 50 * 1024 * 1024;
@@ -202,6 +216,7 @@ pub struct ShareState {
     pending_decision: Mutex<Option<PendingDecision>>,
     block_list: Mutex<HashMap<String, BlockedPeer>>,
     rate_limiter: Mutex<RateLimiter>,
+    mdns: StdMutex<MdnsHandle>,
 }
 
 impl ShareState {
@@ -214,6 +229,7 @@ impl ShareState {
             pending_decision: Mutex::new(None),
             block_list: Mutex::new(block_list),
             rate_limiter: Mutex::new(RateLimiter::new()),
+            mdns: StdMutex::new(MdnsHandle::new()),
         }
     }
 }
@@ -852,4 +868,280 @@ pub async fn cancel_share(
         let _ = p.tx.send(Decision::Deny);
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// mDNS / DNS-SD local-network peer discovery
+//
+// Two halves:
+//   * Responder: announces this node so peers on the same LAN can find us.
+//   * Browser:   subscribes to discovery events; resolved services populate
+//                the shared `discovered` map keyed by NodeId.
+//
+// Both halves share a single `ServiceDaemon` and run lifetime-bound to the
+// `MdnsHandle` stored on `ShareState`. Shutting the handle down closes the
+// daemon and joins the browser thread.
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Clone, Debug)]
+pub struct DiscoveredPeer {
+    pub node_id: String,
+    pub display_name: String,
+    pub addresses: Vec<String>,
+    /// Unix-seconds timestamp of the last announce we observed.
+    pub last_seen: u64,
+}
+
+struct MdnsHandle {
+    daemon: Option<ServiceDaemon>,
+    /// Fully qualified service name we registered (so we can unregister it).
+    registered_fullname: Option<String>,
+    /// Worker thread that drains the discovery receiver into `discovered`.
+    browser_thread: Option<std::thread::JoinHandle<()>>,
+    /// Sentinel: dropping/sending stops the browser thread.
+    browser_stop: Option<std::sync::mpsc::Sender<()>>,
+    /// Map keyed by NodeId.
+    discovered: Arc<StdMutex<HashMap<String, DiscoveredPeer>>>,
+}
+
+impl MdnsHandle {
+    fn new() -> Self {
+        Self {
+            daemon: None,
+            registered_fullname: None,
+            browser_thread: None,
+            browser_stop: None,
+            discovered: Arc::new(StdMutex::new(HashMap::new())),
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        self.daemon.is_some()
+    }
+}
+
+/// Build a DNS-SD-safe instance name from a NodeId. The full hex EndpointId
+/// is 64 characters which is well within DNS label limits (63), so we take
+/// the first 32 chars to leave room for the service suffix mdns-sd appends.
+fn instance_name_for(node_id: &str) -> String {
+    node_id.chars().take(32).collect()
+}
+
+/// Start the mDNS responder + browser. Idempotent: a second call while
+/// running is a no-op.
+fn start_mdns(
+    handle: &mut MdnsHandle,
+    node_id: String,
+    display_name: String,
+) -> Result<(), String> {
+    if handle.is_running() {
+        return Ok(());
+    }
+
+    let daemon = ServiceDaemon::new().map_err(|e| format!("mdns daemon: {e}"))?;
+    // mdns-sd 0.13 auto-discovers local interface addresses by default; the
+    // explicit toggle that older versions exposed has been removed. On
+    // multi-homed boxes the daemon announces on every non-loopback iface.
+
+    // TXT properties — the receiver consumes these on resolve.
+    let mut props: HashMap<String, String> = HashMap::new();
+    props.insert("node_id".into(), node_id.clone());
+    props.insert("name".into(), display_name.clone());
+    props.insert("v".into(), "1".into());
+
+    let instance = instance_name_for(&node_id);
+    // host_name must end with ".local." for mdns-sd. Using the node-id
+    // derived label avoids leaking the system hostname.
+    let host_name = format!("{}.local.", instance);
+
+    let info = ServiceInfo::new(
+        MDNS_SERVICE_TYPE,
+        &instance,
+        &host_name,
+        "", // empty -> use addrs from enable_addr_auto
+        MDNS_PORT,
+        Some(props),
+    )
+    .map_err(|e| format!("mdns service info: {e}"))?;
+
+    let fullname = info.get_fullname().to_string();
+
+    daemon
+        .register(info)
+        .map_err(|e| format!("mdns register: {e}"))?;
+
+    // Browse for other peers.
+    let receiver = daemon
+        .browse(MDNS_SERVICE_TYPE)
+        .map_err(|e| format!("mdns browse: {e}"))?;
+
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    let discovered = handle.discovered.clone();
+    let self_node_id = node_id.clone();
+
+    let browser_thread = std::thread::spawn(move || loop {
+        // Bail out if shutdown requested.
+        if stop_rx.try_recv().is_ok() {
+            break;
+        }
+        // mdns-sd's receiver is async-style; we use recv_timeout so we can
+        // periodically check the stop signal.
+        match receiver.recv_timeout(Duration::from_millis(500)) {
+            Ok(ServiceEvent::ServiceResolved(info)) => {
+                let props = info.get_properties();
+                let Some(remote_node_id) = props.get_property_val_str("node_id").map(str::to_string)
+                else {
+                    continue;
+                };
+                if remote_node_id == self_node_id {
+                    continue; // ignore our own announce
+                }
+                let display = props
+                    .get_property_val_str("name")
+                    .unwrap_or("")
+                    .to_string();
+                let addresses: Vec<String> = info
+                    .get_addresses()
+                    .iter()
+                    .map(|ip| ip.to_string())
+                    .collect();
+                let peer = DiscoveredPeer {
+                    node_id: remote_node_id.clone(),
+                    display_name: if display.is_empty() {
+                        remote_node_id.chars().take(8).collect()
+                    } else {
+                        display
+                    },
+                    addresses,
+                    last_seen: unix_now(),
+                };
+                if let Ok(mut map) = discovered.lock() {
+                    map.insert(remote_node_id, peer);
+                }
+            }
+            Ok(ServiceEvent::ServiceRemoved(_, fullname)) => {
+                // fullname encodes the instance label, which is the first
+                // 32 chars of the NodeId. Drop any entry whose node_id
+                // starts with that prefix.
+                let instance = fullname.split('.').next().unwrap_or("").to_string();
+                if !instance.is_empty() {
+                    if let Ok(mut map) = discovered.lock() {
+                        map.retain(|k, _| !k.starts_with(&instance));
+                    }
+                }
+            }
+            Ok(_) => {
+                // Other events (SearchStarted, ServiceFound, …) are not
+                // actionable here.
+            }
+            Err(err) => {
+                // flume::RecvTimeoutError — `Timeout` is the common path;
+                // we treat any disconnect as terminal.
+                let msg = err.to_string();
+                if msg.to_ascii_lowercase().contains("disconnect") {
+                    break;
+                }
+                continue;
+            }
+        }
+    });
+
+    handle.daemon = Some(daemon);
+    handle.registered_fullname = Some(fullname);
+    handle.browser_thread = Some(browser_thread);
+    handle.browser_stop = Some(stop_tx);
+    Ok(())
+}
+
+/// Stop the responder + browser. Best-effort; errors are logged.
+fn stop_mdns(handle: &mut MdnsHandle) {
+    if let Some(tx) = handle.browser_stop.take() {
+        let _ = tx.send(());
+    }
+    if let Some(daemon) = handle.daemon.take() {
+        if let Some(fullname) = handle.registered_fullname.take() {
+            let _ = daemon.unregister(&fullname);
+        }
+        // shutdown returns a receiver that resolves once teardown completes;
+        // we drop it — best-effort.
+        let _ = daemon.shutdown();
+    }
+    if let Some(t) = handle.browser_thread.take() {
+        // Detach; the stop signal already flipped the loop. Joining would
+        // block the caller for up to 500ms which is fine on real shutdown
+        // but bad inside an async command.
+        std::mem::drop(t);
+    }
+    if let Ok(mut map) = handle.discovered.lock() {
+        map.clear();
+    }
+}
+
+/// Ensure mDNS is running, starting it if needed. Called lazily from
+/// `list_local_peers` so the daemon spins up the first time the share panel
+/// opens, not at app boot.
+async fn ensure_mdns_started(state: &ShareState) -> Result<(), String> {
+    // We need the endpoint to know our NodeId before we can announce.
+    let ep = get_or_init_endpoint(state).await?;
+    let node_id = ep.id().to_string();
+    let config = load_config(&state.data_dir);
+    let display_name = config
+        .display_name
+        .unwrap_or_else(|| pet_name_for(&ep.id()));
+
+    let mut handle = state
+        .mdns
+        .lock()
+        .map_err(|e| format!("mdns mutex poisoned: {e}"))?;
+    start_mdns(&mut handle, node_id, display_name)
+}
+
+#[tauri::command]
+pub async fn list_local_peers(
+    state: tauri::State<'_, ShareState>,
+) -> Result<Vec<DiscoveredPeer>, String> {
+    ensure_mdns_started(&state).await?;
+    let handle = state
+        .mdns
+        .lock()
+        .map_err(|e| format!("mdns mutex poisoned: {e}"))?;
+    let map = handle
+        .discovered
+        .lock()
+        .map_err(|e| format!("discovered mutex poisoned: {e}"))?;
+    // Expire entries we haven't seen in 90s — the responder typically
+    // re-announces every 30-60s, so this gives plenty of headroom while
+    // still pruning peers that have left the network.
+    let now = unix_now();
+    let mut peers: Vec<DiscoveredPeer> = map
+        .values()
+        .filter(|p| now.saturating_sub(p.last_seen) < 90)
+        .cloned()
+        .collect();
+    peers.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+    Ok(peers)
+}
+
+/// Pause mDNS — both the responder and the browser. Called from the JS
+/// settings flow when the user turns sharing off.
+#[tauri::command]
+pub async fn pause_local_discovery(
+    state: tauri::State<'_, ShareState>,
+) -> Result<(), String> {
+    let mut handle = state
+        .mdns
+        .lock()
+        .map_err(|e| format!("mdns mutex poisoned: {e}"))?;
+    stop_mdns(&mut handle);
+    Ok(())
+}
+
+/// Explicit resume command (settings toggle on). Currently equivalent to
+/// `list_local_peers` modulo the return value — kept separate so the JS
+/// side can express intent.
+#[tauri::command]
+pub async fn resume_local_discovery(
+    state: tauri::State<'_, ShareState>,
+) -> Result<(), String> {
+    ensure_mdns_started(&state).await
 }

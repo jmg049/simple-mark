@@ -248,7 +248,9 @@ const state = {
     receiveError: null,
     pendingRequest: null,    // ConnectionRequestEvent from share-connection-request
     blockList: [],           // BlockedPeer[] from get_block_list
+    localPeers: [],          // DiscoveredPeer[] from list_local_peers (mDNS LAN discovery)
     _pendingTicket: "",
+    _localPeersTimer: null,  // setInterval id while the share panel is open
   },
   settings: loadSettings(),
   activeHeading: null,
@@ -8929,12 +8931,59 @@ function toggleShare(force) {
     if (_shareTrapCleanup) _shareTrapCleanup();
     _shareTrapCleanup = _trapFocus(els.sharePanel);
     _openPanel(els.sharePanel, _shareOpener);
+    startLocalPeerPolling();
   } else if (!state.shareOpen && wasOpen) {
     if (_shareTrapCleanup) { _shareTrapCleanup(); _shareTrapCleanup = null; }
     _closePanel(els.sharePanel, _shareOpener);
+    stopLocalPeerPolling();
     renderSharePanel();
   } else {
     renderSharePanel();
+  }
+}
+
+// Poll the Rust side for mDNS-discovered LAN peers while the share panel is
+// visible. Refreshes the rendered list in place; only re-renders the panel
+// when the set of peers changes to avoid clobbering input focus.
+function startLocalPeerPolling() {
+  if (!invoke) return;
+  if (!state.sharing.enabled) return;
+  if (state.sharing._localPeersTimer) return;
+  const tick = async () => {
+    try {
+      const peers = await invoke("list_local_peers");
+      const before = JSON.stringify(state.sharing.localPeers || []);
+      const after  = JSON.stringify(peers || []);
+      state.sharing.localPeers = peers || [];
+      if (state.shareOpen && before !== after) {
+        // Re-render just the local-peers section to preserve focus on
+        // the ticket input / display name input.
+        const root = document.getElementById("share-local-peers");
+        if (root) {
+          const lp = state.sharing.localPeers;
+          root.innerHTML = (!lp || lp.length === 0)
+            ? `<div style="font-size:11.5px;color:var(--t-fg-3)">Scanning the local network…</div>`
+            : lp.map(p => `
+                <div class="share-block-row" data-local-peer-id="${esc(p.node_id)}" title="Click to pre-fill the Receive field">
+                  <span class="share-block-name">${esc(p.display_name || p.node_id.slice(0,8))}</span>
+                  <span class="share-block-id">${esc(p.node_id.slice(0,8))}…</span>
+                  <span style="font-size:11px;color:var(--t-fg-3)">${
+                    (p.addresses && p.addresses.length) ? esc(p.addresses[0]) : ""
+                  }</span>
+                </div>
+              `).join("");
+        }
+      }
+    } catch (_) { /* ignore — feature may be off or transient mdns error */ }
+  };
+  tick();
+  state.sharing._localPeersTimer = setInterval(tick, 3000);
+}
+
+function stopLocalPeerPolling() {
+  if (state.sharing._localPeersTimer) {
+    clearInterval(state.sharing._localPeersTimer);
+    state.sharing._localPeersTimer = null;
   }
 }
 
@@ -8943,7 +8992,7 @@ function renderSharePanel() {
   els.shareOverlay.classList.toggle("open", state.shareOpen);
   if (!state.shareOpen) return;
 
-  const { enabled, identity, sendStatus, isReceiving, receiveError, pendingRequest, blockList } = state.sharing;
+  const { enabled, identity, sendStatus, isReceiving, receiveError, pendingRequest, blockList, localPeers } = state.sharing;
 
   if (!enabled) {
     els.shareBody.innerHTML = `<div class="share-disabled-note">
@@ -9068,6 +9117,23 @@ function renderSharePanel() {
     </div>
 
     <div class="share-section">
+      <div class="share-section-title">Local Peers</div>
+      <div id="share-local-peers">${
+        (!localPeers || localPeers.length === 0)
+          ? `<div style="font-size:11.5px;color:var(--t-fg-3)">Scanning the local network…</div>`
+          : localPeers.map(p => `
+              <div class="share-block-row" data-local-peer-id="${esc(p.node_id)}" title="Click to pre-fill the Receive field">
+                <span class="share-block-name">${esc(p.display_name || p.node_id.slice(0,8))}</span>
+                <span class="share-block-id">${esc(p.node_id.slice(0,8))}…</span>
+                <span style="font-size:11px;color:var(--t-fg-3)">${
+                  (p.addresses && p.addresses.length) ? esc(p.addresses[0]) : ""
+                }</span>
+              </div>
+            `).join("")
+      }</div>
+    </div>
+
+    <div class="share-section">
       <div class="share-section-title">Blocked Peers</div>
       <div id="share-block-list">${blockListHtml}</div>
     </div>
@@ -9170,6 +9236,19 @@ function renderSharePanel() {
       state.sharing.isReceiving = false;
       state.sharing.receiveError = String(err);
       renderSharePanel();
+    }
+  });
+
+  // Local peers — clicking a row pre-fills the Receive ticket.
+  document.getElementById("share-local-peers")?.addEventListener("click", (e) => {
+    const row = e.target.closest("[data-local-peer-id]");
+    if (!row) return;
+    const peerId = row.dataset.localPeerId;
+    const input = document.getElementById("share-ticket-input");
+    if (input) {
+      input.value = peerId;
+      input.focus();
+      state.sharing._pendingTicket = peerId;
     }
   });
 

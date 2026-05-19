@@ -9,7 +9,7 @@ edition = "2021"
 default = []
 # Compile in P2P document sharing (iroh transport, peer discovery, live sessions).
 # Without this flag the binary is smaller and has no network dependencies.
-sharing = ["dep:iroh"]
+sharing = ["dep:iroh", "dep:mdns-sd"]
 # Enable the local LLM backend. Heavy compile; off by default so contributors
 # without an ML toolchain can build the editor in seconds.
 llm = ["dep:mistralrs"]
@@ -40,6 +40,9 @@ tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 # Sharing feature deps — not compiled into the default binary.
 iroh = { version = "0.98.2", optional = true, features = ["default"] }
+# Local-network peer discovery (mDNS / DNS-SD). Pure Rust, no system daemon
+# required. Only pulled in when the `sharing` feature is enabled.
+mdns-sd = { version = "0.13", optional = true }
 
 mistralrs = { git = "https://github.com/ericlbuehler/mistral.rs", default-features = false, optional = true }
 

@@ -1279,6 +1279,9 @@ pub fn run() {
         sharing::block_peer,
         sharing::unblock_peer,
         sharing::get_block_list,
+        sharing::list_local_peers,
+        sharing::pause_local_discovery,
+        sharing::resume_local_discovery,
     ]);
 
     builder
