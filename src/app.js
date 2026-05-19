@@ -186,6 +186,12 @@ const TWEAK_DEFAULTS = {
   llmProviders: [],
   // Skill overrides (built-in) and custom skills. See resolveSkills().
   llmSkills: [],
+
+  // Auto-snapshots. Take a periodic snapshot when the file has been dirty
+  // for >= autoSnapshotInterval minutes and typing has been idle for >= 10s.
+  autoSnapshot: true,
+  autoSnapshotInterval: 5,   // minutes; clamped 1..60
+  autoSnapshotCap: 50,       // ring size per file; clamped 1..200
 };
 
 const TOOLTIPS = {
@@ -206,6 +212,9 @@ const TOOLTIPS = {
   autoSave:     "Automatically save files with a path after you stop typing.",
   deepUndo:     "Per-tab content-snapshot undo. Survives mode/tab switches and covers programmatic edits (Bold, table ops, AI commands). Off = native textarea undo only.",
   deepUndoCap:  "How many snapshots to keep per tab. Higher = longer history but more memory (each snapshot stores the full document).",
+  autoSnapshot:         "Quietly snapshot the buffer on a timer so you can roll back to any point in your session. Open the timeline from the palette (Snapshots: timeline).",
+  autoSnapshotInterval: "How often (in minutes) an auto-snapshot may be taken. The timer only fires after you stop typing for ~10 seconds.",
+  autoSnapshotCap:      "Maximum number of auto-snapshots kept per file. The oldest are discarded when the ring overflows.",
   typewriter:        "Keep the caret line centred vertically as you type.",
   focusMode:         "Dim everything outside the current paragraph to reduce distraction.",
   autopair:          "Auto-close bracket and delimiter pairs as you type",
@@ -5179,18 +5188,38 @@ function renderStatus() {
 }
 
 // =====================================================================
-// Named snapshots
+// Named snapshots + auto-snapshots
+// Named: { name, content, time }       under  jmg.snap.<b64>      (cap 20)
+// Auto:  { ts, content, label: null }  under  jmg.snap.auto.<b64> (cap N)
 // =====================================================================
 
 function _snapKey(pathOrName) {
   try { return "jmg.snap." + btoa(pathOrName).replace(/[=+/]/g, c => ({ "=": "", "+": "-", "/": "_" })[c]); }
   catch { return "jmg.snap." + pathOrName.replace(/\W/g, "_"); }
 }
+function _autoSnapKey(pathOrName) {
+  try { return "jmg.snap.auto." + btoa(pathOrName).replace(/[=+/]/g, c => ({ "=": "", "+": "-", "/": "_" })[c]); }
+  catch { return "jmg.snap.auto." + pathOrName.replace(/\W/g, "_"); }
+}
 function getSnapshots(pathOrName) {
   try { return JSON.parse(localStorage.getItem(_snapKey(pathOrName)) || "[]"); } catch { return []; }
 }
 function setSnapshots(pathOrName, snaps) {
   try { localStorage.setItem(_snapKey(pathOrName), JSON.stringify(snaps)); } catch (err) { console.warn("snapshot save failed", err); }
+}
+function getAutoSnapshots(pathOrName) {
+  try { return JSON.parse(localStorage.getItem(_autoSnapKey(pathOrName)) || "[]"); } catch { return []; }
+}
+function setAutoSnapshots(pathOrName, snaps) {
+  try { localStorage.setItem(_autoSnapKey(pathOrName), JSON.stringify(snaps)); }
+  catch (err) {
+    // Quota likely exceeded — drop oldest half and retry once.
+    try {
+      const half = snaps.slice(0, Math.max(1, Math.floor(snaps.length / 2)));
+      localStorage.setItem(_autoSnapKey(pathOrName), JSON.stringify(half));
+      showWlToast("Snapshot storage trimmed");
+    } catch (_) { console.warn("auto-snapshot save failed", err); }
+  }
 }
 
 function saveSnapshot() {
@@ -5203,6 +5232,54 @@ function saveSnapshot() {
   snaps.unshift({ name, content: a.content, time: Date.now() });
   setSnapshots(key, snaps.slice(0, 20));
   showWlToast("Snapshot saved: " + name);
+}
+
+// ---- Auto-snapshot trigger ---------------------------------------------
+// State per active file: when the buffer first went dirty, when we last took
+// an auto-snapshot, and a pending 10s idle timer.
+const __autoSnap = {
+  timer: null,
+  // Map<fileKey, { dirtySince: number, lastAt: number }>
+  meta: new Map(),
+};
+function _autoSnapMeta(key) {
+  let m = __autoSnap.meta.get(key);
+  if (!m) { m = { dirtySince: 0, lastAt: 0 }; __autoSnap.meta.set(key, m); }
+  return m;
+}
+function maybeAutoSnapshot() {
+  const a = activeFile();
+  if (!a) return;
+  const t = state.settings;
+  if (t.autoSnapshot === false) return;
+  const key = a.path || a.name;
+  const meta = _autoSnapMeta(key);
+  if (a.dirty) {
+    if (!meta.dirtySince) meta.dirtySince = Date.now();
+  } else {
+    meta.dirtySince = 0;
+  }
+  // Debounced 10s idle check. Re-arms on every edit.
+  clearTimeout(__autoSnap.timer);
+  __autoSnap.timer = setTimeout(() => _autoSnapAttempt(key, a.id), 10_000);
+}
+function _autoSnapAttempt(key, fileId) {
+  const a = activeFile();
+  if (!a || a.id !== fileId) return; // file/tab changed since timer started
+  const t = state.settings;
+  if (t.autoSnapshot === false) return;
+  const meta = _autoSnapMeta(key);
+  if (!meta.dirtySince) return;
+  const intervalMs = Math.max(1, Math.min(60, t.autoSnapshotInterval || 5)) * 60_000;
+  const now = Date.now();
+  if (now - meta.dirtySince < intervalMs) return;
+  if (meta.lastAt && now - meta.lastAt < intervalMs) return;
+  const snaps = getAutoSnapshots(key);
+  if (snaps.length && snaps[0].content === a.content) return;
+  snaps.unshift({ ts: now, content: a.content, label: null });
+  const cap = Math.max(1, Math.min(200, t.autoSnapshotCap || 50));
+  setAutoSnapshots(key, snaps.slice(0, cap));
+  meta.lastAt = now;
 }
 
 function restoreSnapshot() {
@@ -5245,6 +5322,211 @@ function restoreSnapshot() {
   }, { capture: true, once: false });
   // position near centre
   Object.assign(menu.style, { top: "30%", left: "50%", transform: "translateX(-50%)" });
+}
+
+// =====================================================================
+// Snapshot timeline — sidebar listing of named + auto snapshots
+// =====================================================================
+
+// Cache for the most-recently-computed diff body so we don't re-invoke
+// the Rust diff for the same snapshot on every hover.
+const __snapDiffCache = new Map();
+
+function _snapFingerprint(content) {
+  if (!content) return "empty";
+  const lines = content.split("\n");
+  for (const ln of lines) {
+    const m = ln.match(/^\s*#+\s+(.+?)\s*$/);
+    if (m) return m[1].slice(0, 80);
+  }
+  const words = (content.trim().match(/\S+/g) || []).length;
+  return words + " word" + (words === 1 ? "" : "s");
+}
+
+// Combine named + auto snapshots into a single chronological list.
+function _combinedSnapshots(key) {
+  const named = getSnapshots(key).map((s, i) => ({
+    kind: "named", idx: i, ts: s.time, content: s.content, label: s.name,
+  }));
+  const auto = getAutoSnapshots(key).map((s, i) => ({
+    kind: "auto", idx: i, ts: s.ts, content: s.content, label: s.label || null,
+  }));
+  return [...named, ...auto].sort((a, b) => b.ts - a.ts);
+}
+
+function showSnapshotTimeline() {
+  const a = activeFile();
+  if (!a) { showWlToast("No active file."); return; }
+  closeSnapshotTimeline();
+  const panel = document.createElement("aside");
+  panel.className = "snapshot-timeline";
+  panel.id = "snapshot-timeline";
+  document.body.appendChild(panel);
+  renderSnapshotTimeline();
+  // Esc to close.
+  panel._escHandler = (e) => { if (e.key === "Escape") closeSnapshotTimeline(); };
+  document.addEventListener("keydown", panel._escHandler);
+}
+
+function closeSnapshotTimeline() {
+  const panel = document.getElementById("snapshot-timeline");
+  if (!panel) return;
+  if (panel._escHandler) document.removeEventListener("keydown", panel._escHandler);
+  panel.remove();
+  __snapDiffCache.clear();
+}
+
+function renderSnapshotTimeline() {
+  const panel = document.getElementById("snapshot-timeline");
+  if (!panel) return;
+  const a = activeFile();
+  if (!a) { closeSnapshotTimeline(); return; }
+  const key = a.path || a.name;
+  const all = _combinedSnapshots(key);
+  const fileLabel = a.name || a.path || "Untitled";
+
+  panel.innerHTML = `
+    <div class="snap-tl-head">
+      <div class="snap-tl-title">Snapshots</div>
+      <div class="snap-tl-sub" title="${esc(fileLabel)}">${escapeHtml(fileLabel)}</div>
+      <button class="icon-btn" id="snap-tl-save" title="Save a named snapshot now">${icon("plus", 12)}</button>
+      <button class="icon-btn" id="snap-tl-close" title="Close (Esc)">${icon("x", 12)}</button>
+    </div>
+    ${all.length === 0
+      ? `<div class="snap-tl-empty">No snapshots yet. Edit and pause to capture one, or use “Save named snapshot…”.</div>`
+      : `<div class="snap-tl-list">${all.map((s, i) => `
+          <div class="snap-tl-row${s.kind === "named" ? " is-named" : ""}" data-snap-i="${i}" tabindex="0">
+            <div class="snap-tl-row-top">
+              <span class="snap-tl-kind">${s.kind === "named" ? "named" : "auto"}</span>
+              <span class="snap-tl-time" title="${esc(new Date(s.ts).toLocaleString())}">${relativeTime(s.ts)}</span>
+            </div>
+            ${s.label ? `<div class="snap-tl-label">${escapeHtml(s.label)}</div>` : ""}
+            <div class="snap-tl-fp">${escapeHtml(_snapFingerprint(s.content))}</div>
+            <div class="snap-tl-actions">
+              <button class="ghost-btn" data-snap-restore="${i}" title="Replace current buffer with this snapshot">Restore</button>
+              ${s.kind === "auto"
+                ? `<button class="ghost-btn" data-snap-name="${i}" title="Promote to a named snapshot">Name</button>`
+                : ""}
+              <button class="icon-btn" data-snap-del="${i}" title="Delete this snapshot">${icon("trash", 12)}</button>
+            </div>
+            <div class="snap-tl-diff" data-diff-i="${i}" hidden></div>
+          </div>
+        `).join("")}</div>`}
+  `;
+
+  // Wire row interactions.
+  panel.querySelectorAll(".snap-tl-row").forEach(row => {
+    const i = +row.dataset.snapI;
+    const snap = all[i];
+    row.addEventListener("mouseenter", () => _showSnapDiff(row, snap, a.content));
+    row.addEventListener("focus",      () => _showSnapDiff(row, snap, a.content));
+    row.addEventListener("mouseleave", () => _hideSnapDiff(row));
+    row.addEventListener("blur",       () => _hideSnapDiff(row));
+  });
+  panel.addEventListener("click", (e) => {
+    if (e.target.closest("#snap-tl-close")) { closeSnapshotTimeline(); return; }
+    if (e.target.closest("#snap-tl-save")) { saveSnapshot(); renderSnapshotTimeline(); return; }
+    const rest = e.target.closest("[data-snap-restore]");
+    if (rest) { _snapTimelineRestore(all[+rest.dataset.snapRestore]); return; }
+    const nm = e.target.closest("[data-snap-name]");
+    if (nm) { _snapTimelinePromote(all[+nm.dataset.snapName]); return; }
+    const del = e.target.closest("[data-snap-del]");
+    if (del) { _snapTimelineDelete(all[+del.dataset.snapDel]); return; }
+  });
+}
+
+async function _showSnapDiff(row, snap, current) {
+  const box = row.querySelector(".snap-tl-diff");
+  if (!box) return;
+  box.hidden = false;
+  if (snap.content === current) { box.textContent = "Identical to current buffer."; return; }
+  const cached = __snapDiffCache.get(snap.ts + ":" + snap.kind);
+  if (cached !== undefined) { box.innerHTML = cached; return; }
+  box.textContent = "Computing diff…";
+  try {
+    const diffed = await invoke("diff_documents", {
+      a: snap.content, b: current, granularity: "word",
+    });
+    // Render a compact preview: insertions/deletions only, first ~6 lines.
+    const summary = _summariseDiff(diffed);
+    __snapDiffCache.set(snap.ts + ":" + snap.kind, summary);
+    box.innerHTML = summary;
+  } catch (err) {
+    box.textContent = "Diff failed.";
+  }
+}
+function _hideSnapDiff(row) {
+  const box = row.querySelector(".snap-tl-diff");
+  if (box) { box.hidden = true; box.innerHTML = ""; }
+}
+
+// Trim a CriticMarkup-formatted diff to the parts that actually changed.
+function _summariseDiff(diffed) {
+  const out = [];
+  const re = /\{(\+\+|--)([\s\S]*?)\1\}/g;
+  let m, n = 0;
+  while ((m = re.exec(diffed)) !== null) {
+    const cls = m[1] === "++" ? "cm-ins" : "cm-del";
+    const txt = escapeHtml(m[2]).slice(0, 120);
+    out.push(`<span class="${cls}">${txt}</span>`);
+    if (++n >= 8) { out.push("<span class=\"snap-tl-more\">…</span>"); break; }
+  }
+  return out.length ? out.join(" ") : "No textual changes detected.";
+}
+
+function _snapTimelineRestore(snap) {
+  const a = activeFile();
+  if (!a || !snap) return;
+  if (a.dirty && a.content !== snap.content) {
+    if (!confirm("Unsaved changes will be replaced. Restore this snapshot?")) return;
+  } else if (a.content === snap.content) {
+    showWlToast("Already at this snapshot.");
+    return;
+  }
+  const ta = document.getElementById("editor-area");
+  a.content = snap.content;
+  a.dirty = true;
+  if (ta) ta.value = snap.content;
+  pushHistory(a, { force: true });
+  onAfterEdit();
+  renderContent();
+  showWlToast(snap.kind === "named" ? `Restored: ${snap.label}` : "Restored auto-snapshot");
+  renderSnapshotTimeline();
+}
+
+function _snapTimelinePromote(snap) {
+  if (!snap || snap.kind !== "auto") return;
+  const a = activeFile();
+  if (!a) return;
+  const name = prompt("Name this snapshot:", snap.label || "");
+  if (!name || !name.trim()) return;
+  const key = a.path || a.name;
+  const named = getSnapshots(key);
+  named.unshift({ name: name.trim(), content: snap.content, time: snap.ts });
+  setSnapshots(key, named.slice(0, 20));
+  // Remove from auto ring so it isn't duplicated in the timeline.
+  const auto = getAutoSnapshots(key).filter(s => s.ts !== snap.ts);
+  setAutoSnapshots(key, auto);
+  showWlToast("Promoted: " + name.trim());
+  renderSnapshotTimeline();
+}
+
+function _snapTimelineDelete(snap) {
+  if (!snap) return;
+  const a = activeFile();
+  if (!a) return;
+  if (!confirm(snap.kind === "named"
+    ? `Delete named snapshot "${snap.label}"?`
+    : "Delete this auto-snapshot?")) return;
+  const key = a.path || a.name;
+  if (snap.kind === "named") {
+    const named = getSnapshots(key).filter(s => s.time !== snap.ts);
+    setSnapshots(key, named);
+  } else {
+    const auto = getAutoSnapshots(key).filter(s => s.ts !== snap.ts);
+    setAutoSnapshots(key, auto);
+  }
+  renderSnapshotTimeline();
 }
 
 // =====================================================================
@@ -6237,6 +6519,21 @@ function renderSettings() {
     </details>
 
     <details class="tweak-section">
+      <summary class="tweak-section-title">Snapshots</summary>
+      <div class="hint">Auto-snapshots quietly capture the buffer on a timer so you can roll back to any point in your session. Open the timeline from the palette (<code>Snapshots: timeline</code>).</div>
+      ${toggleRow("Auto-snapshots", "autoSnapshot", t.autoSnapshot !== false, TOOLTIPS.autoSnapshot)}
+      ${row(`Interval <span class="val">${Math.max(1, Math.min(60, t.autoSnapshotInterval || 5))} min</span>`, TOOLTIPS.autoSnapshotInterval, `
+        <input class="tweak-slider" type="range" min="1" max="60" step="1" value="${Math.max(1, Math.min(60, t.autoSnapshotInterval || 5))}" data-tk="autoSnapshotInterval"/>
+      `)}
+      ${row(`Keep up to <span class="val">${Math.max(1, Math.min(200, t.autoSnapshotCap || 50))}</span>`, TOOLTIPS.autoSnapshotCap, `
+        <input class="tweak-slider" type="range" min="1" max="200" step="1" value="${Math.max(1, Math.min(200, t.autoSnapshotCap || 50))}" data-tk="autoSnapshotCap"/>
+      `)}
+      <div class="tweak-row" style="justify-content:flex-end">
+        <button class="ghost-btn" id="btn-snap-timeline">${icon("clock", 12)} Open timeline</button>
+      </div>
+    </details>
+
+    <details class="tweak-section">
       <summary class="tweak-section-title">Prose checker</summary>
       <div class="hint">Spelling and rule-based style checks. Pure-local, no AI involved. Right-click (or <kbd>Alt</kbd>+<kbd>Enter</kbd>) on an underlined word for suggestions and to add it to the document's terminology list.</div>
       ${toggleRow("Enable prose checker", "proseEnabled", t.proseEnabled, "Master switch. Turning this off hides all spell-check and style underlines.")}
@@ -7125,6 +7422,8 @@ els.settingsBody.addEventListener("input", (e) => {
       if (k === "lineHeight") txt = val.toFixed(2);
       else if (k === "autoSaveDelay") txt = `${val}ms`;
       else if (k === "deepUndoCap") txt = `${val}`;
+      else if (k === "autoSnapshotInterval") txt = `${val} min`;
+      else if (k === "autoSnapshotCap") txt = `${val}`;
       else txt = `${val}px`;
       lbl.textContent = txt;
     }
@@ -7296,6 +7595,9 @@ els.settingsBody.addEventListener("click", (e) => {
   // Support links
   const openUrlBtn = e.target.closest("[data-open-url]");
   if (openUrlBtn) { openUrl(openUrlBtn.dataset.openUrl); return; }
+
+  // Snapshot timeline shortcut from settings
+  if (e.target.closest("#btn-snap-timeline")) { showSnapshotTimeline(); return; }
 
   // Settings actions
   if (e.target.closest("#btn-export-settings")) { exportSettings(); return; }
@@ -9588,6 +9890,7 @@ function onAfterEdit() {
   saveDraftsThrottled();
   scheduleAutoSave();
   scheduleHistorySnapshot();
+  maybeAutoSnapshot();
   if (typeof scheduleProseCheck === "function") scheduleProseCheck();
   scheduleMermaidLiveProbe();
 }
@@ -9997,7 +10300,8 @@ const _STATIC_CMDS = [
   { id: "renumber-list", label: "Edit: Renumber ordered list", kw: "list renumber fix numbers ordered", run: () => renumberList() },
   { id: "ins-toc",    label: "Insert: Table of Contents",    kw: "toc contents headings index", run: () => generateToc() },
   { id: "snap-save",  label: "Snapshot: Save named snapshot…", kw: "snapshot save version history backup", run: () => saveSnapshot() },
-  { id: "snap-restore", label: "Snapshot: Restore snapshot…", kw: "snapshot restore version history", run: () => restoreSnapshot() },
+  { id: "snap-restore", label: "Snapshot: Restore snapshot…", kw: "snapshot restore version history", run: () => showSnapshotTimeline() },
+  { id: "snap-timeline", label: "Snapshots: timeline", kw: "snapshot timeline auto history versions browse", run: () => showSnapshotTimeline() },
   { id: "snap-compare", label: "Snapshot: Compare to snapshot…", kw: "snapshot diff compare changes", run: () => compareToSnapshot() },
   { id: "critic-toggle",      label: "Review: Toggle markup / clean view (Ctrl+Shift+M)", kw: "critic markup clean review track changes", run: () => toggleCriticMode() },
   { id: "critic-comment",     label: "Review: Insert comment token (Ctrl+Shift+/)",       kw: "critic comment annotate review insert", run: () => insertCriticComment() },
