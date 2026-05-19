@@ -10,6 +10,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Themes: `--t-fg-3` now passes WCAG AA contrast in all themes (Paper, Mist, Charcoal, Ink were failing at 2.5–3.0:1; all now ≥ 4.5:1); Nocturne improved from borderline 3.2:1 to 5.0:1
+- Themes: P2P share UI focus rings and status borders are now visible — `--t-accent-mid` was referenced but never defined, rendering those borders invisible in every theme
+- Themes: code blocks in Sepia and Mist now use the correct warm/green text colour instead of inheriting the cool ink-800 fallback
+- Themes: Ink theme modal and tab shadows are now visible — pure-black surfaces need faint light-direction shadows; the default rgba(0,0,0,0.07) shadow was invisible on #000
+
 - Review: accept/reject buttons in the annotations panel now apply changes immediately in all modes — they previously did nothing in Review mode (no textarea) and gave no visible feedback in Edit mode; changes now take effect with a synchronous re-render across all modes
 - Review: `{>>comment<<}` tokens now show a small amber ▾ marker so they are visible and hoverable; previously the comment anchor was a zero-width invisible element
 
