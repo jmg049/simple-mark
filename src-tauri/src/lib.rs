@@ -261,6 +261,21 @@ async fn pick_open_json(app: AppHandle) -> Result<Option<String>, String> {
         .map(|p| p.to_string_lossy().to_string()))
 }
 
+#[tauri::command]
+async fn pick_open_css(app: AppHandle) -> Result<Option<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
+    app.dialog()
+        .file()
+        .add_filter("CSS", &["css"])
+        .pick_file(move |file| {
+            let _ = tx.send(file.and_then(|fp| fp.into_path().ok()));
+        });
+    Ok(rx
+        .recv()
+        .map_err(|e| e.to_string())?
+        .map(|p| p.to_string_lossy().to_string()))
+}
+
 /// Save a base64-encoded blob next to `doc_path`, inside an `assets/` folder.
 /// Returns the relative path you can drop straight into a `![...](...)`.
 #[tauri::command]
@@ -1031,6 +1046,7 @@ pub fn run() {
         pick_save_json,
         pick_save_html,
         pick_open_json,
+        pick_open_css,
         save_asset_next_to,
         watch_file,
         unwatch_file,
@@ -1071,6 +1087,7 @@ pub fn run() {
         pick_save_json,
         pick_save_html,
         pick_open_json,
+        pick_open_css,
         save_asset_next_to,
         watch_file,
         unwatch_file,

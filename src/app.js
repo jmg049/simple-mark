@@ -150,6 +150,13 @@ const TWEAK_DEFAULTS = {
   criticAutoMarkup: false,  // open markup-view by default when CM tokens detected
   showAnnotations:  false,  // annotations side panel
 
+  // Export — extra CSS applied to HTML / print / PDF export only.
+  // Independent of the editor theme. When `exportCssPath` is set it
+  // takes precedence over `exportCss`. File contents are cached for
+  // the session (no re-read on file-change).
+  exportCss:     "",
+  exportCssPath: "",
+
   // AI / LLM (opt-in at runtime; entry points and the side panel only
   // appear when llmEnabled is true). Configuration lives in a dedicated
   // panel separate from the main settings.
@@ -195,6 +202,8 @@ const TOOLTIPS = {
   reviewerName:      "Your name, shown in CriticMarkup comment tokens ({>>@name: …<<}).",
   criticAutoMarkup:  "When opening a file that contains CriticMarkup, default to markup view.",
   showAnnotations:   "Show the annotations panel listing all review comments and tracked changes (Ctrl+Shift+A).",
+  exportCss:         "Custom CSS applied to HTML / print / PDF export only. Wrap rules in @media print { … } to scope them to print just like a normal stylesheet.",
+  exportCssPath:     "Absolute path to a .css file. When set, its contents override the inline CSS above. Read once per session.",
 };
 
 // ---------- State ----------
@@ -2813,13 +2822,71 @@ function formatTable() {
   flushEdit(ta);
 }
 
-function printDocument() {
+// Cached read of `exportCssPath` for the session. Re-read on file-change
+// is out of scope — clear the cache by re-setting / clearing the path.
+let __exportCssCache = null; // { path, css } | null
+
+async function resolveExportCss() {
+  const t = state.settings || {};
+  const p = (t.exportCssPath || "").trim();
+  if (p) {
+    if (__exportCssCache && __exportCssCache.path === p) return __exportCssCache.css;
+    if (!invoke) return "";
+    try {
+      const css = await invoke("read_text_file", { path: p });
+      __exportCssCache = { path: p, css: css || "" };
+      return __exportCssCache.css;
+    } catch (err) {
+      showWlToast("Couldn't read export CSS file: " + err);
+      return "";
+    }
+  }
+  return t.exportCss || "";
+}
+
+async function pickExportCssPath() {
+  if (!invoke) return;
+  try {
+    const path = await invoke("pick_open_css");
+    if (!path) return;
+    state.settings.exportCssPath = path;
+    __exportCssCache = null;
+    saveSettings();
+    renderSettings();
+  } catch (err) {
+    showWlToast("Couldn't pick CSS file: " + err);
+  }
+}
+
+// Inject `<style id="export-css">` into the document head. Returns a
+// cleanup fn that removes the node.
+function injectExportCss(css) {
+  if (!css) return () => {};
+  const existing = document.getElementById("export-css");
+  if (existing) existing.remove();
+  const el = document.createElement("style");
+  el.id = "export-css";
+  el.textContent = css;
+  document.head.appendChild(el);
+  return () => { el.remove(); };
+}
+
+async function printDocument() {
   const prev = state.mode;
   if (prev !== "view") {
     state.mode = "view";
     renderContent();
   }
   document.body.classList.add("printing");
+
+  const css = await resolveExportCss();
+  const cleanup = injectExportCss(css);
+  const onAfter = () => {
+    cleanup();
+    window.removeEventListener("afterprint", onAfter);
+  };
+  window.addEventListener("afterprint", onAfter);
+
   window.print();
   document.body.classList.remove("printing");
   if (prev !== "view") {
@@ -2856,6 +2923,8 @@ async function exportHtml() {
       --md-body-size: ${t.bodySize}px;
     `.trim();
 
+    const userCss = await resolveExportCss();
+
     const doc = `<!DOCTYPE html>
 <html lang="en" ${themeAttr}>
 <head>
@@ -2868,6 +2937,7 @@ ${css}
 body { margin: 0; }
 .export-wrap { padding: 2rem; max-width: var(--md-max-width, 760px); margin: 0 auto; }
 </style>
+${userCss ? `<style id="export-css">\n${userCss}\n</style>` : ""}
 </head>
 <body>
 <div class="export-wrap md">${bodyHtml}</div>
@@ -5440,6 +5510,25 @@ function renderSettings() {
     </details>
 
     <details class="tweak-section">
+      <summary class="tweak-section-title">Export</summary>
+      <div class="hint">Custom CSS injected when you Print / Export PDF (Ctrl+P) or Export HTML. Independent of the editor theme. If you only want rules during print, wrap them in <code>@media print { … }</code>.</div>
+      ${row("Inline CSS", TOOLTIPS.exportCss, `
+        <textarea class="tweak-input" data-tk="exportCss" rows="6"
+          placeholder="@media print {&#10;  body { font-family: 'Times New Roman', serif; }&#10;  h1 { page-break-before: always; }&#10;}"
+          title="${esc(TOOLTIPS.exportCss)}">${escapeHtml(t.exportCss || "")}</textarea>
+      `)}
+      ${row("CSS file", TOOLTIPS.exportCssPath, `
+        <div class="export-css-path-row" style="display:flex;gap:6px;align-items:center;width:100%">
+          <input class="tweak-input mono-input" type="text" data-tk="exportCssPath"
+            value="${esc(t.exportCssPath || "")}" placeholder="(empty — use inline CSS above)"
+            title="${esc(TOOLTIPS.exportCssPath)}" style="flex:1"/>
+          <button class="ghost-btn" id="btn-pick-export-css" title="Pick a .css file">${icon("folder-open", 12)} Browse…</button>
+          <button class="ghost-btn" id="btn-clear-export-css" title="Clear the file path">${icon("x", 12)}</button>
+        </div>
+      `)}
+    </details>
+
+    <details class="tweak-section">
       <summary class="tweak-section-title">AI</summary>
       <div class="hint">AI features (local + remote models, providers) have their own dedicated panel — click <button class="link-btn" id="open-llm-from-settings">Open AI settings</button> or use the ${icon("sparkles", 12)} button in the toolbar.</div>
     </details>
@@ -6177,6 +6266,13 @@ els.settingsBody.addEventListener("input", (e) => {
     state.settings.customAccent = v;
     saveSettings();
     applySettings();
+  } else if (el.type === "text" && k === "exportCssPath") {
+    state.settings.exportCssPath = el.value.trim();
+    __exportCssCache = null;
+    saveSettings();
+  } else if (el.tagName === "TEXTAREA" && k === "exportCss") {
+    state.settings.exportCss = el.value;
+    saveSettings();
   } else if (el.type === "number") {
     const val = Math.max(0, parseInt(el.value, 10) || 0);
     setTweak(k, val);
@@ -6320,6 +6416,14 @@ els.settingsBody.addEventListener("click", (e) => {
   // Settings actions
   if (e.target.closest("#btn-export-settings")) { exportSettings(); return; }
   if (e.target.closest("#btn-import-settings")) { importSettings(); return; }
+  if (e.target.closest("#btn-pick-export-css")) { pickExportCssPath(); return; }
+  if (e.target.closest("#btn-clear-export-css")) {
+    state.settings.exportCssPath = "";
+    __exportCssCache = null;
+    saveSettings();
+    renderSettings();
+    return;
+  }
   if (e.target.closest("#btn-reset-settings")) {
     if (confirm("Reset all settings to defaults? Custom fonts will be removed.")) {
       state.settings = { ...TWEAK_DEFAULTS };
