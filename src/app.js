@@ -1782,6 +1782,9 @@ function setTweak(key, value) {
   applySettings();
   if (key === "density" || key === "showGutter") { saveScrollPos(); renderContent(); restoreScrollPos(); }
   if (key === "theme") { initMermaid(); rerunMermaidOnExisting(); }
+  // Browser spell-check feeds into the prose-rule gate; re-check so any
+  // stale spell underlines drop when both sources end up off.
+  if (key === "spellcheck" && typeof runProseCheck === "function") runProseCheck();
   renderTabs();
   renderSettings();
   renderSidebar();
@@ -10449,7 +10452,13 @@ function scheduleProseCheck() {
 function runProseCheck() {
   const ta = document.getElementById("editor-area");
   if (!ta || !window.Prose) return;
-  const markers = window.Prose.check(ta.value, { enabled: state.settings.proseChecks || {} });
+  // Gate spell markers on both sources being off — drop spell-kind findings
+  // so no underlines paint when the user has disabled both controls.
+  const checks = { ...(state.settings.proseChecks || {}) };
+  const spellOff = state.settings.spellcheck === false && checks.spell === false;
+  if (spellOff) checks.spell = false;
+  let markers = window.Prose.check(ta.value, { enabled: checks });
+  if (spellOff) markers = markers.filter(m => m.kind !== "spell");
   state.prose.markers = markers;
   paintProseMarkers(markers);
 }
