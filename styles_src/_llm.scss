@@ -419,7 +419,7 @@
   display: inline-flex;
 
   &:hover {
-    color: #b54a4a;
+    color: var(--t-error-fg);
   }
 }
 
@@ -618,7 +618,7 @@
   }
 
   &.danger:hover {
-    color: #b54a4a;
+    color: var(--t-error-fg);
   }
 }
 
@@ -777,7 +777,7 @@
   }
 
   &.error {
-    border-color: #b54a4a;
-    color: #b54a4a;
+    border-color: var(--t-error-fg);
+    color: var(--t-error-fg);
   }
 }

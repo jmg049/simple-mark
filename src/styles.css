@@ -5611,7 +5611,7 @@ details.tweak-section[open] > summary.tweak-section-title::before {
   display: inline-flex;
 }
 .llm-provider-remove:hover {
-  color: #b54a4a;
+  color: var(--t-error-fg);
 }
 
 .llm-add-btn {
@@ -5794,7 +5794,7 @@ details.tweak-section[open] > summary.tweak-section-title::before {
   background: var(--t-hairline);
 }
 .llm-skill-btn.danger:hover {
-  color: #b54a4a;
+  color: var(--t-error-fg);
 }
 
 .llm-prompt-field {
@@ -5930,8 +5930,8 @@ details.tweak-section[open] > summary.tweak-section-title::before {
   color: var(--t-accent);
 }
 .status-llm.error {
-  border-color: #b54a4a;
-  color: #b54a4a;
+  border-color: var(--t-error-fg);
+  color: var(--t-error-fg);
 }
 
 .prose-marker-layer {
