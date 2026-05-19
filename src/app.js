@@ -10661,6 +10661,16 @@ function approxCaretPixelPos(ta) {
     x: rect.left + 24,
     y: rect.top + Math.max(0, (line + 1) * lh - (ta.scrollTop || 0)),
   };
+  tauriEvent.listen("cli://open-file", async (e) => {
+    const path = typeof e.payload === "string" ? e.payload : (e.payload && e.payload.path);
+    if (!path) return;
+    try {
+      const file = await invoke("open_file_at", { path });
+      adoptOpenedFile(file);
+    } catch (err) {
+      console.warn("cli open failed", path, err);
+    }
+  });
 }
 
 (function wireProse() {
@@ -11645,6 +11655,19 @@ restoreSession().finally(async () => {
   probeRecents();
   // Init sharing feature (no-op if the feature is compiled out).
   initSharing();
+
+  // Drain any CLI-supplied file path captured at process start.
+  invoke("take_pending_cli_path")
+    .then(async (path) => {
+      if (!path) return;
+      try {
+        const file = await invoke("open_file_at", { path });
+        adoptOpenedFile(file);
+      } catch (err) {
+        console.warn("cli open failed", path, err);
+      }
+    })
+    .catch(err => console.warn("take_pending_cli_path failed", err));
 
   // Honour OS dark/light preference when the user hasn't manually picked a theme.
   if (window.matchMedia) {

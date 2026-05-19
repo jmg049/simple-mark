@@ -77,6 +77,50 @@ struct WatcherState {
     last: Arc<Mutex<Option<(PathBuf, Instant)>>>,
 }
 
+/// Holds a CLI-supplied path captured at startup, before the frontend has
+/// attached its `cli://open-file` listener. The JS boot sequence drains this
+/// via `take_pending_cli_path` so the file opens on first paint.
+#[derive(Default)]
+struct PendingCliPath(Mutex<Option<String>>);
+
+/// Parse argv for the first plausible file argument, skipping the program
+/// name, flags (anything starting with `-`), and Tauri-internal markers.
+/// Returns the canonical absolute path if it exists on disk.
+fn first_path_arg<I, S>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut iter = args.into_iter();
+    // Skip program name.
+    iter.next();
+    for raw in iter {
+        let s = raw.as_ref();
+        if s.is_empty() || s.starts_with('-') {
+            continue;
+        }
+        // Tauri / webview internals occasionally arrive as `key=value`
+        // (e.g. `--remote-debugging-port=...` already filtered above, but
+        // belt-and-braces for things like `--flag value` pairs that survive).
+        let p = PathBuf::from(s);
+        match std::fs::canonicalize(&p) {
+            Ok(abs) if abs.is_file() => return Some(abs.to_string_lossy().to_string()),
+            Ok(_) => {
+                eprintln!("simple-mark: ignoring non-file path argument: {s}");
+            }
+            Err(e) => {
+                eprintln!("simple-mark: ignoring path argument {s:?}: {e}");
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+fn take_pending_cli_path(state: tauri::State<'_, PendingCliPath>) -> Option<String> {
+    state.0.lock().ok().and_then(|mut g| g.take())
+}
+
 fn file_name(p: &Path) -> String {
     p.file_name()
         .and_then(|s| s.to_str())
@@ -946,11 +990,30 @@ fn diff_documents(a: String, b: String, granularity: String) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
+    let initial_cli_path = first_path_arg(std::env::args());
+
+    let mut builder = tauri::Builder::default();
+
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            if let Some(path) = first_path_arg(argv) {
+                let _ = app.emit("cli://open-file", path);
+            }
+        }));
+    }
+
+    let builder = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(WatcherState::default())
-        .manage(llm::LlmState::default());
+        .manage(llm::LlmState::default())
+        .manage(PendingCliPath(Mutex::new(initial_cli_path)));
 
     // Two invoke_handler! blocks — identical base commands, the sharing build
     // additionally registers sharing commands and manages ShareState.
@@ -987,6 +1050,7 @@ pub fn run() {
         reveal_in_os,
         set_spell_checking,
         update_spell_dict,
+        take_pending_cli_path,
         llm::commands::llm_run_action,
         llm::commands::llm_status,
         llm::commands::llm_cancel,
@@ -1026,6 +1090,7 @@ pub fn run() {
         reveal_in_os,
         set_spell_checking,
         update_spell_dict,
+        take_pending_cli_path,
         llm::commands::llm_run_action,
         llm::commands::llm_status,
         llm::commands::llm_cancel,
