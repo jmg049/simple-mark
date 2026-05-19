@@ -114,7 +114,7 @@ Footnotes work the standard way[^reader] and so do keyboard chords like <kbd>Ctr
 | **Outline** | Auto-generated heading nav, click to jump | <kbd>Ctrl</kbd>+<kbd>&#92;</kbd> |
 | **Command palette** | Fuzzy-search every action and custom command | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> |
 
-<div style="font-size: 0.88em; color: var(--t-fg-3); margin: -6px 0 16px; font-style: italic;">GFM tables, supported by GitHub, GitLab, most static-site generators, and pretty much every modern markdown reader.</div>
+<div style="font-size: 0.88em; color: var(--t-fg-3); margin: -6px 0 16px; font-style: italic;">GFM tables, supported by GitHub, GitLab, most static-site generators, and pretty much every modern markdown reader. Click any header above to sort by that column (numeric columns sort numerically; click again to reverse, again to clear).</div>
 
 ## Code, with all the trimmings
 
@@ -159,16 +159,41 @@ Inline code like `useMemo` or `Result<T, E>` keeps its own little chip, and chor
 KaTeX renders inline expressions like $E = mc^2$, $\hat{y} = \sigma(Wx + b)$, and $\bigl(\sum_{i=1}^{n} a_i\bigr)^{\!2} \le n \sum_{i=1}^{n} a_i^2$ right alongside prose. For anything heavier, use display mode:
 
 $$
-\mathcal{L}(\theta) \;=\; -\frac{1}{N}\sum_{i=1}^{N} \Bigl[\,y_i \log p_\theta(x_i) + (1-y_i)\log\bigl(1 - p_\theta(x_i)\bigr)\Bigr]
+\mathcal{L}(\theta) \;=\; -\frac{1}{N}\sum_{i=1}^{N} \Bigl[\,y_i \log p_\theta(x_i) + (1-y_i)\log\bigl(1 - p_\theta(x_i)\bigr)\Bigr] \label{loss}
 $$
 
 $$
 \int_{-\infty}^{\infty} e^{-x^2}\, dx \;=\; \sqrt{\pi}
 \qquad
-\frac{\partial}{\partial x_j} \left( \sum_i a_{ij} x_i \right) = a_{jj} + \sum_{i \ne j} a_{ij}\,\delta_{ij}
+\frac{\partial}{\partial x_j} \left( \sum_i a_{ij} x_i \right) = a_{jj} + \sum_{i \ne j} a_{ij}\,\delta_{ij} \label{gaussint}
 $$
 
+Display blocks pick up automatic numbering on the right. Add `\label{name}` inside a block to attach a tag, then refer back with `\ref{name}` or `\eqref{name}` in inline math. The cross-entropy loss in $\eqref{loss}$ and the Gaussian integral in $\eqref{gaussint}$ are both numbered for you; drop `\nonumber` or `\notag` into a block to opt out.
+
 <div style="font-size: 0.88em; color: var(--t-fg-3); margin: -2px 0 14px; font-style: italic;">KaTeX runs locally. GitHub renders inline maths too; many editors don't. Where they don't, your expressions show as raw <code>$…$</code>: readable, but unstyled.</div>
+
+## Citations and references
+
+Drop one or more `.bib` files into the open folder and `@key` references in your prose become formatted citations, with a **References** section appended to the preview automatically. Two built-in styles for now — numbered `[1], [2]` (default) or author-year `(Smith 2024)` — selectable from Settings → Citations.
+
+A minimal entry looks like:
+
+```bibtex
+@article{shannon1948,
+  author  = {Claude E. Shannon},
+  title   = {A Mathematical Theory of Communication},
+  journal = {Bell System Technical Journal},
+  year    = {1948},
+  volume  = {27},
+  pages   = {379--423}
+}
+```
+
+With that file in the workspace, writing `As shown by @shannon1948, …` renders to `As shown by [1], …` (numbered) or `As shown by (Shannon 1948), …` (author-year), and the matching entry appears in the auto-generated References list at the bottom of the document. Inside fenced code, inline code, and links, `@key` is left alone. Unknown keys stay as plain text and surface as warnings in the lint panel.
+
+Typing `@` in the editor also pops the autocomplete with every indexed key — handy when you can't remember the slug.
+
+<div style="font-size: 0.88em; color: var(--t-fg-3); margin: -2px 0 14px; font-style: italic;">Built-in MVP styles only; full CSL processing is on the roadmap. The <code>@key</code> syntax itself is portable to Pandoc, which uses the same convention.</div>
 
 ## Diagrams that follow your theme
 
@@ -187,7 +212,7 @@ graph LR
   G --> H
 ```
 
-Swap the diagram type freely: sequence diagrams, flowcharts, ER, state, gantt, mindmaps all work the same way.
+Swap the diagram type freely: sequence diagrams, flowcharts, ER, state, gantt, mindmaps all work the same way. In edit mode, place the caret inside a mermaid block and a small live-preview panel appears at the top-right of the window — debounced so fast typing stays fluid; press × to dismiss until you re-enter the block.
 
 <div style="font-size: 0.88em; color: var(--t-fg-3); margin: -2px 0 14px; font-style: italic;">Mermaid is rendered in-app from a plain <code>mermaid</code>-language code block. Editors that don't support it just show the source, which is itself perfectly readable.</div>
 
@@ -357,7 +382,39 @@ The lint panel now classifies issues by **severity** (error / warning / info, co
 
 ### Citations
 
-Drop any `.bib` file into the open folder. The palette command **Citations: Refresh from .bib** re-indexes on demand (also fires automatically on folder refresh).
+Drop any `.bib` file into the open folder. The palette command **Citations: Refresh from .bib** re-indexes on demand (also fires automatically on folder refresh). Cited keys render as `[1]` or `(Author Year)` in the preview and a **References** section appears at the bottom — see *Citations and references* above for the full demo.
+
+### Maths with cross-references
+
+Display blocks (`$$ … $$`) now auto-number, and `\label{name}` + `\ref{name}` / `\eqref{name}` resolve to the running number. Opt out per-block with `\nonumber`. Toggle the whole feature from Settings → Math.
+
+### Drag-to-reorder blocks
+
+Hover over any top-level block in the preview — heading, paragraph, list, table, code block — and a drag handle appears on the left. Drop it between any two blocks (or at the very top / bottom) to rewrite the markdown source. Dragging a heading carries every block that lives under it. Drop zones light up as you hover; the source updates and saves immediately.
+
+### Snapshots: timeline
+
+Beside the existing named snapshots, the editor now takes quiet auto-snapshots every few minutes of dirty time (after you stop typing for ~10 s). Open **Snapshots: timeline** from the palette for a per-file history with relative timestamps, hover-diffs against the current buffer, and restore / name / delete actions. Settings → Snapshots controls cadence and cap.
+
+### Custom shortcuts
+
+Settings → Keyboard lists every command with its current chord. Click **Record**, press your new combo, done. Esc cancels, Backspace clears the override. Collisions are shown inline but don't block — you can deliberately shadow a default. Overrides persist in your settings JSON.
+
+### Export: PDF, DOCX, ODT via Pandoc
+
+Install [Pandoc](https://pandoc.org) and three palette commands light up: **Export: PDF (Pandoc)**, **Export: DOCX (Pandoc)**, **Export: ODT (Pandoc)**. Each prompts for a save path and shells out to Pandoc. Settings → Export shows whether Pandoc was detected. The previous `Ctrl+P` browser print path still works for quick PDFs without Pandoc.
+
+### Custom export CSS
+
+Under Settings → Export, supply either inline CSS or a path to a `.css` file. The stylesheet is injected into the export DOM ahead of HTML/print/PDF generation — your editor theme stays untouched. Wrap rules in `@media print { … }` if you only want them to apply when printing.
+
+### Open from the command line
+
+Launch `simple-mark path/to/file.md` from a terminal (or set simple-mark as `$EDITOR` / a file-manager handler) and it opens that file on startup. If simple-mark is already running, the path is forwarded into the existing window and that file opens in a new tab.
+
+### Local peers over mDNS (sharing builds)
+
+The optional sharing feature now announces and discovers peers on the local network via mDNS (service `_simplemark._tcp.local`). Open the share panel and the **Local peers** subsection lists everyone running simple-mark on the same LAN with their display name and short NodeId — click to pre-fill the connect form. No relay traversal needed for same-room sessions.
 
 ### Session continuity
 
