@@ -98,6 +98,8 @@ const TWEAK_DEFAULTS = {
   // Behaviour:
   autoSave: true,            // save dirty files-with-path automatically
   autoSaveDelay: 1500,       // ms debounce after the last keystroke
+  deepUndo: true,            // per-tab content-snapshot undo stack
+  deepUndoCap: 200,          // max snapshots per tab (50–1000); ~1MB doc × cap = memory ceiling
   typewriter: false,         // keep the caret line centered in the editor
   focusMode: false,          // dim content outside the current line/paragraph
   autopair: true,            // auto-close bracket and delimiter pairs as you type
@@ -202,6 +204,8 @@ const TOOLTIPS = {
   showChrome:   "Show the toolbar and status bar. Disable for a distraction-free view.",
   showGutter:   "Show line numbers in the editor.",
   autoSave:     "Automatically save files with a path after you stop typing.",
+  deepUndo:     "Per-tab content-snapshot undo. Survives mode/tab switches and covers programmatic edits (Bold, table ops, AI commands). Off = native textarea undo only.",
+  deepUndoCap:  "How many snapshots to keep per tab. Higher = longer history but more memory (each snapshot stores the full document).",
   typewriter:        "Keep the caret line centred vertically as you type.",
   focusMode:         "Dim everything outside the current paragraph to reduce distraction.",
   autopair:          "Auto-close bracket and delimiter pairs as you type",
@@ -341,7 +345,9 @@ state.findWhole = !!state.settings.findWhole;
 function newFile({ name, path = null, content = "" }) {
   const id = "f" + (nextId++);
   const f = { id, name, path, content, dirty: false, pinned: false, history: [], historyIndex: -1 };
-  pushHistory(f, { force: true });
+  // Bootstrap snapshot bypasses the deepUndo toggle so we always have a
+  // baseline if the user later turns deep-undo on.
+  pushHistory(f, { force: true, bootstrap: true });
   return f;
 }
 
@@ -371,7 +377,7 @@ async function showWelcome() {
     existing.dirty = false;
     existing.history = [];
     existing.historyIndex = -1;
-    pushHistory(existing, { force: true });
+    pushHistory(existing, { force: true, bootstrap: true });
     if (!state.openTabs.includes(existing.id)) state.openTabs.push(existing.id);
     state.activeId = existing.id;
     renderAll();
@@ -6218,6 +6224,10 @@ function renderSettings() {
       ${row(`Auto-save delay <span class="val">${t.autoSaveDelay}ms</span>`, "Wait this long after the last keystroke before saving.", `
         <input class="tweak-slider" type="range" min="500" max="5000" step="100" value="${t.autoSaveDelay}" data-tk="autoSaveDelay"/>
       `)}
+      ${toggleRow("Deep undo", "deepUndo", t.deepUndo !== false, TOOLTIPS.deepUndo)}
+      ${row(`Deep undo history <span class="val">${t.deepUndoCap || 200}</span>`, TOOLTIPS.deepUndoCap, `
+        <input class="tweak-slider" type="range" min="50" max="1000" step="10" value="${t.deepUndoCap || 200}" data-tk="deepUndoCap"/>
+      `)}
       ${row("Word goal", TOOLTIPS.wordGoal, `
         <input class="tweak-input word-goal-input" type="number" min="0" max="1000000" step="100"
           value="${t.wordGoal || 0}" placeholder="0 = off" data-tk="wordGoal"/>
@@ -7112,6 +7122,7 @@ els.settingsBody.addEventListener("input", (e) => {
       let txt;
       if (k === "lineHeight") txt = val.toFixed(2);
       else if (k === "autoSaveDelay") txt = `${val}ms`;
+      else if (k === "deepUndoCap") txt = `${val}`;
       else txt = `${val}px`;
       lbl.textContent = txt;
     }
@@ -8335,6 +8346,7 @@ els.content.addEventListener("click", (e) => {
       return m;
     });
     if (toggled === a.content) return;
+    snapshotBefore(a);
     a.content = toggled;
     a.dirty = true;
     pushHistory(a, { force: true });
@@ -8397,6 +8409,7 @@ function moveCompletedTasksToBottom() {
   }
   if (!completed.length) { showWlToast("No completed tasks."); return; }
   const sep = remaining[remaining.length - 1] === "" ? "" : "\n";
+  snapshotBefore(a);
   a.content = remaining.join("\n") + sep + "\n## Done\n\n" + completed.join("\n") + "\n";
   a.dirty = true;
   const ta = document.getElementById("editor-area");
@@ -8468,6 +8481,7 @@ function handleTaskCheckboxClick(cb) {
     if (!m) continue;
     if (seen === idx) {
       const next = m[2] === " " ? "x" : " ";
+      snapshotBefore(a);
       lines[i] = m[1] + "[" + next + "]" + m[3];
       a.content = lines.join("\n");
       a.dirty = true;
@@ -9443,6 +9457,7 @@ function replaceOnce() {
   const re = buildFindRegex();
   const selMatchesNeedle = re && selected && new RegExp(`^(?:${re.source})$`, "i").test(selected);
   if (selMatchesNeedle || (!state.findRegex && selected && selected.toLowerCase() === needle.toLowerCase())) {
+    snapshotBefore(a);
     const before = ta.value.slice(0, ta.selectionStart);
     const after = ta.value.slice(ta.selectionEnd);
     const next = before + repl + after;
@@ -9468,6 +9483,7 @@ function replaceAll() {
   const before = ta.value;
   const after = before.replace(re, repl);
   if (before === after) return;
+  snapshotBefore(a);
   ta.value = after;
   a.content = after;
   a.dirty = true;
@@ -10024,12 +10040,16 @@ function insertAtCursor(textRaw) {
   if (!ta) return;
   let text;
   try { text = interpolate(textRaw); } catch { return; }
+  // Deep-undo: capture pre-mutation snapshot so Ctrl+Z restores the
+  // exact caret + content state from before the insert.
+  snapshotBefore(activeFile());
   document.execCommand("insertText", false, text);
 }
 
 function wrapSelection(prefix, suffix) {
   const ta = ensureEditorFocus();
   if (!ta) return;
+  snapshotBefore(activeFile());
   let start = ta.selectionStart, end = ta.selectionEnd;
   const value = ta.value;
 
@@ -10190,45 +10210,81 @@ els.formatbar.addEventListener("click", (e) => {
 function flushEdit(ta) {
   const a = activeFile();
   if (!a) return;
+  // Snapshot the PRE-mutation content (still in a.content here, before we
+  // overwrite from ta.value) so Ctrl+Z brings the user back to the state
+  // they had before this programmatic edit.
+  snapshotBefore(a);
   a.content = ta.value;
   a.dirty = true;
-  // Programmatic edits bypass typing — take an immediate snapshot so each
-  // command is an undo-step on its own.
-  pushHistory(a, { force: true });
+  // POST snapshot — gives redo a target and makes each command its own
+  // undo step. Non-force so identical-content pushes coalesce.
+  pushHistory(a);
   scheduleHighlight();
   onAfterEdit();
 }
 
 // =====================================================================
-// UNDO / REDO  — per-file content snapshots.
+// UNDO / REDO  — per-file deep-undo stack.
 //
 // We keep an app-level history because the textarea is destroyed/recreated
 // on mode + file changes (which would clear native undo), and because
 // programmatic edits (insert / wrap / replace / paste-image) bypass the
 // native undo stack anyway. Snapshots are taken when typing pauses for
 // 600 ms, and forced before/after every programmatic edit.
+//
+// Stack lives on the file as `file.history` + `file.historyIndex`.
+// Entries are `{ content, caret, selEnd, timestamp }`. Capped by the
+// `deepUndoCap` setting (default 200, clamped 50–1000).
 // =====================================================================
 
-const HISTORY_CAP = 200;
+const HISTORY_CAP_DEFAULT = 200;
+const HISTORY_CAP_MIN = 50;
+const HISTORY_CAP_MAX = 1000;
+
+function historyCap() {
+  const raw = state.settings && state.settings.deepUndoCap;
+  const n = (raw | 0) || HISTORY_CAP_DEFAULT;
+  if (n < HISTORY_CAP_MIN) return HISTORY_CAP_MIN;
+  if (n > HISTORY_CAP_MAX) return HISTORY_CAP_MAX;
+  return n;
+}
+
+function deepUndoEnabled() {
+  return !state.settings || state.settings.deepUndo !== false;
+}
 
 function pushHistory(file, opts) {
   opts = opts || {};
+  if (!deepUndoEnabled() && !opts.bootstrap) return;
   if (!file.history) file.history = [];
   if (file.historyIndex == null) file.historyIndex = -1;
   const last = file.history[file.historyIndex];
   if (last && last.content === file.content && !opts.force) return;
-  // Drop any "future" if user undid then made a new change.
+  // Drop any "future" branch if user undid then diverged.
   if (file.historyIndex < file.history.length - 1) {
     file.history = file.history.slice(0, file.historyIndex + 1);
   }
-  let caret = 0;
+  let caret = 0, selEnd = 0;
   if (state.activeId === file.id) {
     const ta = document.getElementById("editor-area");
-    if (ta) caret = ta.selectionStart;
+    if (ta) { caret = ta.selectionStart; selEnd = ta.selectionEnd; }
   }
-  file.history.push({ content: file.content, caret });
-  if (file.history.length > HISTORY_CAP) file.history.shift();
+  file.history.push({ content: file.content, caret, selEnd, timestamp: Date.now() });
+  const cap = historyCap();
+  while (file.history.length > cap) file.history.shift();
   file.historyIndex = file.history.length - 1;
+}
+
+// Capture a snapshot of the file's CURRENT (pre-mutation) state. Call before
+// any programmatic mutator that's about to rewrite the textarea, so that
+// undo restores the user to before-the-command. No-op if the last snapshot
+// already matches the current content.
+function snapshotBefore(file) {
+  if (!file || !deepUndoEnabled()) return;
+  if (!file.history) file.history = [];
+  const last = file.history[file.historyIndex];
+  if (last && last.content === file.content) return;
+  pushHistory(file, { force: true });
 }
 
 let __historyTimer = null;
@@ -10241,6 +10297,14 @@ function scheduleHistorySnapshot() {
 }
 
 function undo() {
+  if (!deepUndoEnabled()) {
+    // Fall back to native textarea undo when the deep-undo stack is off.
+    const ta = document.getElementById("editor-area");
+    if (ta && document.activeElement === ta) {
+      try { document.execCommand("undo"); } catch {}
+    }
+    return;
+  }
   const a = activeFile();
   if (!a || !a.history || a.historyIndex <= 0) return;
   // If pending edits haven't been snapshotted yet, capture them first so
@@ -10253,6 +10317,13 @@ function undo() {
 }
 
 function redo() {
+  if (!deepUndoEnabled()) {
+    const ta = document.getElementById("editor-area");
+    if (ta && document.activeElement === ta) {
+      try { document.execCommand("redo"); } catch {}
+    }
+    return;
+  }
   const a = activeFile();
   if (!a || !a.history) return;
   if (a.historyIndex >= a.history.length - 1) return;
@@ -10268,7 +10339,11 @@ function applySnapshot(file, snap) {
     ta.value = snap.content;
     if (typeof snap.caret === "number") {
       const c = Math.min(snap.caret, snap.content.length);
-      ta.setSelectionRange(c, c);
+      const e = Math.min(
+        typeof snap.selEnd === "number" ? snap.selEnd : c,
+        snap.content.length,
+      );
+      ta.setSelectionRange(Math.min(c, e), Math.max(c, e));
       ta.focus();
     }
   }
@@ -12516,6 +12591,7 @@ function vimWordEnd(text, pos) {
 }
 
 function vimInsert(ta, text, pos, deleteLen) {
+  snapshotBefore(activeFile());
   const v = ta.value;
   const del = deleteLen || 0;
   ta.value = v.slice(0, pos) + text + v.slice(pos + del);
@@ -12580,6 +12656,7 @@ function vimYankRange(text, s, e, linewise) {
 }
 
 function vimDeleteRange(ta, s, e, linewise, intoReg) {
+  snapshotBefore(activeFile());
   const v = ta.value;
   if (intoReg !== false) vimYankRange(v, s, e, linewise);
   ta.value = v.slice(0, s) + v.slice(e);
@@ -12614,6 +12691,7 @@ function vimNormalKey(e, ta) {
     if (p === "r") {
       // replace char
       if (key.length === 1) {
+        snapshotBefore(activeFile());
         ta.value = text.slice(0, pos) + key + text.slice(pos + 1);
         vimSet(ta, pos);
         vimFlush(ta);
