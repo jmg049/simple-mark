@@ -3,37 +3,36 @@
    Tokens — colors, type, spacing, fonts
    ============================================================ */
 :root {
-  /* Emeralds */
-  --emerald-900: #03301f;
-  --emerald-800: #054a36;
+  /* Emeralds — only the steps used by themes */
   --emerald-700: #055f4a;
   --emerald-600: #065f46;
   --emerald-500: #047857;
   --emerald-400: #2a7a5d;
   --emerald-300: #6aa48d;
-  --emerald-200: #b6d3c5;
-  --emerald-100: #dceae3;
-  --emerald-50: #eef5f1;
-  /* Eggshell / paper */
+  /* Eggshell */
   --eggshell: #f7f7f2;
   --eggshell-warm: #f6f3ee;
   --eggshell-cool: #fcfbf8;
-  --paper: #ffffff;
-  /* Ink */
+  /* Ink — only the steps used by themes */
   --ink-900: #111111;
   --ink-800: #171717;
   --ink-700: #2a2a2a;
   --ink-600: #4b5563;
-  --ink-500: #5f5a54;
   --ink-400: #6d6860;
-  /* darkened from #8a857e: ~4.7:1 on eggshell (was ~3.2:1, WCAG 1.4.3 fail) */
-  --ink-300: #b5b1aa;
-  --ink-200: #d8d4cd;
-  --ink-100: #e9e5dd;
-  /* Fonts — app chrome uses system fonts; Inter/Poppins load on demand via Google Fonts */
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-display: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "Menlo", "Cascadia Mono", "Roboto Mono", monospace;
+  /* darkened from #8a857e: ~4.7:1 on eggshell (WCAG 1.4.3) */
+  /*
+ * Fonts — three roles:
+ *   sans    — UI chrome, body prose (picks up Inter, Ubuntu, Noto, etc. if installed)
+ *   display — headings, welcome screen (geometric/rounded sans preferred)
+ *   mono    — code blocks, editor, inline code
+ *
+ * Each stack prefers common locally-installed fonts before falling back to
+ * system-ui so users with popular fonts installed get them automatically.
+ * Inter / Poppins / Geist are also available on-demand via settings.
+ */
+  --font-sans: "Inter", "Source Sans 3", "Source Sans Pro", "Noto Sans", "Ubuntu", "Cantarell", "Fira Sans", "Oxygen", "Droid Sans", "Helvetica Neue", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-display: "DM Sans", "Outfit", "Nunito", "Overpass", "Jost", "Plus Jakarta Sans", "Exo 2", "Raleway", system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", "Cascadia Mono", "Source Code Pro", "Hack", "Iosevka", "Inconsolata", "IBM Plex Mono", "Noto Mono", "DejaVu Sans Mono", ui-monospace, "SF Mono", "Menlo", "Roboto Mono", monospace;
 }
 
 /* ============================================================

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Typography: font stacks now pick up Inter, Source Sans 3, Noto Sans, Ubuntu, Cantarell, JetBrains Mono, Fira Code, Cascadia Code, and many more locally-installed fonts automatically — no web-font request needed if they are already on the system; `--font-display` is now a distinct geometric/rounded sans stack (DM Sans, Outfit, Nunito) rather than a copy of the body stack
+
 ### Fixed
 
 - Review: accept/reject buttons in the annotations panel now apply changes immediately in all modes — they previously did nothing in Review mode (no textarea) and gave no visible feedback in Edit mode; changes now take effect with a synchronous re-render across all modes
