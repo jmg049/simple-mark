@@ -244,6 +244,7 @@ const state = {
   navFuture: [],
   closedTabStack: [],   // recently-closed file paths for "Reopen closed tab" (batch 4)
   criticMode: "markup", // "markup" | "clean" — CriticMarkup rendering mode
+  pandocVersion: null,  // first line of `pandoc --version` or null when missing
 };
 
 function loadSettings() {
@@ -5679,6 +5680,11 @@ function renderSettings() {
           <button class="ghost-btn" id="btn-clear-export-css" title="Clear the file path">${icon("x", 12)}</button>
         </div>
       `)}
+      ${row("Pandoc", "Pandoc enables PDF / DOCX / ODT export from the palette. Install it from https://pandoc.org and restart simple-mark.", `
+        <span class="tweak-input" style="display:inline-flex;align-items:center;min-height:0;padding:4px 8px;opacity:${state.pandocVersion ? 1 : 0.6}">
+          ${state.pandocVersion ? escapeHtml(state.pandocVersion) : "not detected"}
+        </span>
+      `)}
     </details>
 
     <details class="tweak-section">
@@ -8583,6 +8589,66 @@ async function initSharing() {
   }
 }
 
+// Probe for Pandoc once at boot. The Rust side caches the result, so this
+// resolves to the same value for the lifetime of the process.
+async function initPandoc() {
+  if (!invoke) return;
+  try {
+    const v = await invoke("pandoc_check");
+    state.pandocVersion = v || null;
+  } catch (_) {
+    state.pandocVersion = null;
+  }
+  // Re-render settings if the panel is already open so the row shows the
+  // detected version instead of "checking…".
+  if (state.settingsOpen) renderSettings();
+}
+
+// Pandoc-backed exports. Each one prompts for a save path, then shells out
+// via the export_via_pandoc Rust command. CSS preferences only flow through
+// for PDF (where pandoc can pass them to wkhtmltopdf); docx/odt use
+// reference-doc patterns which we don't expose here.
+async function exportViaPandoc(format) {
+  if (!invoke) return;
+  if (!state.pandocVersion) {
+    showWlToast("Pandoc not detected on PATH. Install pandoc to enable this export.");
+    return;
+  }
+  const a = activeFile();
+  if (!a) { showWlToast("Open a document first"); return; }
+  const baseName = (a.name || "document").replace(/\.md$/i, "");
+  const ext = format === "pdf" ? "pdf" : format === "docx" ? "docx" : "odt";
+  try {
+    const path = await invoke("pick_save_path", { defaultName: baseName + "." + ext });
+    if (!path) return;
+
+    const extraArgs = [];
+    if (format === "pdf") {
+      const userCss = await resolveExportCss();
+      if (userCss && userCss.trim()) {
+        // Write the user CSS to a sibling temp file so pandoc can --css it.
+        // Pandoc only honours --css when emitting HTML-backed PDFs
+        // (wkhtmltopdf); xelatex ignores it, which is fine.
+        try {
+          const cssTmp = path + ".simplemark.css";
+          await invoke("save_file", { path: cssTmp, content: userCss });
+          extraArgs.push("--css", cssTmp);
+        } catch (_) { /* non-fatal: export without CSS */ }
+      }
+    }
+
+    await invoke("export_via_pandoc", {
+      inputMarkdown: a.content || "",
+      outputPath: path,
+      format,
+      extraArgs,
+    });
+    showWlToast("Exported to " + path.split(/[\\/]/).pop());
+  } catch (err) {
+    showWlToast("Pandoc export failed: " + err);
+  }
+}
+
 function toggleFind(force) {
   state.findOpen = (typeof force === "boolean") ? force : !state.findOpen;
   els.findbar.style.display = state.findOpen ? "flex" : "none";
@@ -9205,6 +9271,9 @@ const _STATIC_CMDS = [
   { id: "ins-hr",      label: "Insert: Horizontal rule",   kw: "horizontal rule divider ---", run: () => insertAtCursor("\n\n---\n\n") },
   { id: "print",       label: "Export: Print / Export PDF (Ctrl+P)", kw: "print export pdf save", run: () => printDocument() },
   { id: "export-html", label: "Export: Save as HTML", kw: "export html save share", run: () => exportHtml() },
+  { id: "export-pandoc-pdf",  label: "Export: PDF (Pandoc)",  kw: "export pdf pandoc print save", run: () => exportViaPandoc("pdf"),  needsPandoc: true },
+  { id: "export-pandoc-docx", label: "Export: DOCX (Pandoc)", kw: "export docx word pandoc save",  run: () => exportViaPandoc("docx"), needsPandoc: true },
+  { id: "export-pandoc-odt",  label: "Export: ODT (Pandoc)",  kw: "export odt libreoffice opendocument pandoc save", run: () => exportViaPandoc("odt"), needsPandoc: true },
   { id: "export-portable", label: "Export: Save as portable markdown", kw: "export portable commonmark vanilla strip share compatible plain", run: () => exportPortableMarkdown() },
   { id: "doc-stats",   label: "View: Document statistics", kw: "stats words sentences paragraphs readability flesch", run: () => showDocStats() },
   { id: "copy-rich",   label: "Edit: Copy document as rich text", kw: "copy clipboard html rich paste word email", run: () => copyAsRichText() },
@@ -9902,7 +9971,7 @@ function renderPalette(query) {
   list.innerHTML = __palFiltered.map((c, i) => {
     const sc = c.shortcut || shortcutFor(c.id);
     return `
-      <div class="palette-row${i === __palIndex ? " active" : ""}${c._disabled ? " disabled" : ""}" data-pal="${i}">
+      <div class="palette-row${i === __palIndex ? " active" : ""}${(c._disabled || c._dim) ? " disabled" : ""}" data-pal="${i}">
         <span class="palette-row-label">${escapeHtml(c.label)}</span>
         ${c.custom ? `<span class="palette-row-tag">custom</span>` : ""}
         ${sc ? `<span class="palette-row-kbd">${escapeHtml(sc)}</span>` : ""}
@@ -9971,7 +10040,11 @@ function filterCommands(q) {
       .map(id => all.find(c => c.id === id))
       .filter(Boolean);
     const rest = all.filter(c => !recentIdx.has(c.id));
-    return [...recentCmds, ...rest].map(c => ({ ...c, _disabled: !commandAvailable(c) }));
+    return [...recentCmds, ...rest].map(c => ({
+      ...c,
+      _disabled: !commandAvailable(c),
+      _dim: c.needsPandoc && !state.pandocVersion,
+    }));
   }
 
   const synExtras = applySynonyms(needle).join(" ");
@@ -9985,7 +10058,11 @@ function filterCommands(q) {
     })
     .filter(x => x.score !== -Infinity)
     .sort((a, b) => b.score - a.score)
-    .map(x => ({ ...x.cmd, _disabled: !commandAvailable(x.cmd) }));
+    .map(x => ({
+      ...x.cmd,
+      _disabled: !commandAvailable(x.cmd),
+      _dim: x.cmd.needsPandoc && !state.pandocVersion,
+    }));
 }
 
 // Subsequence fuzzy match: every char in `needle` must appear in `hay` in
@@ -12325,6 +12402,9 @@ restoreSession().finally(async () => {
   probeRecents();
   // Init sharing feature (no-op if the feature is compiled out).
   initSharing();
+  // Probe Pandoc availability so the export palette commands know whether
+  // to dim themselves.
+  initPandoc();
 
   // Drain any CLI-supplied file path captured at process start.
   invoke("take_pending_cli_path")

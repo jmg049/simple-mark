@@ -1003,6 +1003,136 @@ fn diff_documents(a: String, b: String, granularity: String) -> String {
     diff::edits_to_critic(&edits)
 }
 
+// ---------- Pandoc-backed export ----------
+// Detect once per process; the binary's location rarely changes mid-session
+// and shelling out to `pandoc --version` is too slow to repeat on every UI
+// query.
+static PANDOC_VERSION_CACHE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+fn detect_pandoc() -> Option<String> {
+    // Windows uses pandoc.exe; std::process::Command resolves PATH for both
+    // on the respective platform, so a single "pandoc" works everywhere as
+    // long as the binary is on PATH.
+    let out = std::process::Command::new("pandoc")
+        .arg("--version")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    Some(stdout.lines().next().unwrap_or("pandoc").trim().to_string())
+}
+
+fn tool_on_path(name: &str) -> bool {
+    // `--version` is the cheapest, most universal probe. We don't care about
+    // the exit code — many tools return non-zero on `--version` — only that
+    // the binary itself was launchable.
+    std::process::Command::new(name)
+        .arg("--version")
+        .output()
+        .is_ok()
+}
+
+/// Returns the first line of `pandoc --version` if Pandoc is available, or
+/// `None`. Cached for the process lifetime.
+#[tauri::command]
+fn pandoc_check() -> Option<String> {
+    PANDOC_VERSION_CACHE.get_or_init(detect_pandoc).clone()
+}
+
+// Hand-rolled temp path so we don't need a new dep. The combination of
+// timestamp-nanos, PID, and a per-call counter is overwhelmingly unlikely to
+// collide on a single host, and the file is deleted again immediately.
+static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn make_temp_md_path() -> PathBuf {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let c = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut p = std::env::temp_dir();
+    p.push(format!("simple-mark-pandoc-{pid}-{n}-{c}.md"));
+    p
+}
+
+/// Export the given markdown to `output_path` via Pandoc.
+///
+/// `format` is one of "pdf", "docx", "odt". `extra_args` is appended verbatim
+/// to the pandoc invocation (used for `--css`, `-V` overrides, etc.).
+///
+/// For PDF we try `--pdf-engine=xelatex` first (it handles unicode and
+/// custom fonts correctly), falling back to `wkhtmltopdf`, and finally
+/// erroring out with a friendly message if neither is available.
+#[tauri::command]
+async fn export_via_pandoc(
+    input_markdown: String,
+    output_path: String,
+    format: String,
+    extra_args: Vec<String>,
+) -> Result<(), String> {
+    if PANDOC_VERSION_CACHE
+        .get_or_init(detect_pandoc)
+        .is_none()
+    {
+        return Err("Pandoc not detected on PATH. Install pandoc to enable this export.".to_string());
+    }
+
+    let fmt = format.to_ascii_lowercase();
+    if !matches!(fmt.as_str(), "pdf" | "docx" | "odt") {
+        return Err(format!("Unsupported pandoc format: {format}"));
+    }
+
+    let tmp = make_temp_md_path();
+    std::fs::write(&tmp, input_markdown.as_bytes())
+        .map_err(|e| format!("Could not write temp file: {e}"))?;
+
+    // Defer cleanup to a guard so it runs on every path (success, error, or
+    // panic-unwinding).
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _guard = Cleanup(tmp.clone());
+
+    let mut cmd = std::process::Command::new("pandoc");
+    cmd.arg(&tmp)
+        .arg("-o")
+        .arg(&output_path)
+        .arg("--standalone");
+
+    if fmt == "pdf" {
+        if tool_on_path("xelatex") {
+            cmd.arg("--pdf-engine=xelatex");
+        } else if tool_on_path("wkhtmltopdf") {
+            cmd.arg("--pdf-engine=wkhtmltopdf");
+        } else {
+            return Err(
+                "PDF export needs xelatex or wkhtmltopdf on PATH. Install a TeX distribution \
+                 (TeX Live / MiKTeX) or wkhtmltopdf, then retry."
+                    .to_string(),
+            );
+        }
+    }
+
+    for a in &extra_args {
+        cmd.arg(a);
+    }
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed to invoke pandoc: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Pandoc failed: {}", stderr.trim()));
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let initial_cli_path = first_path_arg(std::env::args());
@@ -1037,6 +1167,8 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         sharing_enabled,
         diff_documents,
+        pandoc_check,
+        export_via_pandoc,
         open_file_at,
         pick_and_open,
         save_file,
@@ -1078,6 +1210,8 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         sharing_enabled,
         diff_documents,
+        pandoc_check,
+        export_via_pandoc,
         open_file_at,
         pick_and_open,
         save_file,
