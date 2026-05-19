@@ -2072,6 +2072,68 @@ details.tweak-section[open] > summary.tweak-section-title::before { transform: r
   margin-top: 8px;
 }
 
+/* ============================================================
+   Keyboard shortcuts
+   ============================================================ */
+.kbd-list {
+  display: flex; flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+.kbd-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--t-canvas);
+  border: 1px solid var(--t-hairline);
+}
+.kbd-row.has-override {
+  border-color: var(--t-accent-soft);
+}
+.kbd-row.capturing {
+  border-color: var(--t-accent);
+  background: var(--t-accent-soft);
+}
+.kbd-row-main { flex: 1; min-width: 0; }
+.kbd-row-label {
+  font-size: 12.5px; color: var(--t-fg-1); font-weight: 500;
+}
+.kbd-row-combo {
+  display: flex; align-items: center; gap: 6px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--t-fg-2);
+}
+.kbd-row-kbd {
+  font-family: var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--t-hairline);
+  color: var(--t-fg-1);
+}
+.kbd-row-empty {
+  font-style: italic;
+  color: var(--t-fg-3);
+}
+.kbd-row-prompt {
+  font-style: italic;
+  color: var(--t-fg-1);
+}
+.kbd-row-tag {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--t-accent);
+}
+.kbd-row-warn {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: var(--t-fg-warn, #b85c00);
+}
+.kbd-row .ghost-btn {
+  flex-shrink: 0;
+}
+
 /* Scrollbar polish */
 .sb-nav::-webkit-scrollbar,
 .outline::-webkit-scrollbar,

@@ -142,6 +142,12 @@ const TWEAK_DEFAULTS = {
     banned:     true,         // banned-word list from terminology
     whitespace: true,         // double spaces, etc.
   },
+  // Keyboard
+  // Per-cmdId combo overrides. Keys are cmdId, values are combo strings in the
+  // same "Mod+Shift+T" shape used by the SHORTCUTS table. An empty/missing
+  // entry falls back to the default(s) baked into SHORTCUTS.
+  shortcutOverrides: {},
+
   // Math
   equationNumbering: true,  // auto-number $$...$$ blocks and resolve \ref / \eqref
 
@@ -5547,6 +5553,12 @@ function renderSettings() {
     </details>
 
     <details class="tweak-section">
+      <summary class="tweak-section-title">Keyboard</summary>
+      <div class="hint">Rebind any shortcut. Click <strong>Record</strong>, then press the new combo. <kbd>Esc</kbd> cancels, <kbd>Backspace</kbd> clears the override.</div>
+      ${renderShortcutsList()}
+    </details>
+
+    <details class="tweak-section">
       <summary class="tweak-section-title">Settings</summary>
       <div class="settings-actions">
         <button class="ghost-btn" id="btn-export-settings" title="Save your settings as a JSON file">${icon("save", 12)} Export…</button>
@@ -5773,6 +5785,94 @@ function deleteCommand(id) {
   saveSettings();
   renderSettings();
 }
+
+// ---------- Keyboard shortcuts UI ----------
+// `state._shortcutCapture` is the cmdId currently waiting for a keydown.
+function renderShortcutsList() {
+  const ids = uniqueShortcutCmdIds();
+  const over = state.settings.shortcutOverrides || {};
+  const capturing = state._shortcutCapture;
+  const rows = ids.map(cid => {
+    const label = labelForCmdId(cid);
+    const hasOverride = Object.prototype.hasOwnProperty.call(over, cid) && !!over[cid];
+    const combo = effectiveComboFor(cid);
+    const isCapturing = capturing === cid;
+    const collisions = isCapturing ? [] : collisionsFor(combo, cid);
+    const warning = collisions.length
+      ? `<div class="kbd-row-warn">Also bound to: ${collisions.map(c => escapeHtml(labelForCmdId(c))).join(", ")}</div>`
+      : "";
+    return `
+      <div class="kbd-row${isCapturing ? " capturing" : ""}${hasOverride ? " has-override" : ""}" data-kbd-cmd="${escapeHtml(cid)}">
+        <div class="kbd-row-main">
+          <div class="kbd-row-label">${escapeHtml(label)}</div>
+          <div class="kbd-row-combo">
+            ${isCapturing
+              ? `<span class="kbd-row-prompt">Press a key combo… (Esc cancel, Backspace clear)</span>`
+              : (combo ? `<span class="kbd-row-kbd">${escapeHtml(formatCombo(combo))}</span>` : `<span class="kbd-row-empty">unbound</span>`)}
+            ${hasOverride && !isCapturing ? `<span class="kbd-row-tag">override</span>` : ""}
+          </div>
+          ${warning}
+        </div>
+        ${isCapturing
+          ? `<button class="ghost-btn" data-kbd-cancel="${escapeHtml(cid)}" title="Cancel">${icon("x", 12)}</button>`
+          : `<button class="ghost-btn" data-kbd-record="${escapeHtml(cid)}" title="Record a new combo">${icon("edit", 12)} Record</button>`}
+        ${hasOverride && !isCapturing
+          ? `<button class="icon-btn" data-kbd-reset="${escapeHtml(cid)}" title="Reset to default">${icon("x", 12)}</button>`
+          : ""}
+      </div>
+    `;
+  }).join("");
+  return `<div class="kbd-list">${rows}</div>`;
+}
+
+function startShortcutCapture(cmdId) {
+  state._shortcutCapture = cmdId;
+  renderSettings();
+}
+
+function cancelShortcutCapture() {
+  state._shortcutCapture = null;
+  renderSettings();
+}
+
+function applyShortcutOverride(cmdId, combo) {
+  if (!state.settings.shortcutOverrides) state.settings.shortcutOverrides = {};
+  state.settings.shortcutOverrides[cmdId] = combo;
+  state._shortcutCapture = null;
+  saveSettings();
+  renderSettings();
+}
+
+function clearShortcutOverride(cmdId) {
+  const over = state.settings.shortcutOverrides || {};
+  if (Object.prototype.hasOwnProperty.call(over, cmdId)) {
+    delete over[cmdId];
+    state.settings.shortcutOverrides = over;
+    saveSettings();
+  }
+  state._shortcutCapture = null;
+  renderSettings();
+}
+
+// Capture handler: while a row is in record mode, the next keydown becomes the
+// new combo. Esc cancels, Backspace clears the override entirely. Plain
+// modifier-only presses are ignored. Runs at capture phase so it preempts the
+// global shortcut dispatcher.
+window.addEventListener("keydown", (e) => {
+  const cid = state._shortcutCapture;
+  if (!cid) return;
+  // Only intercept while the Settings panel is open and the user isn't typing
+  // into a form control (text fields etc.).
+  if (!state.settingsOpen) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === "Escape") { cancelShortcutCapture(); return; }
+  if (e.key === "Backspace") { clearShortcutOverride(cid); return; }
+  // Ignore lone modifier keydowns — wait for the actual key.
+  if (e.key === "Control" || e.key === "Meta" || e.key === "Alt" || e.key === "Shift") return;
+  const combo = shortcutKey(e);
+  applyShortcutOverride(cid, combo);
+}, true);
 
 let _rowIdSeq = 0;
 function row(label, tooltip, body) {
@@ -6408,6 +6508,14 @@ els.settingsBody.addEventListener("click", (e) => {
     if (editor) editor.dataset.kind = kindBtn.dataset.val;
     return;
   }
+
+  // Keyboard shortcuts
+  const kbdRecBtn = e.target.closest("[data-kbd-record]");
+  if (kbdRecBtn) { startShortcutCapture(kbdRecBtn.dataset.kbdRecord); return; }
+  const kbdCancelBtn = e.target.closest("[data-kbd-cancel]");
+  if (kbdCancelBtn) { cancelShortcutCapture(); return; }
+  const kbdResetBtn = e.target.closest("[data-kbd-reset]");
+  if (kbdResetBtn) { clearShortcutOverride(kbdResetBtn.dataset.kbdReset); return; }
 
   // Support links
   const openUrlBtn = e.target.closest("[data-open-url]");
@@ -7717,8 +7825,50 @@ const SHORTCUTS = [
 ];
 
 function shortcutFor(cmdId) {
+  const combo = effectiveComboFor(cmdId);
+  return combo ? formatCombo(combo) : "";
+}
+
+// Resolve the active combo for a cmdId: override (if any) wins, otherwise the
+// first SHORTCUTS row that names this cmdId. Returns "" when nothing matches.
+function effectiveComboFor(cmdId) {
+  const over = state.settings && state.settings.shortcutOverrides;
+  if (over && Object.prototype.hasOwnProperty.call(over, cmdId) && over[cmdId]) {
+    return over[cmdId];
+  }
   const s = SHORTCUTS.find(x => x.cmdId === cmdId);
-  return s ? formatCombo(s.combo) : "";
+  return s ? s.combo : "";
+}
+
+// List of unique cmdIds, in SHORTCUTS-declaration order. Used by the Settings
+// UI to render one row per cmdId (collapsing aliases like Mod+P / Mod+Shift+P).
+function uniqueShortcutCmdIds() {
+  const seen = new Set();
+  const out = [];
+  for (const s of SHORTCUTS) {
+    if (seen.has(s.cmdId)) continue;
+    seen.add(s.cmdId);
+    out.push(s.cmdId);
+  }
+  return out;
+}
+
+// Find other cmdIds whose effective combo collides with `combo`. Excludes
+// `selfCmdId`. Used to surface inline collision warnings in the Keyboard UI.
+function collisionsFor(combo, selfCmdId) {
+  if (!combo) return [];
+  const hits = [];
+  for (const cid of uniqueShortcutCmdIds()) {
+    if (cid === selfCmdId) continue;
+    if (effectiveComboFor(cid) === combo) hits.push(cid);
+  }
+  return hits;
+}
+
+// Human-readable label for a cmdId (first match in SHORTCUTS).
+function labelForCmdId(cmdId) {
+  const s = SHORTCUTS.find(x => x.cmdId === cmdId);
+  return s ? s.label : cmdId;
 }
 
 function cycleTab(dir) {
@@ -7790,7 +7940,18 @@ window.addEventListener("keydown", (e) => {
   }
 
   const key = shortcutKey(e);
+  const over = state.settings && state.settings.shortcutOverrides || {};
   for (const s of SHORTCUTS) {
+    // If this cmdId has an override, its default combos are inert; the
+    // override matches once (on the first SHORTCUTS row that declares it).
+    if (Object.prototype.hasOwnProperty.call(over, s.cmdId) && over[s.cmdId]) {
+      if (over[s.cmdId] === key && SHORTCUTS.find(x => x.cmdId === s.cmdId) === s) {
+        e.preventDefault();
+        s.run();
+        return;
+      }
+      continue;
+    }
     if (s.combo === key) {
       e.preventDefault();
       s.run();
@@ -7951,6 +8112,8 @@ function toggleSettings(force) {
     _openPanel(els.settingsPanel, _settingsOpener);
   } else if (!state.settingsOpen && wasOpen) {
     if (_settingsTrapCleanup) { _settingsTrapCleanup(); _settingsTrapCleanup = null; }
+    // Drop any in-progress shortcut capture so it doesn't leak across sessions.
+    state._shortcutCapture = null;
     _closePanel(els.settingsPanel, _settingsOpener);
     renderSettings();
   } else {
