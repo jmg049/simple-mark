@@ -4571,6 +4571,7 @@ function renderContent() {
               ${t.showGutter ? renderGutter(a.content) : ""}
               <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
               <div class="find-highlight-layer" id="find-highlight-layer" aria-hidden="true"></div>
+              <div class="bracket-match-layer" id="bracket-match-layer" aria-hidden="true"></div>
               <div class="prose-marker-layer" id="prose-marker-layer" aria-hidden="true"></div>
               <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}" aria-label="Document editor" aria-multiline="true" aria-description="Tab inserts spaces. Press Escape then Tab to move focus out of the editor."></textarea>
             </div>
@@ -4620,6 +4621,7 @@ function renderContent() {
                 ${t.showGutter ? renderGutter(a.content) : ""}
                 <pre class="hl" id="editor-hl" aria-hidden="true"></pre>
                 <div class="find-highlight-layer" id="find-highlight-layer" aria-hidden="true"></div>
+                <div class="bracket-match-layer" id="bracket-match-layer" aria-hidden="true"></div>
                 <div class="prose-marker-layer" id="prose-marker-layer" aria-hidden="true"></div>
                 <textarea class="editor-textarea" id="editor-area" spellcheck="${t.spellcheck}" aria-label="Document editor" aria-multiline="true" aria-description="Tab inserts spaces. Press Escape then Tab to move focus out of the editor."></textarea>
               </div>
@@ -4893,6 +4895,46 @@ function lintMarkdown(content) {
           seen.add(key);
         }
       }
+    }
+  }
+
+  // HTML tag balance: detect unclosed / mismatched tags outside fenced blocks.
+  {
+    const VOID = new Set(["area","base","br","col","embed","hr","img","input","link","meta","param","source","track","wbr"]);
+    const fullLines = content.split("\n");
+    let fence = false;
+    // Stack entries: { name, line }
+    const stack = [];
+    const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^>]*)?\/?>/g;
+    for (let i = 0; i < fullLines.length; i++) {
+      const ln = fullLines[i];
+      if (/^```/.test(ln)) { fence = !fence; continue; }
+      if (fence) continue;
+      // Strip inline code spans so backtick-quoted tags don't confuse the scanner.
+      const stripped = ln.replace(/`[^`]*`/g, m => " ".repeat(m.length));
+      tagRe.lastIndex = 0;
+      let m;
+      while ((m = tagRe.exec(stripped))) {
+        const isClose = m[1] === "/";
+        const name = m[2].toLowerCase();
+        if (VOID.has(name)) continue;
+        if (m[0].endsWith("/>")) continue; // self-closing
+        if (isClose) {
+          if (stack.length === 0) {
+            issues.push({ line: i + 1, msg: `Unmatched closing tag </${name}>`, severity: "warning" });
+          } else if (stack[stack.length - 1].name !== name) {
+            const expected = stack[stack.length - 1];
+            issues.push({ line: i + 1, msg: `Closing tag </${name}> does not match open <${expected.name}> (line ${expected.line})`, severity: "warning" });
+          } else {
+            stack.pop();
+          }
+        } else {
+          stack.push({ name, line: i + 1 });
+        }
+      }
+    }
+    for (const { name, line } of stack) {
+      issues.push({ line, msg: `Unclosed tag <${name}>`, severity: "warning" });
     }
   }
 
@@ -7806,10 +7848,11 @@ document.addEventListener("selectionchange", () => {
 // Caret-only motion inside the editor textarea (arrow keys, click, programmatic
 // setSelectionRange). Input is already covered via onAfterEdit.
 document.addEventListener("selectionchange", () => {
-  if (state.mode !== "edit") return;
+  if (state.mode !== "edit" && state.mode !== "split") return;
   const active = document.activeElement;
   if (!active || active.id !== "editor-area") return;
-  scheduleMermaidLiveProbe();
+  if (state.mode === "edit") scheduleMermaidLiveProbe();
+  scheduleBracketMatch();
 });
 els.content.addEventListener("click", (e) => {
   if (e.target && e.target.id === "editor-area") scheduleMermaidLiveProbe();
@@ -9968,6 +10011,7 @@ function onAfterEdit() {
   maybeAutoSnapshot();
   if (typeof scheduleProseCheck === "function") scheduleProseCheck();
   scheduleMermaidLiveProbe();
+  scheduleBracketMatch();
 }
 
 function highlightFind() {
@@ -12741,6 +12785,86 @@ function updateHighlight() {
 
 function hlEsc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+// ---------- HTML bracket-match highlight overlay ----------
+let _bmRaf = null;
+function scheduleBracketMatch() {
+  if (_bmRaf !== null) return;
+  _bmRaf = requestAnimationFrame(() => { _bmRaf = null; updateBracketMatch(); });
+}
+
+function _htmlTagAtCursor(text, pos) {
+  let lt = pos;
+  while (lt > 0 && text[lt] !== '<' && text[lt] !== '\n') lt--;
+  if (text[lt] !== '<') return null;
+  let gt = lt + 1;
+  let inQ = false, qCh = '';
+  while (gt < text.length) {
+    const c = text[gt];
+    if (!inQ && (c === '"' || c === "'")) { inQ = true; qCh = c; }
+    else if (inQ && c === qCh) { inQ = false; }
+    else if (!inQ && c === '\n') return null;
+    else if (!inQ && c === '>') { gt++; break; }
+    gt++;
+  }
+  if (text[gt - 1] !== '>') return null;
+  if (pos < lt || pos > gt) return null;
+  const tag = text.slice(lt, gt);
+  const m = tag.match(/^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(?:[\s\/>]|$)/);
+  if (!m) return null;
+  return { start: lt, end: gt, name: m[2].toLowerCase(), isClose: m[1] === '/', isSelfClose: /\/>$/.test(tag.trimEnd()) };
+}
+
+function _findMatchingBracket(text, info) {
+  const { name, isClose, start, end } = info;
+  const VOID = new Set(["area","base","br","col","embed","hr","img","input","link","meta","param","source","track","wbr"]);
+  if (VOID.has(name)) return null;
+  const tagRe = new RegExp(`<(\\/?)${name}(?=[\\s>\\/])`, "gi");
+  if (!isClose) {
+    tagRe.lastIndex = end;
+    let depth = 1, m;
+    while ((m = tagRe.exec(text))) {
+      if (m[1] === "/") { if (--depth === 0) { const ce = text.indexOf(">", m.index) + 1; return { start: m.index, end: ce }; } }
+      else depth++;
+    }
+  } else {
+    tagRe.lastIndex = 0;
+    const stack = [];
+    let m;
+    while ((m = tagRe.exec(text)) && m.index < start) {
+      if (m[1] === "/") { if (stack.length > 0) stack.pop(); }
+      else { const oe = text.indexOf(">", m.index) + 1; stack.push({ start: m.index, end: oe }); }
+    }
+    return stack.length > 0 ? stack[stack.length - 1] : null;
+  }
+  return null;
+}
+
+function updateBracketMatch() {
+  const layer = document.getElementById("bracket-match-layer");
+  if (!layer) return;
+  const ta = document.getElementById("editor-area");
+  if (!ta) { layer.innerHTML = ""; return; }
+  if (ta.selectionStart !== ta.selectionEnd) { layer.innerHTML = ""; return; }
+  const text = ta.value;
+  const tag = _htmlTagAtCursor(text, ta.selectionStart);
+  if (!tag || tag.isSelfClose) { layer.innerHTML = ""; return; }
+  const match = _findMatchingBracket(text, tag);
+  if (!match) { layer.innerHTML = ""; return; }
+  const pairs = tag.start < match.start
+    ? [{ s: tag.start, e: tag.end, cls: "bm-current" }, { s: match.start, e: match.end, cls: "bm-match" }]
+    : [{ s: match.start, e: match.end, cls: "bm-match" }, { s: tag.start, e: tag.end, cls: "bm-current" }];
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  for (const { s, e, cls } of pairs) {
+    if (s > last) frag.appendChild(document.createTextNode(text.slice(last, s)));
+    const sp = document.createElement("span"); sp.className = cls; sp.textContent = text.slice(s, e);
+    frag.appendChild(sp); last = e;
+  }
+  if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+  layer.innerHTML = ""; layer.appendChild(frag);
+  layer.style.whiteSpace = ta.style.whiteSpace || "pre-wrap";
 }
 
 // Resolve common fence-language aliases to the names hljs actually registers.

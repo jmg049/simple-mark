@@ -18,31 +18,21 @@
   --ink-800: #171717;
   --ink-700: #2a2a2a;
   --ink-600: #4b5563;
-  --ink-400: #6d6860; /* darkened from #8a857e: ~4.7:1 on eggshell (WCAG 1.4.3) */
+  --ink-400: #6d6860;
+  /* darkened from #8a857e: ~4.7:1 on eggshell (WCAG 1.4.3) */
   /*
-   * Fonts — three roles:
-   *   sans    — UI chrome, body prose (picks up Inter, Ubuntu, Noto, etc. if installed)
-   *   display — headings, welcome screen (geometric/rounded sans preferred)
-   *   mono    — code blocks, editor, inline code
-   *
-   * Each stack prefers common locally-installed fonts before falling back to
-   * system-ui so users with popular fonts installed get them automatically.
-   * Inter / Poppins / Geist are also available on-demand via settings.
-   */
-  --font-sans:
-    'Inter', 'Source Sans 3', 'Source Sans Pro',
-    'Noto Sans', 'Ubuntu', 'Cantarell', 'Fira Sans',
-    'Oxygen', 'Droid Sans', 'Helvetica Neue',
-    system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  --font-display:
-    'DM Sans', 'Outfit', 'Nunito', 'Overpass', 'Jost',
-    'Plus Jakarta Sans', 'Exo 2', 'Raleway',
-    system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
-  --font-mono:
-    'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Cascadia Mono',
-    'Source Code Pro', 'Hack', 'Iosevka', 'Inconsolata',
-    'IBM Plex Mono', 'Noto Mono', 'DejaVu Sans Mono',
-    ui-monospace, 'SF Mono', 'Menlo', 'Roboto Mono', monospace;
+ * Fonts — three roles:
+ *   sans    — UI chrome, body prose (picks up Inter, Ubuntu, Noto, etc. if installed)
+ *   display — headings, welcome screen (geometric/rounded sans preferred)
+ *   mono    — code blocks, editor, inline code
+ *
+ * Each stack prefers common locally-installed fonts before falling back to
+ * system-ui so users with popular fonts installed get them automatically.
+ * Inter / Poppins / Geist are also available on-demand via settings.
+ */
+  --font-sans: "Inter", "Source Sans 3", "Source Sans Pro", "Noto Sans", "Ubuntu", "Cantarell", "Fira Sans", "Oxygen", "Droid Sans", "Helvetica Neue", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-display: "DM Sans", "Outfit", "Nunito", "Overpass", "Jost", "Plus Jakarta Sans", "Exo 2", "Raleway", system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", "Cascadia Mono", "Source Code Pro", "Hack", "Iosevka", "Inconsolata", "IBM Plex Mono", "Noto Mono", "DejaVu Sans Mono", ui-monospace, "SF Mono", "Menlo", "Roboto Mono", monospace;
 }
 
 /* ============================================================
@@ -97,7 +87,9 @@
   color-scheme: light;
 }
 
-[data-theme=eggshell] { /* default */ }
+[data-theme=eggshell] {
+  /* default */
+}
 
 [data-theme=eggshell-warm] {
   --t-app-bg: #efece4;
@@ -123,7 +115,8 @@
   --t-statusbar-fg: #ffffff;
   --t-fg-1: #111111;
   --t-fg-2: #4b5563;
-  --t-fg-3: #6e737c; /* was #9ca3af: 2.54:1 WCAG fail → 4.77:1 on white */
+  --t-fg-3: #6e737c;
+  /* was #9ca3af: 2.54:1 WCAG fail → 4.77:1 on white */
   --t-hairline: rgba(0, 0, 0, 0.07);
   --t-pre-bg: #f5f5f5;
   --t-kbd-bg: #f0f0f0;
@@ -167,7 +160,8 @@
   --t-tab-active: #f1f4ee;
   --t-fg-1: #1f2a25;
   --t-fg-2: #4e5a54;
-  --t-fg-3: #606c68; /* was #8b9690: 2.76:1 WCAG fail → 4.92:1 on canvas */
+  --t-fg-3: #606c68;
+  /* was #8b9690: 2.76:1 WCAG fail → 4.92:1 on canvas */
   --t-hairline: rgba(31, 42, 37, 0.10);
   --t-pre-bg: #dde3da;
   --t-pre-fg: #1f2a25;
@@ -188,7 +182,8 @@
   --t-statusbar-fg: #d9efe4;
   --t-fg-1: #e8f0eb;
   --t-fg-2: #9eb3a8;
-  --t-fg-3: #7a8f87; /* was #5b6e65: 3.18:1 borderline → 5.03:1 on canvas */
+  --t-fg-3: #7a8f87;
+  /* was #5b6e65: 3.18:1 borderline → 5.03:1 on canvas */
   --t-accent: #34d399;
   --t-accent-strong: #6ee7b7;
   --t-accent-soft: rgba(52, 211, 153, 0.12);
@@ -234,7 +229,8 @@
   --t-statusbar-fg: #e5e5e5;
   --t-fg-1: #ededed;
   --t-fg-2: #a3a3a3;
-  --t-fg-3: #898989; /* was #6b6b6b: 2.99:1 WCAG fail → 4.55:1 on canvas */
+  --t-fg-3: #898989;
+  /* was #6b6b6b: 2.99:1 WCAG fail → 4.55:1 on canvas */
   --t-accent: #d4af37;
   --t-accent-strong: #e6c14b;
   --t-accent-soft: rgba(212, 175, 55, 0.10);
@@ -279,7 +275,8 @@
   --t-statusbar-fg: #ffffff;
   --t-fg-1: #fafafa;
   --t-fg-2: #a3a3a3;
-  --t-fg-3: #777777; /* was #5a5a5a: 2.96:1 WCAG fail → 4.55:1 on canvas */
+  --t-fg-3: #777777;
+  /* was #5a5a5a: 2.96:1 WCAG fail → 4.55:1 on canvas */
   --t-accent: #34d399;
   --t-accent-strong: #6ee7b7;
   --t-accent-soft: rgba(52, 211, 153, 0.10);
@@ -2448,6 +2445,155 @@ body.dragging-resizer, body.dragging-resizer * {
   text-align: center;
 }
 
+/* Snapshot timeline — right-docked floating panel */
+.snapshot-timeline {
+  position: fixed;
+  top: 56px;
+  right: 12px;
+  bottom: 56px;
+  width: 320px;
+  background: var(--t-panel-solid);
+  border: 1px solid var(--t-hairline-strong);
+  border-radius: 12px;
+  box-shadow: var(--t-shadow-lg);
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: 12.5px;
+}
+
+.snap-tl-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--t-hairline);
+  flex-wrap: wrap;
+}
+
+.snap-tl-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--t-fg-3);
+  flex: 1 0 auto;
+}
+
+.snap-tl-sub {
+  width: 100%;
+  font-size: 11px;
+  color: var(--t-fg-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.snap-tl-empty {
+  padding: 18px 14px;
+  font-size: 12px;
+  color: var(--t-fg-3);
+  line-height: 1.5;
+}
+
+.snap-tl-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+}
+
+.snap-tl-row {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--t-hairline);
+  cursor: default;
+}
+.snap-tl-row:hover, .snap-tl-row:focus {
+  background: var(--t-accent-soft);
+  outline: none;
+}
+.snap-tl-row.is-named {
+  background: linear-gradient(to right, var(--t-accent-soft) 0 3px, transparent 3px);
+}
+
+.snap-tl-row-top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.snap-tl-kind {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-weight: 700;
+  color: var(--t-fg-3);
+  font-size: 10px;
+}
+
+.snap-tl-row.is-named .snap-tl-kind {
+  color: var(--t-accent-strong);
+}
+
+.snap-tl-time {
+  color: var(--t-fg-2);
+  margin-left: auto;
+}
+
+.snap-tl-label {
+  margin-top: 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--t-fg-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snap-tl-fp {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--t-fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snap-tl-actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.snap-tl-actions .ghost-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.snap-tl-actions .icon-btn {
+  padding: 2px 4px;
+}
+
+.snap-tl-diff {
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: var(--t-canvas);
+  border: 1px solid var(--t-hairline);
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.45;
+  max-height: 120px;
+  overflow: hidden;
+}
+.snap-tl-diff .cm-ins {
+  color: var(--t-cm-ins-fg, #16a34a);
+}
+.snap-tl-diff .cm-del {
+  color: var(--t-cm-del-fg, #dc2626);
+  text-decoration: line-through;
+}
+.snap-tl-diff .snap-tl-more {
+  color: var(--t-fg-3);
+}
+
 .settings-actions {
   display: flex;
   flex-wrap: wrap;
@@ -4213,9 +4359,9 @@ details.tweak-section[open] > summary.tweak-section-title::before {
     color-scheme: light !important;
   }
   .titlebar, .toolbar, .formatbar, .statusbar,
-  .sidebar, .outline, .findbar,
-  .settings-overlay, .palette-overlay,
-  .switcher-overlay, .gsearch-overlay {
+.sidebar, .outline, .findbar,
+.settings-overlay, .palette-overlay,
+.switcher-overlay, .gsearch-overlay {
     display: none !important;
   }
   html, body {
@@ -4816,6 +4962,35 @@ details.tweak-section[open] > summary.tweak-section-title::before {
   background: rgba(255, 130, 0, 0.58);
 }
 
+.bracket-match-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  font-family: var(--md-body-font, var(--font-sans));
+  font-size: var(--editor-size, var(--md-body-size, 16px));
+  line-height: var(--editor-line-height, var(--md-line-height, 1.65));
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  color: transparent;
+  user-select: none;
+  pointer-events: none;
+  padding: 0;
+  font-variant-ligatures: var(--code-ligatures, normal);
+}
+.bracket-match-layer .bm-current {
+  background: color-mix(in srgb, var(--t-accent) 32%, transparent);
+  border-radius: 2px;
+  color: transparent;
+}
+.bracket-match-layer .bm-match {
+  background: color-mix(in srgb, var(--t-accent) 16%, transparent);
+  border-radius: 2px;
+  outline: 1px dashed color-mix(in srgb, var(--t-accent) 50%, transparent);
+  color: transparent;
+}
+
 .editor-gutter {
   position: absolute;
   top: 0;
@@ -4883,7 +5058,7 @@ details.tweak-section[open] > summary.tweak-section-title::before {
   overflow-x: auto;
   text-align: center;
   /* When numbered, lay out as [ spacer | equation | number ] so the equation
-     stays optically centred and the number sits at the vertical midpoint. */
+   stays optically centred and the number sits at the vertical midpoint. */
 }
 .md .math-block.has-number {
   display: grid;
@@ -5174,7 +5349,7 @@ details.tweak-section[open] > summary.tweak-section-title::before {
 
 @media print {
   .reader-inner .block-drag-handle,
-  .reader-inner .block-drop-zone {
+.reader-inner .block-drop-zone {
     display: none;
   }
 }
@@ -5185,7 +5360,11 @@ details.tweak-section[open] > summary.tweak-section-title::before {
    ============================================================ */
 /* ============================================================
    Markdown source syntax colours (.sh-* spans in the .hl layer).
-   NEVER change font-size or line-height — must match textarea exactly.
+   NEVER change font-size, line-height, font-weight, or font-style —
+   the textarea overlay uses a single uniform style, so any weight
+   or style difference here makes glyphs render wider/narrower than
+   the textarea expects, desynchronising the caret from the visible
+   text. Distinguish tokens by colour and background only.
    ============================================================ */
 .sh-hashes {
   color: var(--t-fg-3);
@@ -5193,29 +5372,24 @@ details.tweak-section[open] > summary.tweak-section-title::before {
 
 .sh-h1 {
   color: var(--t-accent-strong);
-  font-weight: 800;
 }
 
 .sh-h2 {
   color: var(--t-accent-strong);
-  font-weight: 700;
 }
 
 .sh-h3 {
   color: var(--t-accent);
-  font-weight: 700;
 }
 
 .sh-h4,
 .sh-h5,
 .sh-h6 {
   color: var(--t-accent);
-  font-weight: 600;
 }
 
 .sh-bq {
   color: var(--t-fg-2);
-  font-style: italic;
 }
 
 .sh-hr {
@@ -5238,16 +5412,18 @@ details.tweak-section[open] > summary.tweak-section-title::before {
 
 .sh-list-marker {
   color: var(--t-accent-strong);
-  font-weight: 700;
 }
 
 .sh-bold {
-  font-weight: 800;
+  color: var(--t-accent-strong);
+  background: var(--t-accent-soft);
+  border-radius: 2px;
 }
 
 .sh-italic {
-  font-style: italic;
   color: var(--t-fg-2);
+  background: var(--t-accent-soft);
+  border-radius: 2px;
 }
 
 .sh-strike {
@@ -5520,12 +5696,12 @@ details.tweak-section[open] > summary.tweak-section-title::before {
 .lens-html {
   position: relative;
   /* No border, no background, no card. The rendered HTML
-     carries its own visual. We only add a hair of breathing
-     space so adjacent prose doesn't crowd it. */
+   carries its own visual. We only add a hair of breathing
+   space so adjacent prose doesn't crowd it. */
   padding: 4px 0;
   /* a faint left-margin glyph indicates "richer representation
-     available". Sits in the inner padding so it never touches
-     the content. */
+   available". Sits in the inner padding so it never touches
+   the content. */
 }
 .lens-html .lens-glyph {
   position: absolute;
@@ -6483,7 +6659,6 @@ details.tweak-section[open] > summary.tweak-section-title::before {
 
 .hl-cm-comment {
   color: #d97706;
-  font-style: italic;
 }
 
 .hl-cm-hl {
@@ -6715,84 +6890,3 @@ details.tweak-section[open] > summary.tweak-section-title::before {
   color: #fcd34d;
   background: rgba(253, 224, 71, 0.18);
 }
-
-/* ===== Snapshot timeline (auto + named) ===== */
-.snapshot-timeline {
-  position: fixed;
-  top: 56px; right: 12px; bottom: 56px;
-  width: 320px;
-  background: var(--t-panel-solid);
-  border: 1px solid var(--t-hairline-strong);
-  border-radius: 12px;
-  box-shadow: var(--t-shadow-lg);
-  z-index: 55;
-  display: flex; flex-direction: column;
-  overflow: hidden;
-  font-size: 12.5px;
-}
-.snap-tl-head {
-  display: flex; align-items: center; gap: 6px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--t-hairline);
-  flex-wrap: wrap;
-}
-.snap-tl-title {
-  font-size: 11px; font-weight: 700; text-transform: uppercase;
-  letter-spacing: 0.08em; color: var(--t-fg-3);
-  flex: 1 0 auto;
-}
-.snap-tl-sub {
-  width: 100%;
-  font-size: 11px; color: var(--t-fg-2);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.snap-tl-empty {
-  padding: 18px 14px; font-size: 12px; color: var(--t-fg-3);
-  line-height: 1.5;
-}
-.snap-tl-list { flex: 1 1 auto; overflow-y: auto; }
-.snap-tl-row {
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--t-hairline);
-  cursor: default;
-}
-.snap-tl-row:hover, .snap-tl-row:focus { background: var(--t-accent-soft); outline: none; }
-.snap-tl-row.is-named { background: linear-gradient(to right, var(--t-accent-soft) 0 3px, transparent 3px); }
-.snap-tl-row-top {
-  display: flex; align-items: baseline; gap: 8px;
-  font-size: 11px;
-}
-.snap-tl-kind {
-  text-transform: uppercase; letter-spacing: 0.06em;
-  font-weight: 700; color: var(--t-fg-3);
-  font-size: 10px;
-}
-.snap-tl-row.is-named .snap-tl-kind { color: var(--t-accent-strong); }
-.snap-tl-time { color: var(--t-fg-2); margin-left: auto; }
-.snap-tl-label {
-  margin-top: 2px;
-  font-size: 12.5px; font-weight: 600; color: var(--t-fg-1);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.snap-tl-fp {
-  margin-top: 2px;
-  font-size: 11.5px; color: var(--t-fg-2);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.snap-tl-actions {
-  display: flex; gap: 4px; margin-top: 6px; flex-wrap: wrap;
-}
-.snap-tl-actions .ghost-btn { padding: 2px 8px; font-size: 11px; }
-.snap-tl-actions .icon-btn { padding: 2px 4px; }
-.snap-tl-diff {
-  margin-top: 6px;
-  padding: 6px 8px;
-  background: var(--t-canvas);
-  border: 1px solid var(--t-hairline);
-  border-radius: 6px;
-  font-size: 11px; line-height: 1.45;
-  max-height: 120px; overflow: hidden;
-}
-.snap-tl-diff .cm-ins { color: #16a34a; }
-.snap-tl-diff .cm-del { color: #dc2626; text-decoration: line-through; }
-.snap-tl-diff .snap-tl-more { color: var(--t-fg-3); }

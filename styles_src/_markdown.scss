@@ -417,6 +417,33 @@
   }
 }
 
+.bracket-match-layer {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  font-family: var(--md-body-font, var(--font-sans));
+  font-size: var(--editor-size, var(--md-body-size, 16px));
+  line-height: var(--editor-line-height, var(--md-line-height, 1.65));
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  color: transparent;
+  user-select: none;
+  pointer-events: none;
+  padding: 0;
+  font-variant-ligatures: var(--code-ligatures, normal);
+  .bm-current {
+    background: color-mix(in srgb, var(--t-accent) 32%, transparent);
+    border-radius: 2px;
+    color: transparent;
+  }
+  .bm-match {
+    background: color-mix(in srgb, var(--t-accent) 16%, transparent);
+    border-radius: 2px;
+    outline: 1px dashed color-mix(in srgb, var(--t-accent) 50%, transparent);
+    color: transparent;
+  }
+}
+
 // The gutter overlay sits on top of the textarea at the same position.
 // Each child div contains the actual line text (color:transparent), making
 // it wrap identically to the textarea. CSS counters add the visible number.

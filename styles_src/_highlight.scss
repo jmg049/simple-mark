@@ -6,29 +6,33 @@
 
 /* ============================================================
    Markdown source syntax colours (.sh-* spans in the .hl layer).
-   NEVER change font-size or line-height — must match textarea exactly.
+   NEVER change font-size, line-height, font-weight, or font-style —
+   the textarea overlay uses a single uniform style, so any weight
+   or style difference here makes glyphs render wider/narrower than
+   the textarea expects, desynchronising the caret from the visible
+   text. Distinguish tokens by colour and background only.
    ============================================================ */
 
 .sh-hashes      { color: var(--t-fg-3); }
-// Headings: accent colour + weight so they anchor the eye immediately
-.sh-h1          { color: var(--t-accent-strong); font-weight: 800; }
-.sh-h2          { color: var(--t-accent-strong); font-weight: 700; }
-.sh-h3          { color: var(--t-accent); font-weight: 700; }
+// Headings: accent colour anchors the eye (no weight — caret alignment).
+.sh-h1          { color: var(--t-accent-strong); }
+.sh-h2          { color: var(--t-accent-strong); }
+.sh-h3          { color: var(--t-accent); }
 .sh-h4,
 .sh-h5,
-.sh-h6          { color: var(--t-accent); font-weight: 600; }
-// Blockquote: accent-left-border feel via colour shift
-.sh-bq          { color: var(--t-fg-2); font-style: italic; }
+.sh-h6          { color: var(--t-accent); }
+// Blockquote: colour shift only (no italic — caret alignment).
+.sh-bq          { color: var(--t-fg-2); }
 .sh-hr          { color: var(--t-fg-3); }
 // Code fences + content: monochrome to signal "not prose"
 .sh-fence       { color: var(--t-accent); }
 .sh-code-block  { color: var(--t-fg-2); }
 .sh-code-inline { color: var(--t-accent); background: var(--t-accent-soft); border-radius: 2px; }
-// List markers: stand out to show structure at a glance
-.sh-list-marker { color: var(--t-accent-strong); font-weight: 700; }
-// Inline emphasis
-.sh-bold        { font-weight: 800; }
-.sh-italic      { font-style: italic; color: var(--t-fg-2); }
+// List markers: accent colour only (no weight — caret alignment).
+.sh-list-marker { color: var(--t-accent-strong); }
+// Inline emphasis — soft background tint instead of weight/italic.
+.sh-bold        { color: var(--t-accent-strong); background: var(--t-accent-soft); border-radius: 2px; }
+.sh-italic      { color: var(--t-fg-2); background: var(--t-accent-soft); border-radius: 2px; }
 .sh-strike      { text-decoration: line-through; opacity: 0.55; }
 .sh-link,
 .sh-img         { color: var(--t-link); }
